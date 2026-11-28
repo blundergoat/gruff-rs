@@ -105,6 +105,7 @@ at a time, so a project using more than one of them moves once. This port's reco
 
 20. **unit and never returns stop asking for a description, and three documentation rules widen by default** — `docs.missing-return-doc` no longer reports a function returning `()` or `!`, which removed 3 findings at the defaults on the 0.6.0 precision measurement's twelve Rust repositories. `docs.missing-param-doc` names every undocumented parameter in one message, and `docs.missing-public-doc` says what the rustdoc should cover. The `everyCallable` option is on by default for the three rules, including in a config written by an earlier `init`, which has no `options` entry; turning it on there added 25,316 `docs.missing-public-doc`, 1,862 `docs.missing-param-doc` and 1,563 `docs.missing-return-doc` findings, taking the total from 25,460 to 54,201, a little over twice as many. Set `rules.<id>.options.everyCallable: false` to keep a rule to public functions. The rest of this entry is in `CHANGELOG.md`.
 21. **remaining `0.6.0` rule-default, severity, and confidence shifts** — All eight formerly-`error` `sensitive-data.*` rules (`api-key-pattern`, `aws-access-key`, `gcp-service-account-key`, `jwt-token`, `phi-pattern`, `pii-test-fixture`, `private-key`, `url-embedded-credentials`) now default to `warning` (override `severity: error` in `.gruff-rs.yaml` to retain `--fail-on error` blocking); `complexity.cyclomatic`, `security.process-command`, `security.unsafe-deserialization`, `security.github-actions-broad-permissions`, and `security.hardcoded-bind-all-interfaces` are off by default (set `enabled: true` to keep them on); `security.*` rules skip test, fixture, and example paths with counted `source: "built-in"` audit rows; ten rules recalibrated confidence against measured precision with catalogue confidence taking precedence on every built-in finding; and `test-quality.duplicate-test-body` is enabled by default (set `enabled: false` to opt out). Full details are in `CHANGELOG.md`.
+22. **building from source requires Rust `1.90`** — `Cargo.toml` sets `rust-version = "1.90"`, so `cargo install gruff-rs --locked --version 0.6.0` fails on Rust `1.89` and earlier. Upgrade your Rust toolchain to `1.90` or newer, or use a prebuilt release binary.
 
 Each entry above is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
@@ -301,17 +302,22 @@ without edits. The new surface is opt-in:
 The following rules are retired. Run `gruff-rs migrate-config --config <old> --output <new>` to strip them automatically, or remove their `rules:` blocks and any configured selector or exclusion entries naming them; configuration rejects retired IDs with a migration hint. CLI include and exclude selectors reject retired IDs. Existing baseline entries for those rules resolve.
 
 - `concurrency.unbounded-channel`
+- `dependency.path-source`
 - `docs.stale-todo`
+- `error-handling.public-unwrap`
 - `modernisation.manual-is-empty`
 - `naming.boolean-prefix`
 - `naming.generic-function`
 - `performance.clone-in-loop`
 - `performance.format-in-loop`
+- `security.path-traversal-candidate`
+- `sensitive-data.database-url-password`
+- `sensitive-data.hardcoded-env-value`
 - `test-quality.conditional-logic`
 - `test-quality.sleep-in-test`
 - `waste.unreachable-code`
 
-These removals land in the coordinated 0.6.0 break because the accepted precision measurements put each rule below the deletion line. The conditional-logic rule was already off by default; explicit activation is now removed too.
+All 15 removals land in `0.6.0` because accepted precision measurements put each rule below the deletion line (the 10 coordinated removals plus the 5 Rust-specific removals in break 18 above). The conditional-logic rule was already off by default; explicit activation is now removed too.
 
 ## Opt-in security checks in `0.6.0`
 

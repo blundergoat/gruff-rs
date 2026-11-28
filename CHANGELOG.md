@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.6.0 - 2026-11-27
+## v0.6.0 - 2026-11-29
 
 0.6.0 is a coordinated family release aligning machine JSON (`gruff.analysis.v3`, `gruff.summary.v3`), baselines (`gruff.baseline.v3`), coding-agent hooks (`gruff.hook.v2`), normalized scoring, fallback discovery, config keys, and precision-calibrated rules across all five ports (rule catalogue `85 -> 71`: 15 rules removed, 1 added; 61 default-on, 10 opt-in). Upgrading from 0.5.x: this release changes every machine-readable contract at once; `UPGRADING.md` lists every migration command and the retreat path (pin the 0.5 line and keep the pre-upgrade config and baseline files, which 0.5 still reads).
 
@@ -34,6 +34,7 @@
   - Up to high: `dead-code.unused-private-function` (from low), `docs.missing-public-doc`, `docs.weak-safety-rationale`, `naming.short-variable`, and `security.github-actions-unpinned-action` (from medium).
   - Detectors no longer override catalogue confidence, moving default `modernisation.manual-contains` findings from high to medium and medium `docs.missing-public-doc` and `security.github-actions-remote-shell` findings to high.
 - **BREAKING: `everyCallable` widens three documentation rules on by default.** `docs.missing-public-doc`, `docs.missing-param-doc`, and `docs.missing-return-doc` now also check private and crate-visible functions, bridge-macro functions, and `const`/`static` closures, require describing a `Result`'s success value, and require exact parameter names rather than contract words such as `"path"`. `init` seeds `everyCallable: true` (omitted configs use the same default); set `rules.<id>.options.everyCallable: false` to restrict a rule to public functions.
+- **BREAKING: Building from source requires Rust 1.90.** `rust-version` moves to `1.90` (Rust `1.89` and earlier fail `cargo install gruff-rs --locked --version 0.6.0`); upgrade your Rust toolchain or install a prebuilt release binary.
 
 ### Added
 
@@ -48,7 +49,6 @@
 
 ### Changed
 
-- **Building from source requires Rust 1.90.** `rust-version` now names the oldest toolchain that compiles the crate (Rust 1.89 and earlier reject its `const` rule tables); prebuilt binaries need no Rust toolchain.
 - **Security and sensitive-data rules skip test, fixture, and example files with audited rows.** Every security rule (including security-pillar `dependency.*` and `ci.*`, with the five network-security descriptions updated) and every sensitive-data rule except `sensitive-data.pii-test-fixture` skips directories named `test`, `tests`, `__tests__`, `spec`, `testdata`, `fixtures`, or `examples` (any case) and test filenames (`*_test.go`, `test_*.py`, `*_test.py`, `*Test.php`, `*.test.*`, `*.spec.*`). **The trade-off is deliberate: a real vulnerability or credential committed under one of those paths is no longer reported.** Each skip publishes a counted `source: "built-in"` audit row (`FAMILY-CONTRACT.md` section 13a; sensitive-data rows follow lockfile rows).
 - **Vendored, built, and minified files skipped by default (`FAMILY-CONTRACT.md` section 7).** `vendor`, `vendors`, `third_party`, `third-party`, `bower_components`, `dist` (any depth or case), and `*.min.*` files are skipped even under `.gitignore` and listed in `paths.details` as `dependency`, `build-output`, or `generated`; pass `--include-ignored` or name the file explicitly to scan it.
 - **`sensitive-data.high-entropy-string` lockfile skips, character-class floor, and public-format exemptions.**
