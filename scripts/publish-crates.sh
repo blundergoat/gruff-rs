@@ -41,7 +41,9 @@ Usage: scripts/publish-crates.sh [options]
 
 Run without options for an interactive prompt. The script verifies the gruff-rs
 crate package, runs `cargo publish --dry-run --locked`, and can then upload the
-current Cargo.toml version to crates.io after confirmation.
+current Cargo.toml version to crates.io after confirmation. When publishing,
+it first checks that crates.io accepts the saved token and, if not, prints the
+cargo login steps.
 
 Options:
   --publish            Upload to crates.io after verification.
@@ -156,6 +158,92 @@ interactive_setup() {
   fi
 }
 
+# Prints the crates.io token `cargo publish` would send: CARGO_REGISTRY_TOKEN,
+# else the [registry] token `cargo login` saved under CARGO_HOME. Like cargo, it
+# reads the legacy `credentials` file when present, else `credentials.toml`.
+# Prints nothing when no token is configured.
+saved_registry_token() {
+  local cargo_home=${CARGO_HOME:-$HOME/.cargo}
+  local file
+
+  if [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+    printf '%s' "$CARGO_REGISTRY_TOKEN"
+    return
+  fi
+
+  for file in "$cargo_home/credentials" "$cargo_home/credentials.toml"; do
+    [[ -r "$file" ]] || continue
+    awk '
+      /^\[registry\]/ { in_registry = 1; next }
+      /^\[/           { in_registry = 0 }
+      in_registry && /^token[[:space:]]*=/ {
+        sub("^[^=]+=[[:space:]]*\"", "")
+        sub("\".*$", "")
+        print
+        exit
+      }
+    ' "$file"
+    return
+  done
+}
+
+# Prints the steps to replace a missing or rejected token, then exits.
+token_failed() {
+  local reason=$1
+  local crate=$2
+
+  {
+    printf '\n'
+    warn "$reason"
+    info "1. Create a token at https://crates.io/settings/tokens/new"
+    info "   (scope: publish-update, crate: $crate)"
+    if [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+      info "2. CARGO_REGISTRY_TOKEN is set and overrides cargo login: export the"
+      info "   new token in it, or unset it and run cargo login"
+    else
+      info "2. Run cargo login in your terminal and paste the token at the prompt"
+    fi
+    info "3. Re-run scripts/publish-crates.sh"
+    printf '\n'
+  } >&2
+  die "crates.io token check failed"
+}
+
+# Asks crates.io whether it still accepts the saved token, before any slow
+# verification runs. /api/v1/me accepts only browser sessions, but crates.io
+# looks up a sent token first: an expired, revoked or unknown token gets
+# "authentication failed", and a live one gets "can only be performed on the
+# crates.io website" (crates.io src/auth.rs: authenticate_via_token and
+# AuthRejection::CookieRequired). Token scopes are checked only at upload.
+check_registry_token() {
+  local crate=$1
+  local token
+  local response
+
+  token=$(saved_registry_token)
+  [[ -n "$token" ]] || token_failed "no crates.io token is configured" "$crate"
+  require_cmd curl
+
+  # The header goes to curl on stdin so the token never appears in argv.
+  response=$(printf 'Authorization: %s\n' "$token" \
+    | curl --silent --show-error --proto '=https' --max-time 20 \
+        --user-agent 'gruff-rs publish-crates.sh' \
+        --header @- https://crates.io/api/v1/me 2>&1)
+
+  case "$response" in
+    *'can only be performed on the crates.io website'*)
+      ok "crates.io accepted the saved token"
+      ;;
+    *'authentication failed'*)
+      token_failed "crates.io rejected the saved token: it is expired, revoked, or unknown" "$crate"
+      ;;
+    *)
+      warn "could not check the crates.io token; cargo publish will check it at upload"
+      warn "crates.io answered: ${response:0:200}"
+      ;;
+  esac
+}
+
 confirm_publish() {
   local crate=$1
   local version=$2
@@ -229,6 +317,10 @@ main() {
 
   if ((INTERACTIVE)); then
     interactive_setup "$crate" "$version"
+  fi
+
+  if ((PUBLISH)); then
+    check_registry_token "$crate"
   fi
 
   if git_is_dirty && ((ALLOW_DIRTY == 0)); then
