@@ -12,15 +12,9 @@ gruff optimises for three things, each in tension with raw output volume:
 - **Secure** — hardened where human review is weakest; the security pillar favours the findings a tired reviewer would miss by eye.
 - **Genuinely tested** — real tests that exercise the contract, not low-signal bloat or ceremony. The test rubrics measure signal, never volume: rewarding raw test count or coverage only trains an agent to pad.
 
-## Intent (as surfaced to the agent)
-
-> You are a coding agent, and a human who didn't write this code has to read, review, and trust it. This playbook optimises for that — governing AI-generated code so a reviewer can verify it does what was asked.
-
 ## Why doc comments are mandatory — even on a private one-liner
 
-> Coding agents routinely produce code that superficially works while misunderstanding the requirement. Forcing the agent to state intent, usage, contract, and failure behaviour in prose gives a reviewer something to check the implementation against — a mismatch between the doc comment and the code is a signal the change needs a deeper look.
-
-The doc comment is not decoration; it is the artefact the reviewer diffs against the implementation. Prose that disagrees with the code is the cheapest available signal that the agent misunderstood the task.
+Forcing the agent to state intent, usage, contract, and failure behaviour in prose gives a reviewer something to check the implementation against. The doc comment is not decoration; it is the artefact the reviewer diffs against the implementation. Prose that disagrees with the code is the cheapest available signal that the agent misunderstood the task and the change needs a deeper look.
 
 ## How this shapes the rules
 

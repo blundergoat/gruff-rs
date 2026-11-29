@@ -93,15 +93,16 @@ entries are lowercased at load time, so keep the seeds you still want and append
 project vocabulary below them. Run `gruff-rs init --force` to regenerate a config
 carrying the current defaults.
 
-The 0.5 key `secretPreviews` is removed: FAMILY-CONTRACT.md section 5 makes
-every sensitive-data marker unconditional and zero-payload, so the key
-authorised nothing. A configuration carrying it, even as an empty list, is
-refused with that explanation; `gruff-rs migrate-config` deletes it. See
+The 0.5 key `secretPreviews` is removed. Every sensitive-data marker is now
+unconditional and carries none of the matched characters, so the key no longer
+did anything. A configuration carrying it, even as an empty list, is refused
+with that explanation; `gruff-rs migrate-config` deletes it. See
 [Rules](rules.md) for the marker grammar.
 
 ## Rule Selection
 
-Rust uses `rules.select` and `rules.ignore` for rule selection:
+`rules.select` narrows the run to the rules it matches, default-off rules
+included, and `rules.ignore` drops rules from it:
 
 ```yaml
 rules:
@@ -110,6 +111,25 @@ rules:
   ignore:
     - sensitive-data.aws-access-key
 ```
+
+A selector is an exact rule ID, a dotted prefix such as `security.*`, or a
+public pillar such as `Security`.
+
+## Per-Rule Settings
+
+Each `rules.<id>` entry can set `enabled`, `severity`, `excludeFromScore`
+(findings stay visible but stop affecting the score), and rule `options` such
+as `everyCallable`. A thresholded rule takes one `threshold` paired with its
+`severity`.
+
+A detector with independent knobs takes a `thresholds` map of named parameters
+instead, and only `sensitive-data.high-entropy-string` has one: `minLength`, a
+whole number from 1 to 65535 (default 32), and `entropy`, a number of zero or
+more in bits per character (default 4.2). Each value is checked when the config
+loads, and a `thresholds` map on any other rule is refused. `list-rules --format
+json` names every rule's bar under `thresholds` (for example
+`{"maxComplexity": 15}`); that listing describes the bar, so set a single-bar
+rule through its `threshold` key, not by copying the map.
 
 ## Custom Rules
 
@@ -125,15 +145,22 @@ custom_rules:
     pattern: TODO
 ```
 
+`scope` is `text`, `rust-code`, or `comments`.
+
 ## Exclusions
 
 Use `exclude` for documented suppressions:
 
 ```yaml
 exclude:
-  - rule: security.process-command
-    reason: accepted fixture command
+  - rule: waste.unwrap-expect
+    paths: ["benches/**"]
+    message_contains: "unwrap()"
+    reason: benchmark setup may panic on bad fixtures
 ```
+
+Each entry takes a `rule` (an ID or selector) and a required `reason`; optional
+`paths` globs and `message_contains` text narrow it.
 
 `exclude` covers every pillar except sensitive data; a sensitive-data finding is
 suppressed only by `sensitiveExclusions` below.
@@ -199,9 +226,8 @@ value material.
 ## Inline Suppressions
 
 An `allow` or `expect` attribute naming a lint that makes a gruff-rs rule's claim
-also suppresses that finding where it was written (FAMILY-CONTRACT.md section
-13c): `clippy::too_many_lines` for `size.function-length`,
-`clippy::too_many_arguments` for `size.parameter-count`,
+also suppresses that finding where it was written: `clippy::too_many_lines` for
+`size.function-length`, `clippy::too_many_arguments` for `size.parameter-count`,
 `clippy::cognitive_complexity` for `complexity.cognitive`, `dead_code` or `unused`
 for `dead-code.unused-private-function` and
 `dead-code.unused-private-item-candidate`, and `clippy::disallowed_names` for
@@ -217,7 +243,7 @@ the built-in rows, numbered on from them, with `source: "inline"`, the reason
 where it was written." and the text label `inline[<path>]`; SARIF keeps the finding
 as a result with an `inSource` suppression.
 
-## Severity Defaults
+## Exit Gate Defaults
 
 `failOn` sets the default `--fail-on` threshold per subcommand so CI
 invocations can omit the flag:
@@ -264,16 +290,14 @@ gate:
 `total` and each `severity` entry are optional caps, and an omitted severity is
 unlimited. `onMatch` is `fail` (exit `1`) or `warn` (diagnostic only). `scope`
 selects which findings count: `new` counts only findings introduced since the
-baseline, `all` counts every finding, and leaving it unset keeps the historical
-behaviour. `--fail-on-new` is the CLI alias for `scope: new`; both require a
+baseline, `all` counts every finding, and with `scope` unset the gate counts the
+findings the run reports, which are only the new ones when a baseline is
+applied. `--fail-on-new` is the CLI alias for `scope: new`; both require a
 baseline, and without one the run fails with exit `2`. A malformed gate is a
 config error (exit `2`) naming the offending path.
 
 ## Compatibility
 
-The shared cross-language config expectations are documented in the
-workspace-level `FAMILY-CONTRACT.md` (at the gruff workspace root, sibling to this
-crate). Rust intentionally keeps YAML-only config loading and Rust-specific
-`custom_rules` / `exclude` sections. `sensitiveExclusions` is the opposite: it is
-a cross-port contracted surface, and its shape, rejections, and audit row are
-identical in every gruff port.
+gruff-rs loads YAML only and keeps its own `custom_rules` and `exclude`
+sections. `sensitiveExclusions` is shared across the gruff ports: its shape,
+rejections, and audit row are identical in every port.

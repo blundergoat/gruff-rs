@@ -1,6 +1,6 @@
 # gruff-rs docs
 
-Use these docs with the top-level README for the stable user-facing surface.
+These guides expand on the top-level [README](../README.md).
 
 ## Core Docs
 
@@ -11,13 +11,11 @@ Use these docs with the top-level README for the stable user-facing surface.
 - [CI Integration](ci-integration.md) - GitHub Actions, SARIF upload, baselines, and patch diff scans.
 - [Dashboard](dashboard.md) - local dashboard flags and safety model.
 
-## Extra Docs
+## Maintainer Docs
 
-- [Git Commit Standard](https://github.com/blundergoat/gruff-rs/blob/main/docs/coding-standards/git-commit-message.md) - maintainer-only: local coding standard. `Cargo.toml` excludes `docs/coding-standards/` from the published crate, so this one is linked absolutely.
+- [Releasing](releasing.md) - the path from a verified commit to a published release.
+- [Git Commit Standard](https://github.com/blundergoat/gruff-rs/blob/main/docs/coding-standards/git-commit-message.md) - commit message rules. It is linked absolutely because `Cargo.toml` leaves `docs/coding-standards/` out of the published crate.
 
 ## Shared Contract
 
-Cross-language naming and CLI expectations live in the workspace-level
-`FAMILY-CONTRACT.md` (at the gruff workspace root, sibling to this crate). That file is workspace-internal and ships in no published crate; the behaviour it governs is documented here and in the top-level README. Rust keeps
-documented extensions for patch-based diffing, explicit unsafe Git diff opt-in,
-and `init --stdout`.
+gruff-rs is one of five gruff ports (Go, PHP, Python, Rust, and TypeScript) that share their JSON, baseline, hook, and scoring contracts. The shared rules live in a workspace document that ships in no crate, so these docs describe the behaviour directly. Rust keeps three documented extensions: patch-based diffing, the explicit opt-in for Git-backed diffs, and `init --stdout`.
