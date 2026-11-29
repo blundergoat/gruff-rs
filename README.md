@@ -1,7 +1,6 @@
 # gruff-rs
 
 [![Crates.io](https://img.shields.io/crates/v/gruff-rs.svg)](https://crates.io/crates/gruff-rs)
-[![Docs.rs](https://img.shields.io/docsrs/gruff-rs)](https://docs.rs/gruff-rs)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 `gruff-rs` is an opinionated quality analyzer for Rust projects. It scans Rust source, Cargo metadata, and common project files, then emits deterministic reports for terminals, CI annotations, SARIF consumers, static HTML, and a local dashboard. It is heuristic static analysis; run it beside Clippy, `cargo audit`, rustfmt, tests, and code review, not instead of them.
@@ -22,26 +21,24 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 | Field | Value |
 | --- | --- |
-| Release line | Published `0.5.0` package line |
-| Runtime | Prebuilt binary, or Rust `1.82+` when building from source |
+| Release line | Published `0.6.0` package line |
+| Runtime | Prebuilt binary, or Rust `1.90+` when building from source |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
-| Rule catalogue | 85 rules across 11 pillars |
+| Rule catalogue | 71 rules across 11 pillars |
 | Primary config | `.gruff-rs.yaml` (requires `schemaVersion: gruff-rs.config.v1`) |
-| Analysis schema | `gruff.analysis.v2` |
-| Baseline schema | `gruff.baseline.v1` |
-| Severity gate | `--fail-on` with `none`, `advisory`, `warning`, `error`; per-subcommand defaults via `minimumSeverity:` in `.gruff-rs.yaml` |
+| Analysis schema | `gruff.analysis.v3` |
+| Baseline schema | `gruff.baseline.v3` |
+| Severity gate | `--fail-on` with `none`, `advisory`, `warning`, `error`; per-subcommand defaults via `failOn:` in `.gruff-rs.yaml` |
 | Dashboard | `127.0.0.1:8766` by default |
 
 <!-- gruff-docs:end release-status -->
 
-Rule IDs, fingerprints, baseline identity, JSON schema version, and SARIF behavior are the stable contract for the `0.5.x` line.
-
 ## Requirements
 
-- No Rust toolchain is needed when using a prebuilt binary through `cargo-binstall`.
-- Rust `1.82+` is required when building from source with Cargo.
-- Git is not used by default; Git-backed changed-region modes run only when `--diff`/`--since` is explicitly passed.
+- A prebuilt binary, from a GitHub release archive or `cargo binstall`, needs no Rust compiler.
+- Building from source needs Rust `1.90` or newer.
+- Git runs only when you pass a Git-backed diff mode such as `--diff` or `--since`.
 
 ## Install
 
@@ -50,7 +47,7 @@ Install into a repository-local tool directory:
 <!-- gruff-docs:begin install-version -->
 
 ```bash
-cargo install gruff-rs --locked --version 0.5.0 --root ./.cargo-tools
+cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs init
 ./.cargo-tools/bin/gruff-rs summary .
 ```
@@ -71,6 +68,8 @@ From a source checkout:
 cargo install --path . --locked --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs --help
 ```
+
+Upgrading from 0.5? A config written by 0.5 `init` and a 0.5 baseline stop the run with exit `2` until you migrate them; [UPGRADING.md](UPGRADING.md) has the commands.
 
 ## Quick Start
 
@@ -101,12 +100,14 @@ cargo install --path . --locked --root ./.cargo-tools
 | `analyse [paths...]` | Run the analyzer and print findings. |
 | `summary [paths...]` | Print compact score, pillar, rule, and file summaries. |
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
-| `hook [paths...]` | Emit `gruff.hook.v1` JSON for coding-agent hooks. |
+| `hook [paths...]` | Emit `gruff.hook.v2` JSON for coding-agent hooks. |
 | `check-ignore <paths...>` | Report whether gruff would ignore each path and why, without running analysis. |
 | `init` | Generate a starter `.gruff-rs.yaml`. |
+| `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
 | `list-rules` | Print rule metadata as text or JSON, optionally filtered by selector. |
 | `dashboard` | Serve the local browser dashboard. |
-| `completion [shell]` | Print a shell completion script. |
+| `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
+| `help` | Print help for gruff-rs or for one command. |
 
 ## Output Formats
 
@@ -115,7 +116,7 @@ cargo install --path . --locked --root ./.cargo-tools
 | Format | Use it for |
 | --- | --- |
 | `text` | Human terminal output. |
-| `json` | Full `gruff.analysis.v2` report. |
+| `json` | Full `gruff.analysis.v3` report. |
 | `sarif` | SARIF 2.1.0 for code scanning. |
 | `html` | Self-contained inspection report. |
 | `markdown` | Pull-request or issue comment summary. |
@@ -132,7 +133,7 @@ cargo install --path . --locked --root ./.cargo-tools
 | `1` | At least one finding met `--fail-on`. |
 | `2` | Fatal diagnostic such as config failure, missing path, parse error, baseline error, diff failure, or invalid input. |
 
-`analyse` defaults to `--fail-on advisory`; `report` defaults to `--fail-on none`. Set per-project defaults with the `minimumSeverity:` block in `.gruff-rs.yaml`; the CLI flag always overrides the config value (see ADR-013).
+`analyse` defaults to `--fail-on advisory`; `report` and `hook` default to `--fail-on none`. Set per-project defaults for `analyse` and `report` with the `failOn:` block in `.gruff-rs.yaml`; an explicit `--fail-on` always wins.
 
 ## CI Usage
 
@@ -151,16 +152,16 @@ jobs:
   gruff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # Replace the placeholder with the reviewed commit for v0.5.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.5.0
+      - uses: actions/checkout@v7
+      # Replace the placeholder with the reviewed commit for v0.6.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.6.0
         with:
-          version: 0.5.0
+          version: 0.6.0
           argv: |
             analyse
             .
             --format
-            sarif
+            github
             --fail-on
             warning
             --no-baseline
@@ -168,56 +169,20 @@ jobs:
 
 <!-- gruff-docs:end action-version -->
 
-Starting in v0.5.0, the action accepts arguments only through `argv`: one
-literal argument per non-empty line. Spaces within a line remain part of that
-argument; blank lines are rejected. `working-directory` and `output-file` must
-resolve inside `GITHUB_WORKSPACE`, including after resolving symlinks. On
-Windows runners these accept native paths — a drive root such as
-`D:\a\repo\repo\crate` or a UNC share — alongside POSIX and relative forms; a
-drive-relative value such as `C:crate` names no root and is rejected. The
-action installs the matching binary and invokes `gruff-rs` without reparsing
-the constructed argument array.
+Pin the action to a full 40-character commit SHA and set the matching `version:`. The SHA fixes the action code and `version` picks the binary release. An exact tag such as `v0.6.0` can infer `version`, but tags can move, and `latest` is refused.
 
-Replace `FULL_40_CHARACTER_COMMIT_SHA` with the reviewed full commit SHA for
-the release. A full SHA is the immutable action-code pin; the matching explicit
-`version` selects the binary release. An exact action tag such as `vX.Y.Z` can
-infer the matching `version: X.Y.Z`, but a tag can move and is therefore not reproducible.
-`latest` is not accepted.
+`argv` takes one literal argument per non-empty line; spaces stay inside the argument and blank lines are rejected. `working-directory` and `output-file` must resolve inside `GITHUB_WORKSPACE`, even after symlinks are resolved. The installer downloads only from `blundergoat/gruff-rs` GitHub releases and checks the archive against its `.sha256` sidecar, which catches corruption or a mismatched download but cannot prove who published it, because both files come from the same release. The free-form `args` input was removed in 0.5.0; a non-empty value fails with a migration message.
 
-The installer downloads only from the fixed `blundergoat/gruff-rs` GitHub
-release origin, verifies the archive against its matching `.sha256` sidecar,
-checks the expected member set, and puts only the verified binary directory on
-the workflow path. The checksum detects corruption or a mismatched download;
-because the archive and checksum share one release channel, it does not prove
-publisher authenticity. The 0.5.0 release gate therefore also requires GitHub
-release immutability before publication. Install, checksum/archive, and
-analyzer-execution errors name the failing stage. See [`action.yml`](action.yml)
-for inputs.
-
-The former free-form `args` input is a hard cut. Any non-empty value exits with
-this migration error and is never parsed or executed:
-
-```text
-gruff-rs action: input 'args' is no longer supported; use 'argv' with one literal argument per non-empty line, for example:
-argv: |
-  analyse
-  .
-  --format
-  sarif
-```
+[CI Integration](docs/ci-integration.md) covers SARIF upload, Windows paths, and baselines in CI, and [`action.yml`](action.yml) lists every input.
 
 ## Configuration
 
-`gruff-rs` reads `.gruff-rs.yaml` by default. Use `--config <path>` to pass another YAML file, or `--no-config` to ignore project config. Unknown keys, unknown rule IDs, unknown selectors, and invalid threshold shapes fail closed.
-
-Every config must declare `schemaVersion: gruff-rs.config.v1` as the first key. Configs without it are rejected at load time; run `gruff-rs init --force` to regenerate.
-
-The optional `minimumSeverity:` block sets per-subcommand defaults for `--fail-on` so CI invocations can omit the flag. Accepted keys are `analyse` and `report` (the two commands that gate exit code); values are `none`, `advisory`, `warning`, or `error`. The CLI `--fail-on` flag always wins; if both the CLI flag and the config key are absent, the binary default (`advisory` for `analyse`, `none` for `report`) applies. See ADR-013 for the rationale and the gating-only accept-list rule.
+`gruff-rs` reads `.gruff-rs.yaml` from the project root. Use `--config <path>` for another YAML file, or `--no-config` to ignore project config. Every config must declare `schemaVersion: gruff-rs.config.v1`, which `init` writes as the first key. Unknown keys, unknown rule IDs, unknown selectors, and invalid threshold shapes fail closed.
 
 ```yaml
 schemaVersion: gruff-rs.config.v1
 
-minimumSeverity:
+failOn:
   analyse: advisory  # CI gates on advisory+; CLI --fail-on always wins
   # report: none
 
@@ -247,7 +212,6 @@ allowlists:
     - tx
     - ui
     - url
-  secretPreviews: []
 
 rules:
   select: []
@@ -256,7 +220,12 @@ rules:
     threshold: 15
     severity: warning
   security.process-command:
+    enabled: true
     severity: error
+  sensitive-data.high-entropy-string:
+    thresholds:
+      minLength: 40
+      entropy: 4.5
 
 exclude:
   - rule: security.process-command
@@ -265,34 +234,29 @@ exclude:
     reason: "test-only synthetic command"
 ```
 
-`gruff-rs init` emits that universal seed visibly. Because a configured
-`acceptedAbbreviations` list replaces the built-ins, keep the seeded entries
-and append project vocabulary instead of replacing the list with only the new
-tokens.
+`failOn:` sets the default `--fail-on` for `analyse` and `report`; any other key is refused. The scalar `minimumSeverity:` key never gates: it hides findings below one severity while counts, score, and exit code stay the same. Because a configured `acceptedAbbreviations` list replaces the built-ins, keep the seeds `init` writes and append your own vocabulary.
 
-Selectors can target exact rule IDs, dotted prefixes such as `security.*`, or public pillars such as `Security`.
-
-Unknown `minimumSeverity:` keys are rejected with a useful error: setting `minimumSeverity.summary: advisory` errors with `unknown command "summary" in minimumSeverity: gruff-rs's summary does not gate exit code. Valid keys: analyse, report.` The off-switch value is `none` (gruff-rs convention; sibling ports may use `never`).
+[Configuration](docs/configuration.md) covers every key, including per-rule thresholds, selectors, exclusions, and sensitive-data exclusions.
 
 ## Rules And Pillars
 
 <!-- gruff-docs:begin rule-catalogue -->
 
-The catalogue contains 85 rules:
+The catalogue contains 71 rules:
 
 | Pillar | Rules |
 | --- | ---: |
 | `complexity` | 3 |
-| `dead-code` | 3 |
+| `dead-code` | 2 |
 | `design` | 3 |
-| `documentation` | 11 |
-| `maintainability` | 11 |
-| `modernisation` | 5 |
-| `naming` | 5 |
-| `security` | 23 |
-| `sensitive-data` | 11 |
+| `documentation` | 10 |
+| `maintainability` | 7 |
+| `modernisation` | 4 |
+| `naming` | 3 |
+| `security` | 21 |
+| `sensitive-data` | 9 |
 | `size` | 3 |
-| `test-quality` | 7 |
+| `test-quality` | 6 |
 
 <!-- gruff-docs:end rule-catalogue -->
 
@@ -318,11 +282,11 @@ custom_rules:
     pattern: '(?m)^[ \t]*//[ \t]*HACK\b'
 ```
 
-Custom rules are intentionally regex-only in `0.5.x`; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
+Custom rules are intentionally regex-only in `0.6.x`; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
 
 ## Baselines And Changed-Code Scans
 
-Baselines suppress reviewed findings by exact fingerprint, rule ID, and file path:
+Baselines suppress reviewed findings by a line-free identity and a reviewed count. The identity hashes the tool language, rule ID, project-relative path, and the finding's subject; neither the fingerprint nor the line number enters it, so adding code above a reviewed finding doesn't bring it back. An occurrence beyond the reviewed count reports as new:
 
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse src --generate-baseline --fail-on none
@@ -330,16 +294,9 @@ Baselines suppress reviewed findings by exact fingerprint, rule ID, and file pat
 ./.cargo-tools/bin/gruff-rs analyse src --no-baseline --fail-on none
 ```
 
-A baseline run classifies every finding as **new**, **unchanged** (matched the
-baseline and suppressed from the default list), or **resolved** (a baseline entry no
-longer found). The counts surface in the scan card and in JSON under
-`baseline.newCount` / `unchangedCount` / `absentCount`; the default findings list
-still shows only new findings, so existing reports are byte-identical. See
-[Quality Gates](#quality-gates) to fail CI on new findings only.
+A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 
-Changed-code scans keep findings whose location or enclosing declaration
-overlaps the changed hunk. JSON output includes `suppressedCount` for findings
-excluded as out of scope.
+Changed-code scans keep findings whose location or enclosing declaration overlaps a changed hunk. JSON output counts the findings left out as out of scope in `summary.suppressedFindings`.
 
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse --format json --changed-ranges "3-3,8-10" src/foo.rs
@@ -347,26 +304,24 @@ excluded as out of scope.
 git diff | ./.cargo-tools/bin/gruff-rs analyse --format json --diff-patch - src/foo.rs
 ```
 
-Use `--changed-scope=hunk` for line/hunk-only filtering; the default is
-`--changed-scope=symbol`.
+Use `--changed-scope=hunk` for line/hunk-only filtering; the default is `--changed-scope=symbol`.
 
-When a baseline or diff comparison context is active, `analyse` and `summary` surface per-rule deltas before the composite-score line:
+When a baseline or diff comparison context is active, `analyse` and `summary` print per-rule deltas after the score and totals header and before the findings list, for example:
 
 ```text
-Top 5 improved: -12 docs.missing-public-doc, -7 size.method-length, ...
-Top 5 regressed: +4 modernisation.semver-pin, +2 naming.identifier-quality, ...
+Top 5 improved: -1 naming.short-variable
+Top 5 regressed: +1 docs.missing-panics-section, +1 docs.missing-param-doc, +1 docs.missing-return-doc, +1 waste.unwrap-expect
 ```
 
-The JSON output exposes the same data as a `perRuleDeltas[]` array (`{ruleId, introduced, removed, net}`). Both surfaces stay omitted on full-tree scans so the schema remains byte-identical for non-comparison runs.
+JSON carries the same data at `extensions.rs.topLevel.perRuleDeltas`, an array of `{ruleId, introduced, removed, net}`. Full-tree scans omit both.
 
-**Coding-agent hook.** Coding agents can run gruff-rs after each edit so they only see findings on the code they just changed, not unrelated debt in the same file. The goat-flow project ships a PostToolUse hook (`gruff-code-quality.sh`) that runs `gruff-rs analyse <file> --format json --fail-on none` on the edited file and filters the JSON to the changed line ranges (from the agent's tool payload or `git diff --unified=0`), reporting a suppressed count for pre-existing same-file findings; see its `gruff-code-quality.md` playbook for setup and triage. gruff-rs's side of the contract is the stable per-file JSON (`filePath`, `line`, `severity`, `ruleId`) under `gruff.analysis.v2`; the `--diff-patch` / `--diff <mode>` flags above are the in-binary change-scoping equivalent for CI or single-binary use.
+**Coding-agent hook.** `gruff-rs hook` lets an agent see findings on the code it just changed instead of unrelated debt in the same file. It emits `gruff.hook.v2` JSON: `--changed-ranges` keeps findings on the changed lines and the functions that contain them, `--diff <REF>` drops findings the base revision already had, `--baseline` hides reviewed debt, `--fail-on-new` fails on findings the baseline doesn't cover, and `hook --capabilities` reports the contract version and supported flags before a run. goat-flow ships a PostToolUse hook (`gruff-code-quality.mjs` since goat-flow 1.19.0) that calls `gruff-rs hook` once `hook --capabilities` reports `gruff.hook.v2`; its `gruff-code-quality.md` playbook covers setup and triage.
 
-Config `paths.ignore` is authoritative in every invocation mode (walk, explicit file args, and all diff modes), so a hook can pass an ignored file and gruff-rs emits no findings for it — `--include-ignored` opts into git/default ignores only and never overrides `paths.ignore`. Ignored paths are reported under `paths.ignoredPathDetails` with their `source` and `pattern`. The `check-ignore` command lets a hook query the same decision per path without analysing (`gruff-rs check-ignore --format json <path>...` → `[{path, ignored, source, pattern}]`, `git check-ignore` exit codes). See [CI Integration](docs/ci-integration.md) and ADR-018.
+Config `paths.ignore` applies in every mode, including explicit file arguments and every diff mode, so a hook can pass any changed file and get no findings for an ignored one; `--include-ignored` opts into Git and built-in default ignores only and never overrides `paths.ignore`. Ignored paths are listed under `paths.details` with their `source` and `pattern`, and `check-ignore` answers the same question per path without analysing. See [CI Integration](docs/ci-integration.md).
 
 ## Quality Gates
 
-Beyond the binary `--fail-on <severity>`, a `gate:` block in `.gruff-rs.yaml` gates on
-finding **counts** — per severity and/or a total cap:
+Beyond the binary `--fail-on <severity>`, a `gate:` block in `.gruff-rs.yaml` gates on finding **counts** — per severity and/or a total cap:
 
 ```yaml
 gate:
@@ -375,29 +330,18 @@ gate:
     error: 0            # optional per-severity caps (omitted = unlimited)
     warning: 10
   onMatch: fail         # `fail` (default, exit 1) | `warn` (diagnostic only)
-  scope: new            # optional: `new` | `all` (default: scope unset)
+  scope: new            # optional: `new` (needs a baseline) | `all` (default: scope unset)
 ```
 
-Every gated run records a `gate` diagnostic with the per-severity breakdown and the
-`pass`/`trip`/`warn` decision (rendered in text/json/sarif). When both the `gate:` block
-and `--fail-on` are set, the gate evaluates first; a trip with `onMatch: fail` exits `1`.
-A malformed gate (unknown key, negative count, bad `onMatch`/`scope`) is a config error
-(exit `2`) naming the offending path.
+Every gated run records a `gate` diagnostic with the per-severity breakdown and its `pass`, `trip`, or `warn` decision, rendered in text, JSON, and SARIF. When both the `gate:` block and `--fail-on` are set, the gate evaluates first, and a trip with `onMatch: fail` exits `1`. A malformed gate (unknown key, negative count, bad `onMatch` or `scope`) is a config error (exit `2`) naming the offending path.
 
-**Fail only on new findings.** `--fail-on-new` (equivalently `gate.scope: new` with a
-default `error: 0` cap) fails the run on findings introduced since the baseline while
-keeping baselined debt visible in the gate diagnostic
-(`… (baseline: N new, M unchanged)`):
+**Fail only on new findings.** `--fail-on-new` fails the run on findings introduced since the baseline, while the gate diagnostic still shows baselined debt (`… (baseline: N new, M unchanged)`). It is shorthand for `gate.scope: new` with a default `error: 0` cap:
 
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse src --baseline --fail-on-new
 ```
 
-`--fail-on-new` requires a baseline; without one it is a config error (exit `2`) — "new"
-is undefined with nothing to compare against. `scope: all` gates over every finding
-(new + baselined); the default (`scope` unset) preserves the historical behavior, which
-already counts only new findings when a baseline is applied. Resolved (`absent`) findings
-never count toward any gate.
+`--fail-on-new` needs a baseline; without one the run is a config error (exit `2`), because "new" means nothing without something to compare against. `scope: all` counts every finding, new and baselined. With `scope` unset, the gate counts the findings the run reports, which are only the new ones when a baseline is applied. Resolved findings (`baseline.resolvedFindings`) never count toward any gate.
 
 ## Dashboard
 
@@ -405,9 +349,7 @@ never count toward any gate.
 ./.cargo-tools/bin/gruff-rs dashboard --host 127.0.0.1 --port 8766 --project-root .
 ```
 
-The dashboard renders HTML reports on demand. It has no authentication and must not be exposed to untrusted networks; keep the default loopback bind unless the environment is trusted.
-
-In polyglot repositories, `gruff-rs` defaults to port `8766` while `gruff-go`, `gruff-php`, and `gruff-py` default to `8765` and `gruff-ts` defaults to `8767`; use `--port` when running multiple dashboards at the same time.
+The dashboard renders HTML reports on demand. It has no authentication, so keep the default loopback bind unless the network is trusted. The other gruff ports use different default ports (see [Dashboard](docs/dashboard.md)); pass `--port` to run several dashboards at once.
 
 ## Trust Boundary
 
@@ -417,7 +359,7 @@ Default scans are source-only and local-only. `gruff-rs` does not execute target
 
 <!-- gruff-docs:begin release-line -->
 
-`0.5.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v2`, SARIF rendering, and CLI exit semantics are the contract for this line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
+`0.6.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
 
 <!-- gruff-docs:end release-line -->
 
@@ -440,7 +382,7 @@ cargo clippy --all-targets -- -D warnings
 bin/gruff-rs analyse . --format json --no-baseline
 ```
 
-`scripts/preflight-checks.sh` runs formatting, Clippy, unit tests, shell lint, the deny and stop hook exit-contract self-tests, rule listing, JSON and SARIF fixture scans, patch-input diff smoke tests, selector/exclusion/custom-rule smokes, documentation drift fixtures, and a dogfood scan of the whole project gated by `minimumSeverity.analyse` in `.gruff-rs.yaml`.
+`scripts/preflight-checks.sh` is the full gate CI runs. Its checks include shell lint and hook self-tests, dependency audit, workflow validation, formatting, Clippy, tests, fixture and smoke scans, documentation drift checks, and a dogfood scan of this repository gated by `failOn.analyse` in `.gruff-rs.yaml`.
 
 ## Documentation
 
@@ -451,6 +393,7 @@ bin/gruff-rs analyse . --format json --no-baseline
 - [Output Formats](docs/output-formats.md) - text, JSON, HTML, Markdown, GitHub annotations, hotspot, and SARIF.
 - [CI Integration](docs/ci-integration.md) - GitHub Actions, SARIF upload, baselines, and patch diff scans.
 - [Dashboard](docs/dashboard.md) - local dashboard flags and safety model.
+- [Releasing](docs/releasing.md) - maintainer steps from a verified commit to a published release.
 - [Changelog](CHANGELOG.md)
 - [Upgrading](UPGRADING.md)
 - [Action metadata](action.yml)

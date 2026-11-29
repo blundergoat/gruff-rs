@@ -1,7 +1,78 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 - 2026-11-29
 
+All five gruff ports now share one set of JSON (`gruff.analysis.v3`, `gruff.summary.v3`), baseline (`gruff.baseline.v3`), hook (`gruff.hook.v2`), scoring, discovery and config contracts. The catalogue goes from 85 to 71 rules (15 removed, 1 added; 61 on by default, 10 opt-in). `UPGRADING.md` has every migration command and the way back to 0.5.
+
+### Breaking Changes
+
+- **BREAKING: Machine JSON is `gruff.analysis.v3` and `gruff.summary.v3`.** `summary --format json` is the analysis envelope without `findings`. `findings[].filePath`, `score.topOffenders[].filePath` and top-level `suppressedCount` are removed (read `findings[].file`, `score.topOffenders[].file` and `summary.suppressedFindings`); ignored paths move from `paths.ignoredPathDetails` to `paths.details` and Rust-only data to `extensions.rs`. `docs/output-formats.md` lists the rest of the v3 shape.
+- **BREAKING: Agent hooks emit `gruff.hook.v2` instead of `gruff.hook.v1`.** The envelope adds required `run` and `suppressions` keys, and exits are `0` (below the gate), `1` (`--fail-on`, `--fail-on-new` or `--fail-on-diagnostics` reached) and `2` (the run could not happen). Consumers that validate the exact key set must update.
+- **BREAKING: `list-rules --format json` returns `{"rules": [...]}`.** Each scalar `threshold` becomes a named `thresholds` map such as `{"maxLines": 1000}`.
+- **BREAKING: Baselines are `gruff.baseline.v3`, keyed by a line-free identity.** A row hashes tool language, rule ID, path and subject (symbol plus declaration ordinal, or the digit-normalised message), so edits above a finding keep its review and extra occurrences report as new. A 0.5 (`gruff.baseline.v1`) baseline fails closed and names `gruff-rs analyse --migrate-baseline <old> --generate-baseline <new>`. Sensitive-data findings are only counted under `sensitive.counts` and can no longer be baselined; use `sensitiveExclusions`.
+- **BREAKING: SARIF `partialFingerprints.gruffFingerprint` uses the baseline identity.** Existing code-scanning alerts close and reopen once (same-named declarations in one file split apart), then survive ordinary edits. Sensitive findings carry no `partialFingerprints`.
+- **BREAKING: Every score changes.** Each pillar scores `floor + (100 - floor) / (1 + density / densityScale)`, so a project's grade no longer depends on its size; the error weight rises `8 -> 12`, the advisory weight falls `1.5 -> 1`, and grade boundaries stay `A>=90`, `B>=80`, `C>=70`, `D>=60`. A run that evaluates nothing scores `null` and shows `Composite: n/a (nothing evaluated)`, and `score.pillars[]` lists every rule-backed pillar with `applicable` and `grade`.
+- **BREAKING: `failOn:` replaces the per-command `minimumSeverity:` map.** The old map fails with exit `2`; scalar `minimumSeverity:` now only hides findings below one severity. `gruff-rs migrate-config --config <old> --output <new>` renames it.
+- **BREAKING: Default scans follow the shared fallback ignore policy.** Fallback ignores defer to `.gitignore` and match at any depth, and files named on the command line bypass Git and fallback ignores. `target` and VCS internals stay excluded, even with `--include-ignored`.
+- **BREAKING: Fifteen 0.5 rules are removed (ADR-024).** Config entries, `--include-rule` and `--exclude-rule` that name one exit `2`, and `migrate-config` strips them; old baseline rows for them report as resolved.
+  - Below the precision deletion floor: `concurrency.unbounded-channel`, `docs.stale-todo`, `modernisation.manual-is-empty`, `naming.boolean-prefix`, `naming.generic-function`, `performance.clone-in-loop`, `performance.format-in-loop`, `test-quality.conditional-logic`, `test-quality.sleep-in-test`, `waste.unreachable-code`.
+  - Right less than half the time: `dependency.path-source` (0/13 actionable), `error-handling.public-unwrap` (14/44), `security.path-traversal-candidate` (1/20), `sensitive-data.database-url-password` (0/25), `sensitive-data.hardcoded-env-value` (0/25).
+- **BREAKING: Eight rules are off by default.** Re-enable one with `rules.<id>.enabled: true` or `--include-rule <id>` (which also narrows the run); a `severity:` override alone leaves it off, and an earlier `init` config that lists `enabled: true` keeps it on.
+  - `complexity.cyclomatic`: 23/45 actionable at >=1.5x the limit, below the 0.60 floor.
+  - `security.process-command`, `security.unsafe-deserialization`: input provenance unresolved.
+  - `security.github-actions-broad-permissions`, `security.hardcoded-bind-all-interfaces`: 1 and 9 findings, too few to establish the floor.
+  - `ci.github-event-shell-interpolation`, `security.sql-dynamic-query`, `security.ssrf-candidate`: 0/4 judged findings each.
+- **BREAKING: All nine `sensitive-data.*` rules default to `warning`.** `--fail-on error` no longer fails on a secret unless you set `rules.<id>.severity: error`.
+- **BREAKING: Rule confidence follows measured precision and applies to every built-in finding.** Ten rules change confidence (high at >= 0.85 error-adjusted precision, medium >= 0.70, low below), which changes their score weight.
+  - Down: `complexity.cognitive` (high to low); `error-handling.production-panic`, `security.unsafe-block`, `sensitive-data.private-key`, `waste.unwrap-expect` (high to medium).
+  - Up to high: `dead-code.unused-private-function` (from low); `docs.missing-public-doc`, `docs.weak-safety-rationale`, `naming.short-variable`, `security.github-actions-unpinned-action` (from medium).
+  - Detectors no longer override it, so `modernisation.manual-contains` findings drop to medium and medium `docs.missing-public-doc` and `security.github-actions-remote-shell` findings rise to high.
+- **BREAKING: Three documentation rules check every function by default.** With `everyCallable: true`, `docs.missing-public-doc`, `docs.missing-param-doc` and `docs.missing-return-doc` also check private, crate-visible and bridge-macro functions and `const`/`static` closures, require a `Result`'s success value to be described, and require exact parameter names. Set `rules.<id>.options.everyCallable: false` to check public functions only.
+- **BREAKING: Building from source requires Rust 1.90.** `cargo install gruff-rs --locked --version 0.6.0` fails on Rust 1.89 and earlier; upgrade the toolchain or use a prebuilt binary.
+
+### Added
+
+- **`gruff-rs migrate-config --config <old> --output <new>`.** Writes an upgraded copy of a 0.5 config: renames `minimumSeverity:` maps to `failOn:`, and removes `allowlists.secretPreviews`, empty `minimumSeverity:` placeholders and the 15 retired rule IDs. It refuses to empty a non-empty `rules.select`, and legacy config errors suggest it.
+- **`analyse --migrate-baseline <old> --generate-baseline <new>`.** Carries 0.5 reviews into a separate v3 file and leaves the original untouched, refusing same-path, symlink or hardlink targets. Generating at `gruff-baseline.json` refuses to overwrite a non-v3 baseline without `--force`, and the JSON `baseline` section publishes the nine cross-port fields (`applied`, `entries`, `generated`, `newFindings`, `resolvedFindings`, `source`, `suppressedFindings`, `unchangedFindings`, `path`).
+- **`sensitiveExclusions`.** Hides one reviewed sensitive-data finding by exact rule ID, project-relative path, optional `symbol` and required `reason`. A glob, wildcard, `message_contains` or `value` key, a non-sensitive rule, an absolute or `..` path, an empty reason or a duplicate scope exits `2`. Every entry, matched or not, publishes an audit row in JSON `suppressions[]`, text, HTML and Markdown. `exclude` and `sensitiveExclusions` now apply before baseline matching, so excluded findings no longer mark reviewed baseline rows as resolved.
+- **Inline lint and zizmor suppressions.** Rust `allow`/`expect` for `clippy::too_many_lines`, `clippy::too_many_arguments`, `clippy::cognitive_complexity`, `dead_code`, `unused` and `clippy::disallowed_names`, and workflow `zizmor: ignore[unpinned-uses]` / `ignore[dangerous-triggers]` comments suppress matching findings, each counted as an `inline` row and as SARIF `inSource`.
+- **`test-quality.duplicate-test-body`, on by default.** Reports three or more tests in one module, each at least four statements long, whose bodies differ only in literals, and suggests a table-driven loop.
+- **`deepScanBudget` and `--deep-scan-budget LINES:BYTES|off`.** Rust files over 20,000 lines or 2,000,000 bytes skip syntax-tree analysis but keep size and sensitive-data checks, with a non-fatal `bounded-deep-scan` diagnostic.
+- **Configurable entropy thresholds.** `rules.sensitive-data.high-entropy-string.thresholds` takes `minLength` (1-65535, default 32) and `entropy` (default 4.2).
+- **Scoring and catalogue detail.** Envelopes publish `score.evaluatedFiles` and `score.scoredPillars`, and `list-rules` shows reviewed false-positive shapes and mitigations for every medium- and low-confidence rule.
+
+### Changed
+
+- **Security and sensitive-data rules skip test, fixture and example files.** Every security rule (including security-pillar `dependency.*` and `ci.*`) and every sensitive-data rule except `sensitive-data.pii-test-fixture` skips directories named `test`, `tests`, `__tests__`, `spec`, `testdata`, `fixtures` or `examples` (any case) and test filenames (`*_test.go`, `test_*.py`, `*_test.py`, `*Test.php`, `*.test.*`, `*.spec.*`), counting each skip as a `source: "built-in"` audit row. **The trade-off is deliberate: a real vulnerability or credential committed under those paths is no longer reported.**
+- **Vendored, built and minified files are skipped.** `vendor`, `vendors`, `third_party`, `third-party`, `bower_components` and `dist` at any depth, and `*.min.*` files, are skipped even under a `.gitignore`; pass `--include-ignored` or name the file to scan it.
+- **`sensitive-data.high-entropy-string` is quieter.** It skips nine package-manager lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `composer.lock`, `Cargo.lock`, `go.sum`, `uv.lock`, `poetry.lock`) that other secret rules still scan, needs one letter and one digit instead of upper, lower and digit (+5 corpus findings), and ignores public PEM blocks and whole-value public formats such as `./.hidden/...` paths, GitHub commit references and UUIDs.
+- **Sample values and AWS session keys.** Twenty vendor-documented sample values, such as AWS example keys and the jwt.io sample token, no longer report when matched whole. `sensitive-data.aws-access-key` now also reports temporary `ASIA` keys and ignores all-`X` placeholders.
+- **Size rules count code lines and report in two bands.** `size.function-length`, `size.file-length` and `test-quality.long-test` (from the first assertion) skip blank lines, comments and attributes, with thresholds unchanged (50, 1000 and 120), and `size.file-length` reports inline `#[cfg(test)]` modules separately. Below 1.5x the limit, `size.*` and `complexity.*` findings are advisory (`limitBand: "lower"`); at 1.5x or more they keep their severity (`limitBand: "upper"`).
+- **Complexity is counted on the syntax tree.** A `match` counts once and `?` adds nothing, and `complexity.cognitive` no longer charges nesting for an early-exit guard or a match arm.
+- **Function findings point at the `fn` line** instead of the first doc comment or attribute, so the line-sensitive `fingerprint` moves; baselines are unaffected.
+- **Documentation-rule messages say what's missing.** `docs.missing-param-doc` names every undocumented parameter, `docs.missing-public-doc` adds `"Also say ..."` for parameters, return value and errors, and `docs.missing-return-doc` skips `-> ()` and `-> !` and accepts getter and conversion summaries.
+- **Precision fixes.**
+  - `dead-code.unused-private-item-candidate` reads `{ident}` and `{ident:...}` captures in `format!`, `println!` and the other standard formatting macros.
+  - `naming.short-variable` accepts `at`, `by`, `on`, `to` and `up`.
+  - `waste.unwrap-expect` skips Cargo-set variables in `build.rs`, single-literal `CString::new`, `Regex::new`, `Url::parse` and address `from_str`, and, in full scans, `tests.rs` modules gated by `#[cfg(test)]`.
+  - `security.unsafe-block` reads the whole comment block above `unsafe` for `SAFETY`.
+  - `security.process-command` accepts fixed string-literal argument arrays and bare programs that only set a working directory.
+  - `security.github-actions-broad-permissions` skips a single concrete job scope, `security.hardcoded-bind-all-interfaces` skips CIDR comparisons and client-only bindings, and `security.template-injection-xss` skips Axum handlers that format only a payload-free `Debug` enum.
+  - `security.github-actions-unpinned-action` exempts `actions/*` and `github/*` (474 -> 271 on the corpus), and `security.github-actions-secrets-in-pr` reports only `pull_request_target` and skips `secrets.GITHUB_TOKEN` (7 -> 0 on the corpus).
+
+### Fixed
+
+- **Relative paths resolve from the launch directory.** `--config`, `--baseline` and `--generate-baseline` are read relative to where you run gruff-rs (a discovered `.gruff-rs.yaml` is still read at the project root), errors name files as typed instead of by host path, and a broken `--config` with an out-of-root target exits `2` instead of panicking with exit `101`.
+- **Nested Git repositories stay separate.** Project-root discovery stops at a `.git` directory or file, so a nested repository no longer picks up an ancestor's config or `.gitignore`.
+- **An unreadable scope or empty `--changed-ranges` fails closed.** `analyse` and `hook` exit `2` with one `changed-region` diagnostic and no findings.
+- **`#` symbols no longer abort baselines.** Raw identifiers normalize (`r#match` -> `match`) in baseline identities and SARIF fingerprints, so regenerate once if affected; other `#`-bearing symbols drop only that finding's identity.
+- **Seven Rust false-positive fixes (11-repository corpus 31,710 -> 29,338 findings)** in `error-handling.unimplemented-placeholder`, `docs.missing-return-doc`, `test-quality.should-panic-without-expected`, `security.unsafe-block`, `docs.weak-safety-rationale`, `docs.commented-out-code` and the two `dead-code.*` rules (for example, serde helper attributes now count as uses).
+- **Selectors and private keys.** `--include-rule`/`--include-pillar` override config `rules.ignore`, `--show-*`/`--hide-*` reject unknown rules and pillars with exit `2`, and `sensitive-data.private-key` keeps reporting bare headers and truncated or escaped keys.
+
+### Known Limitations
+
+- **Baseline migration keeps a review only when its finding's message is unchanged.** A 0.5 review whose finding changed wording or measured value in 0.6, as `docs.missing-public-doc` and `size.function-length` messages often did, comes back as new and needs reviewing again.
+- **`security.process-command` import resolution has no cross-port regression suite.** Telling `clap::Command` from `std::process::Command` (1,265 -> 6 findings on `clap`, measured 2026-08-12) ships without one; the suite is deferred past 0.6.0.
 
 ## v0.5.0 - 2026-08-16
 
