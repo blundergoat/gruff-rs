@@ -26,6 +26,8 @@ The native rule catalogue is the single source for reviewed false-positive guida
 A conversion summary such as `Converts an i128 to a Number` also counts when `Number` is the parsed direct return type or the value inside `Option<Number>`.
 Action prose without a return value, an unmatched destination, a complex return type, or a boolean result without its meaning still needs return prose.
 
+With the default `everyCallable: true`, a function returning unit needs a description such as “Returns unit” even when its signature omits `-> ()`. A diverging function should say that it never returns. A function returning `Result<(), E>` should explain its successful unit return. The rule reads the parsed signature, so a return arrow in a string cannot change the kind of return it asks about. With `everyCallable: false`, the check covers public value-returning functions outside test code and skips `Result` returns.
+
 **Two bands for size and complexity.** Every `size.*` and `complexity.*` finding reports in one of two bands, the same in every gruff port. Under one and a half times its limit, the finding is an advisory notice whatever the configured severity, carries `limitBand: "lower"`, and advises not to add to the unit. At one and a half times the limit or more, it keeps its severity, carries `limitBand: "upper"`, and advises splitting the unit, or for a complexity rule simplifying the execution path. The message is the same in both bands, so a finding keeps its identity when its unit crosses the boundary. The inline test-module `size.file-length` finding carries no band; its `testModule` key names the module instead.
 
 ## Rule Selection

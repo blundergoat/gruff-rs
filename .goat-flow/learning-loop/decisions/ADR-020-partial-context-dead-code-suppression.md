@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-06-11
 **Author(s):** Codex, on user-delegated implementation
-**Ticket/Context:** `.goat-flow/plans/0.4.0/M01-scope-dependent-dead-code-fp.md`; audit evidence in `.goat-flow/scratchpad/sibling-audit-2026-06-10.json`.
+**Ticket/Context:** 0.4.0 M01, scope-dependent dead-code false positives; audit evidence in the local 2026-06-10 sibling audit.
 
 ## Decision
 

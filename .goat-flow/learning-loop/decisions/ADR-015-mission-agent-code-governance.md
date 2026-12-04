@@ -37,7 +37,7 @@ Concrete evidence that the mission must drive tuning (gathered 2026-05-30): `com
 
 - The mission is documented as `## Mission` in `README.md`, `CLAUDE.md`, `AGENTS.md`, and `.goat-flow/architecture.md`, and as a user-facing `docs/mission.md`, with this ADR as the binding decision the rule set is measured against.
 - Complexity strictness (`complexity.cyclomatic` 10, `complexity.cognitive` 15, `complexity.nesting-depth` 4) is justified by verifiability, not convention, and must not be relaxed toward generic defaults without re-deciding against this ADR.
-- Rule and threshold reviews weigh false-positive rate above coverage. New default-on rules must be classified TP/FP against at least one repository outside this tree (`.goat-flow/lessons/verification.md`).
+- Rule and threshold reviews weigh false-positive rate above coverage. New default-on rules must be classified TP/FP against at least one repository outside this tree (`.goat-flow/learning-loop/lessons/verification.md`).
 - Known divergences to reconcile against this mission (open as of 2026-05-30):
   - the complexity scanners count control-flow keywords inside comments (`src/built_in_rules/blocks.rs`), inflating `cyclomatic` / `cognitive` / `nesting-depth` — and they do so via the doc comments the mission mandates;
   - the `docs.*` rules fire on `pub` items only (`src/built_in_rules/docs_rules.rs`, search: `is_externally_public`), but the mission requires doc comments even on private one-liners.

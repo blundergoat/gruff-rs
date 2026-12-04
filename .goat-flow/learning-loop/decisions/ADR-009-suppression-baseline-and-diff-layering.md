@@ -34,13 +34,13 @@ can execute external commands or inspect alternate trees.
 The M24 matrix records convergent evidence from Clippy, rust-analyzer, Detekt,
 RuboCop, SwiftLint, Semgrep, and golangci-lint:
 
-- `.goat-flow/scratchpad/related-projects/rust-clippy/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-analyzer/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/detekt/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rubocop/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/swiftlint/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/semgrep/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/golangci-lint/STUDY.md`
+- Clippy: local M24 study notes
+- rust-analyzer: local M24 study notes
+- Detekt: local M24 study notes
+- RuboCop: local M24 study notes
+- SwiftLint: local M24 study notes
+- Semgrep: local M24 study notes
+- golangci-lint: local M24 study notes
 
 M22 showed that count-like baselines can coexist with gruff's exact baseline
 only as an optional second layer. M23 showed that line-level diff filtering is

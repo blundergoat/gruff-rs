@@ -1,6 +1,6 @@
 ---
 category: analyzer
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-04
 ---
 
 ## Footgun: Cross-File Dead-Code Signal Breaks Under Partial Discovery
@@ -25,6 +25,19 @@ produced Rust ASTs and marks any missing selected input incomplete. Keep the
 `read-error` fatal and separately emit partial-context suppression. Regression:
 `src/tests/project_tests/dead_code_coverage.rs` (search:
 `dead_code_partial_context_suppresses_candidate_when_rust_read_fails`).
+
+**2026-12-04 extension:** `is_partial` compares against the whole project only
+when `dead-code.unused-private-item-candidate` or `waste.unwrap-expect` is
+enabled. With both off, `project_coverage` (`src/analysis.rs`, search:
+`if !needs_universe`) uses the analysed files as the discoverable set, so a
+one-file scan reads as whole. A baseline that trusted `is_partial` alone
+counted reviewed findings in unscanned files as resolved. The baseline now also
+requires the requested paths to name the project root:
+`ProjectCoverage::covers_whole_project` (`src/source.rs`, search:
+`pub(crate) fn covers_whole_project`). Regression:
+`src/tests/scenarios/stable_identity.rs` (search:
+`partial_scan_reports_no_reviewed_row_resolved`), which repeats the scan with
+both rules off.
 
 ## Footgun: Enriched Rule Definitions Require A `related` Arm
 
@@ -231,6 +244,21 @@ run a compiling focused test immediately after the move.
 
 Regression coverage: this footgun re-fires every time the catalogue grows and a new rule file lands. No dedicated regression test — dogfood scan catches it.
 
+## Footgun: Reparsing Text Derived From A Rust File Skips Its Nesting Guard
+
+**Status:** active | **Created:** 2026-12-03 | **Evidence:** OBSERVED
+**Decision changed:** Parse Rust text a rule builds from part of a file with `crate::project::parse_rust_fragment`, never with bare `syn::parse_str`.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`parse_rust_file` in `src/project/mod.rs` (search: `const MAX_RUST_BRACKET_NESTING`) refuses a file whose brackets nest more than 256 deep, because syn's parser recurses once per level. It measures only the file's own tokens.
+
+Text a rule derives is a new token stream. `body_without_doc_comments` in `src/built_in_rules/rustdoc_parsing.rs` drops every line that starts with `//`, even inside a block comment. Block comments nest, so dropping a `// /*` line can expose brackets the comment hid. A crafted file with 100,000 such brackets aborted the whole scan through `own_signature` in `src/built_in_rules/docs_rules.rs`, even on the 64 MiB analysis thread.
+
+`own_signature` now uses `parse_rust_fragment`. `is_parseable_rust` in `src/built_in_rules/comment_item_and_blocks.rs` stays bounded by `is_snippet`'s caps (search: `const MAX_SNIPPET_BYTES`).
+
+Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`).
+
 ## Resolved Entries
 
 ## Footgun: Complexity Scanners Count Control-Flow Keywords In Comments
@@ -238,7 +266,7 @@ Regression coverage: this footgun re-fires every time the catalogue grows and a 
 **Status:** resolved | **Created:** 2026-05-30 | **Resolved:** 2026-07-13 | **Evidence:** ACTUAL_MEASURED
 **hallucination-risk:** high
 **Symptoms:** Control-flow words inside Rust comments inflated cyclomatic and NPath measurements, so well-documented functions could receive complexity findings for decisions they did not contain.
-**Why it happened:** `analyse_block_complexity` originally consumed the string-masked `searchable_body` without removing comments. The stale entry also pointed at `.goat-flow/decisions/ADR-015-mission-agent-code-governance.md` instead of the live `.goat-flow/learning-loop/decisions/ADR-015-mission-agent-code-governance.md` decision.
+**Why it happened:** `analyse_block_complexity` originally consumed the string-masked `searchable_body` without removing comments. The stale entry also pointed at ADR-015's path from before the learning-loop move instead of the live `.goat-flow/learning-loop/decisions/ADR-015-mission-agent-code-governance.md` decision.
 **Resolution:** `src/built_in_rules/syntax_complexity.rs` (search: `pub(crate) fn syntax_complexity`) counts cyclomatic, nesting, and cognitive complexity on the parsed `syn` block, which holds no comments; this replaced the comment-masked text body on 2026-10-09 (precision-floor M14). `src/tests/rule_behaviours/mission_retune_guards.rs` (search: `complexity_rules_ignore_comment_keywords_and_question_marks`) proves comment-only keywords stay silent. `complexity.npath` was separately removed under ADR-016.
 **Prevention:** Keep every complexity metric on the syntax tree, and retain the comment-keyword regression whenever the complexity visitor changes.
 

@@ -29,11 +29,11 @@ exist. Adding concrete edits, dry-run output, or SARIF fixes to
 The M24 matrix records convergent fix-safety evidence from Ruff, Biome, Clippy,
 rust-analyzer, and RuboCop:
 
-- `.goat-flow/scratchpad/related-projects/ruff/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/biome/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-clippy/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-analyzer/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rubocop/STUDY.md`
+- Ruff: local M24 study notes
+- Biome: local M24 study notes
+- Clippy: local M24 study notes
+- rust-analyzer: local M24 study notes
+- RuboCop: local M24 study notes
 
 Those analyzers separate diagnostic severity from edit applicability or
 autocorrect safety. This matters for gruff because many high-severity findings,
