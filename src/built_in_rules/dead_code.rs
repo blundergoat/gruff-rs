@@ -1,3 +1,8 @@
+//! Same-file dead-code check for private functions that nothing else in their file refers to.
+//!
+//! It runs on one parsed Rust file at a time, covering free functions, inherent impl methods and inline modules; trait impls are skipped.
+//! Test-only code, public functions and `main` are never reported, and neither is a parent module file that declares `mod name;`.
+
 use super::*;
 
 /// Runs the unused-private-function check over every top-level item of one parsed Rust file.
@@ -5,6 +10,7 @@ use super::*;
 /// `file` supplies the display path for each finding, `ast` supplies the top-level items, and `findings` receives every new finding.
 /// `source` is the file text; it passes through `rust_code_reference_source` before any same-file reference is counted.
 /// Top-level items start outside test context.
+/// Returns unit.
 pub(crate) fn analyse_dead_code(
     file: &SourceFile,
     ast: &syn::File,
@@ -21,6 +27,7 @@ pub(crate) fn analyse_dead_code(
 ///
 /// `file` supplies the display path for findings, `item` is the item to inspect, and `source` is the file's reference-counting text.
 /// `test_context` is true inside a test-only module and suppresses findings there; new findings are appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_dead_code_item(
     file: &SourceFile,
     item: &Item,
@@ -40,6 +47,7 @@ pub(crate) fn analyse_dead_code_item(
 ///
 /// `file` supplies the display path, `item_fn` supplies the visibility, attributes, signature, body and name span to check.
 /// `source` is the file's reference-counting text, `test_context` is true inside a test-only module, and `findings` receives any finding.
+/// Returns unit.
 pub(crate) fn analyse_dead_item_fn(
     file: &SourceFile,
     item_fn: &syn::ItemFn,
@@ -68,6 +76,7 @@ pub(crate) fn analyse_dead_item_fn(
 /// `file` supplies the display path, `item_impl` is the impl block, and `source` is the file's reference-counting text.
 /// `test_context` is true inside a test-only module; a test or `cfg(test)` attribute on the impl also makes its methods test code.
 /// New findings are appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_dead_impl(
     file: &SourceFile,
     item_impl: &syn::ItemImpl,
@@ -91,6 +100,7 @@ pub(crate) fn analyse_dead_impl(
 ///
 /// `file` supplies the display path, `method` supplies the visibility, attributes, signature, body and name span to check.
 /// `source` is the file's reference-counting text, `test_context` is true for a test-only impl or module, and `findings` gets any finding.
+/// Returns unit.
 pub(crate) fn analyse_dead_impl_method(
     file: &SourceFile,
     method: &syn::ImplItemFn,
@@ -119,6 +129,7 @@ pub(crate) fn analyse_dead_impl_method(
 /// `file` supplies the display path, `item_mod` is the module, and `source` is the file's reference-counting text.
 /// `test_context` is true inside a test-only module, and `is_test_module` can also mark this module test-only for everything nested in it.
 /// New findings are appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_dead_mod(
     file: &SourceFile,
     item_mod: &syn::ItemMod,
@@ -154,6 +165,7 @@ pub(crate) struct DeadFunctionCandidate<'a> {
 /// Nothing is reported for a file that `is_parent_module_file` matches.
 ///
 /// Panics when a checked name is long enough to push a generated regex past the regex crate's size limit, or the reference cache lock is poisoned.
+/// Returns unit.
 pub(crate) fn analyse_dead_function(
     file: &SourceFile,
     source: &str,
@@ -213,12 +225,10 @@ fn is_reached_outside_file_references(
         || is_reached_without_rust_reference(attrs, sig, block)
 }
 
-// Rust submodules can call private items in their parent module, so a
-// file that declares `mod X;` is acting as a parent and its same-file
-// dead-code detection misses descendant call sites. Skip dead-code on
-// parents - the cost of a stale helper in a parent module is low,
-// and the false-positive rate without this skip is high.
 /// Detects a parent module file by a line-leading out-of-line `mod name;` declaration, so dead-code checks can skip it.
+///
+/// Child modules can call a parent's private items, so same-file counting misses those calls and would report false positives.
+/// Skipping the whole parent file costs little: at worst a stale helper there goes unreported.
 ///
 /// `source` is the file text to search for a line-leading `mod` declaration, optionally `pub` or `pub(...)`, ending in a semicolon.
 /// The module name must be an ASCII identifier, so a declaration with a non-ASCII or raw `r#` name is not detected.

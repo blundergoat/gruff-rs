@@ -145,6 +145,7 @@ pub(crate) fn should_handle_diff_header(
 /// Register the current file in the line map before any added line, so a file whose hunks only delete still counts as changed.
 ///
 /// `line_map` gains an empty line set for `current_file` unless it has one, and nothing happens when `current_file` is None.
+/// Returns unit.
 pub(crate) fn ensure_diff_file_entry(
     line_map: &mut DiffPatchLineMap,
     current_file: &Option<String>,
@@ -158,6 +159,7 @@ pub(crate) fn ensure_diff_file_entry(
 ///
 /// `line` is ignored unless `state` has both a current file and an open hunk; added lines are recorded in `line_map`.
 /// Added and context lines advance the new-side counter, while non-hunk text or reaching zero remaining lines closes the hunk.
+/// Returns unit.
 pub(crate) fn record_diff_hunk_line(
     line: &str,
     state: &mut DiffPatchState,
@@ -613,6 +615,7 @@ fn partition_findings_by_patch(
 /// `report` gains the diagnostic, which names no file or line and leaves `invalidates_run` unset.
 /// `total_findings`, `kept_findings` and `suppressed_findings` are the filter's before, kept and dropped counts.
 /// `missing_files` are the patch files the run did not analyse, named in the message.
+/// Returns unit.
 fn push_patch_filter_diagnostic(
     report: &mut AnalysisReport,
     total_findings: usize,
@@ -638,6 +641,7 @@ fn push_patch_filter_diagnostic(
 ///
 /// `summaries` are changed in place: every count is reset to 0, then raised by one per finding whose config key and index match.
 /// `suppressed_findings` are the suppressed findings still in the report; one matching no summary is not counted.
+/// Returns unit.
 pub(crate) fn recount_suppressions(
     summaries: &mut [SuppressionSummary],
     suppressed_findings: &[SuppressedFinding],

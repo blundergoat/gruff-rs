@@ -1,4 +1,7 @@
 //! Exercise FAMILY-CONTRACT.md section 16 group membership through the configured project analyser.
+//!
+//! The tests write Rust test functions into a temporary project, analyse it, and read the `test-quality.duplicate-test-body` findings.
+//! They pin which repeated test bodies form a group and what the group finding tells the developer who runs `analyse`.
 
 use super::*;
 
@@ -58,6 +61,7 @@ fn group_findings(root: &Path, enabled: bool) -> Vec<Finding> {
 /// `bodies` become plain `#[test]` functions in a fresh temporary project, and `enabled` is passed on to `group_findings`.
 /// It panics unless exactly `expected` groups appear; the first must anchor at line 3 on `case_0` with medium confidence and every body as a member.
 /// The group message must name every member and contain "table-driven case loop" and "descriptive label"; `label` tags count and line failures.
+/// Returns unit.
 fn assert_plain_groups(label: &str, bodies: &[&str], enabled: bool, expected: usize) {
     let members: Vec<_> = bodies.iter().map(|body| (PLAIN, *body)).collect();
     let project = tempdir().expect("project");
@@ -641,9 +645,10 @@ fn duplicate_groups_stay_within_one_module() {
     assert_eq!(names, ["first::one", "first::two", "first::three"]);
 }
 
-/// The field report's one- and two-statement f18 tests stay silent below the Rust minimum; with four
-/// statements each, the three positive assertions form one group, the negated pair stays silent, and
-/// folding the cases removes the finding.
+/// The field report's one- and two-statement sorting tests stay silent below the four-statement Rust minimum.
+///
+/// With four statements each, the three positive assertions form one group and the negated pair stays silent.
+/// Folding the cases removes the finding.
 #[test]
 fn field_report_sorting_group_disappears_when_folded() {
     let _guard = analysis_lock();

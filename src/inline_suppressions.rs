@@ -2,17 +2,79 @@
 //!
 //! A Rust `allow` or `expect` attribute, or a matching zizmor comment, can suppress a finding without a duplicate Gruff setting.
 //! Attributes apply to the item and enclosing scopes in the same file. Cross-file attributes leave the finding visible.
+//! A `gruff:disable` comment that names a rule ID no built-in or custom rule uses gets a nonfatal warning.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::OnceLock;
 
+use regex::Regex;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, Item, Meta, Token};
 
 use crate::analysis::apply_report_exclusions;
 use crate::config::{Config, DeepScanBudget};
-use crate::report::{Finding, SuppressedFinding, SuppressionSummary};
+use crate::report::{Finding, RunDiagnostic, SuppressedFinding, SuppressionSummary};
+
+/// Warn about each well-formed rule ID in a `gruff:disable` directive comment that names neither a built-in nor a custom rule.
+/// The check only reports; it leaves this port's suppression rules unchanged.
+///
+/// `source` is the Rust file text, `path` its display path, and `config` supplies the custom rule IDs that count as known.
+/// Returns one nonfatal `suppression-unknown-rule` diagnostic per unknown rule ID, at its comment's line.
+/// A file with no directive returns an empty list, and a directive whose ID list has an empty entry is skipped.
+pub(crate) fn unknown_gruff_suppressions(
+    source: &str,
+    path: &str,
+    config: &Config,
+) -> Vec<RunDiagnostic> {
+    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
+    static REASON: OnceLock<Regex> = OnceLock::new();
+    static RULE_ID: OnceLock<Regex> = OnceLock::new();
+    let directive = DIRECTIVE.get_or_init(|| {
+        Regex::new(r"(?i)\bgruff\s*:\s*disable(?:-next|-file)?\s*=([^\r\n]*)")
+            .expect("literal directive pattern")
+    });
+    if !directive.is_match(source) {
+        return Vec::new();
+    }
+    let reason =
+        REASON.get_or_init(|| Regex::new(r"\s+(?:--?|#).*$").expect("literal reason pattern"));
+    let rule_id = RULE_ID.get_or_init(|| {
+        Regex::new(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$").expect("literal ID pattern")
+    });
+    let builtin = crate::rules::builtin_registry_cached();
+    let mut diagnostics = Vec::new();
+    // Mask string literals first so a directive quoted inside a string is not read as a comment.
+    let masked = crate::parser::strip_rust_string_literals(source);
+    for comment in crate::parser::extract_rust_comments(&masked) {
+        let Some(parts) = directive.captures(&comment.text) else {
+            continue;
+        };
+        // Drop a trailing reason written after whitespace and `-`, `--` or `#`, leaving the comma-separated IDs.
+        let written_ids = reason.replace(&parts[1], "");
+        let ids = written_ids.split(',').map(str::trim);
+        // A list with an empty entry, such as a bare `=` or a trailing comma, is malformed, so the comment gets no warning at all.
+        if ids.clone().any(str::is_empty) {
+            continue;
+        }
+        for id in ids {
+            if rule_id.is_match(id)
+                && !builtin.contains(id)
+                && !config.custom_rules.iter().any(|rule| rule.id == id)
+            {
+                diagnostics.push(RunDiagnostic {
+                    diagnostic_type: "suppression-unknown-rule".to_string(),
+                    message: format!("Unknown gruff rule ID {id:?} in suppression comment."),
+                    file_path: Some(path.to_string()),
+                    line: Some(comment.line),
+                    invalidates_run: Some(false),
+                });
+            }
+        }
+    }
+    diagnostics
+}
 
 /// Reason on each inline audit row; every port publishes these exact words (FAMILY-CONTRACT.md section 13c).
 pub(crate) const INLINE_SUPPRESSION_REASON: &str =
@@ -114,6 +176,7 @@ fn partition_inline_findings(
 ///
 /// `removed` holds the covered findings by file and rule; each row is appended to `summaries` and its findings to `suppressed`.
 /// Row indexes start at the number of existing `summaries` whose source is set and rise in file-then-rule order.
+/// Returns unit.
 fn push_inline_rows(
     removed: InlineFindingsByFileAndRule,
     summaries: &mut Vec<SuppressionSummary>,
@@ -191,7 +254,7 @@ impl FileSuppressions {
             || (source.len() <= deep_scan_budget.max_bytes
                 && source.lines().count() <= deep_scan_budget.max_lines);
         let scopes = if is_rust && within_budget {
-            syn::parse_file(&source)
+            crate::project::parse_rust_file(&source)
                 .map(|file| file_scopes(&file))
                 .unwrap_or_default()
         } else {
@@ -254,6 +317,7 @@ fn file_scopes(file: &syn::File) -> Vec<(usize, usize, Vec<String>)> {
 ///
 /// `item` is the item to record, and `scopes` gains the line range of it and of each method or nested item whose attributes allow a lint.
 /// Attributes are read on functions, impls, modules, traits, structs, enums, consts, statics and type aliases, and on impl or trait methods.
+/// Returns unit.
 fn collect_item_scopes(item: &Item, scopes: &mut Vec<(usize, usize, Vec<String>)>) {
     let attrs: &[Attribute] = match item {
         Item::Fn(item) => &item.attrs,
@@ -302,6 +366,7 @@ fn collect_item_scopes(item: &Item, scopes: &mut Vec<(usize, usize, Vec<String>)
 ///
 /// `block` is the function body whose statements are scanned for nested `syn::Stmt::Item` declarations.
 /// `scopes` receives each attributed nested item's line range in traversal order.
+/// Returns unit.
 fn collect_block_item_scopes(block: &syn::Block, scopes: &mut Vec<(usize, usize, Vec<String>)>) {
     for stmt in &block.stmts {
         // An item declared inside a function body, such as a nested fn, can carry its own suppression attribute.
@@ -314,6 +379,7 @@ fn collect_block_item_scopes(block: &syn::Block, scopes: &mut Vec<(usize, usize,
 /// Push the span's lines as a scope when the attributes allow any lint.
 ///
 /// `span` gives the first and last line, `attrs` are the item's attributes, and `scopes` gains the entry only when they allow a lint.
+/// Returns unit.
 fn push_scope(
     span: proc_macro2::Span,
     attrs: &[Attribute],

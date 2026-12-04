@@ -92,6 +92,7 @@ fn resolve_input_paths(options: &AnalysisOptions) -> Vec<PathBuf> {
 /// `input` is resolved against the project root in `session`, which also carries the options, config and shared ignored-path record.
 /// A missing `input` is pushed onto `missing_paths` as written; an existing file or directory adds its admitted sources to `files`.
 /// A file goes through the explicit-file exclusions, and a directory is walked with the full ignore rules.
+/// Returns unit.
 fn collect_input_path_sources(
     input: &Path,
     session: &DiscoverySession<'_>,
@@ -116,6 +117,7 @@ fn collect_input_path_sources(
 ///
 /// `session` supplies the project root, config and ignored-path record, and `absolute` is the file's absolute path.
 /// An excluded file is recorded as ignored with its reason; otherwise it goes onto `files` if it is a scannable source.
+/// Returns unit.
 fn collect_input_file_source(
     session: &DiscoverySession<'_>,
     absolute: &Path,
@@ -136,6 +138,7 @@ fn collect_input_file_source(
 /// Put discovered files in display-path order and drop a repeat of a file that sorts next to it.
 ///
 /// `files` is sorted in place by display path, then adjacent entries with the same absolute path are cut to the first.
+/// Returns unit.
 fn sort_and_dedupe_source_files(files: &mut Vec<SourceFile>) {
     files.sort_by(|left, right| left.display_path.cmp(&right.display_path));
     files.dedup_by(|left, right| left.absolute_path == right.absolute_path);
@@ -161,6 +164,7 @@ fn collected_ignored(
 /// `absolute` is the directory to walk, and `files` receives the admitted sources in walk order.
 /// `session` supplies the root, config and ignored-path record; its `include_ignored` lifts gitignore and non-VCS default exclusions.
 /// Entries the walker cannot read are skipped without a report; recording an exclusion panics if `session.ignored_paths` is poisoned.
+/// Returns unit.
 pub(crate) fn collect_directory_sources(
     absolute: &Path,
     session: &DiscoverySession<'_>,
@@ -298,6 +302,7 @@ fn should_keep_entry(entry: &DirEntry, filters: &DiscoveryFilters<'_>) -> bool {
 ///
 /// `ignored_paths` is the session's map keyed by display path, and `ignored` is added unless its path is already present.
 /// Panics if the map's lock is poisoned.
+/// Returns unit.
 pub(crate) fn record_ignored_path(
     ignored_paths: &Mutex<BTreeMap<String, IgnoredPath>>,
     ignored: IgnoredPath,
@@ -546,6 +551,7 @@ pub(crate) fn vcs_internal_component(relative: &str) -> Option<String> {
 ///
 /// `path` is checked with `is_scannable_source` and displayed relative to `project_root` where possible; `origin` records how it was found.
 /// `files` gains the new entry; an unsupported path leaves it unchanged.
+/// Returns unit.
 pub(crate) fn push_source_file(
     project_root: &Path,
     path: &Path,

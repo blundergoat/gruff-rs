@@ -30,6 +30,7 @@ const RETAINED_PYPA_ACTION: &str = include_str!(concat!(
 /// `root` is the project directory and `relative_path` is the fixture's location inside it; missing parent directories are created first.
 /// `source` becomes the complete file contents, replacing any file already at that path.
 /// Panics when the joined path has no parent or when the directories or the file cannot be written.
+/// Returns unit.
 fn write_github_metadata(root: &Path, relative_path: &str, source: &str) {
     let metadata_path = root.join(relative_path);
     let parent = metadata_path
@@ -436,9 +437,9 @@ pub(crate) fn github_actions_explicit_action_metadata_applies_shared_step_rules_
     );
 }
 
-/// Prove `uses:` reports a dependency attached directly to a GitHub step or job,
-/// and stays silent for `env:`, `with:`, and lookalike keys that only spell `uses`,
-/// and for GitHub's own first-party `actions/*` and `github/*` actions.
+/// Prove `uses:` reports a dependency attached directly to a GitHub step or job.
+///
+/// It stays silent for `env:`, `with:` and lookalike keys that only spell `uses`, and for GitHub's own `actions/*` and `github/*` actions.
 #[test]
 pub(crate) fn github_actions_uses_requires_step_placement() {
     let _guard = analysis_lock();
@@ -980,9 +981,10 @@ pub(crate) fn file_length_leaves_block_comment_padding_free() {
     );
 }
 
-/// Pin the no-config file-length gate end to end. The rule reads its bar from the
-/// catalogue, so this fails if a call site ever hardcodes a threshold or severity
-/// again and a `--no-config` scan stops matching what `list-rules` advertises.
+/// Pin the no-config file-length gate end to end.
+///
+/// The rule reads its bar from the catalogue; this fails if a call site hardcodes a threshold or severity.
+/// A `--no-config` scan must report the same bar that `list-rules` advertises.
 #[test]
 pub(crate) fn file_length_no_config_gate_matches_ratified_bar() {
     let _guard = analysis_lock();

@@ -281,6 +281,7 @@ pub(crate) fn analyse_with_artifacts(
 ///
 /// `unit` is the source unit, `ast` its syntax tree, `config` the rule settings, and `families` the enabled family flags.
 /// `function_blocks` caches the blocks, filled here when empty and needed, and findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -304,6 +305,7 @@ fn analyse_rust_rules(
 /// `blocks` holds the file's function blocks, or `None` when no family needs them, in which case nothing runs.
 /// `ast` is the syntax tree, also walked for closure items, trait default methods and the template-injection check.
 /// `unit` supplies the file and source, `config` the rule settings and `families` the enabled flags; findings go to `findings`.
+/// Returns unit.
 fn analyse_block_dependent_rust_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -348,6 +350,7 @@ fn analyse_block_dependent_rust_rules(
 ///
 /// `unit` supplies the file and text, `ast` serves the process-command and bind-all-interfaces checks, and `families` gates each check.
 /// Findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_source_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -381,6 +384,7 @@ fn analyse_rust_source_rules(
 ///
 /// `unit` supplies the file and source, `ast` is its syntax tree, `config` feeds the naming patterns, and `families` gates each family.
 /// Findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_ast_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,

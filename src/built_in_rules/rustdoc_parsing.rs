@@ -4,9 +4,10 @@
 
 use super::*;
 
-/// Attached outer rustdoc normalized for every function-level documentation rule.
-/// The source line records where the user's `///` or `/** */` comment begins,
-/// while the text supplies one shared section and prose contract to the scan.
+/// Attached outer rustdoc, normalized and shared by every function-level documentation rule.
+///
+/// `start_line` records where the user's `///` or `/** */` comment begins.
+/// `text` is the normalized comment that each documentation rule checks for sections and prose.
 #[derive(Clone)]
 pub(crate) struct FunctionRustdoc {
     pub(crate) text: String,
@@ -149,20 +150,6 @@ fn normalize_outer_rustdoc_text(text: &str) -> String {
         .join("\n")
         .trim()
         .to_string()
-}
-
-/// Check whether the function signature in `body` includes an explicit `-> <type>` return clause.
-///
-/// Strips rustdoc and comment lines first so doc examples like `/// fn foo() -> T {}` never trigger a false positive on `fn bar()`.
-/// Returns `true` when a `fn` header in the stripped `body` has an arrow before its opening brace, and `false` otherwise.
-pub(crate) fn signature_has_return_type(body: &str) -> bool {
-    static SIG_RETURN_REGEX: OnceLock<Regex> = OnceLock::new();
-    let code = body_without_doc_comments(body);
-    static_regex(
-        &SIG_RETURN_REGEX,
-        r"fn\s+[A-Za-z_][A-Za-z0-9_]*[^{;]*->\s*[^{;]+\{",
-    )
-    .is_match(&code)
 }
 
 /// Strip `///`, `//!`, and `//` lines from `body` while keeping line count aligned for offset-based checks.

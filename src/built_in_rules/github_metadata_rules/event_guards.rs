@@ -1,4 +1,8 @@
 //! Bounded source ownership and event proof for the existing workflow secret sink.
+//!
+//! Workflow YAML is read into a tree of block-mapping owners, and each job or step `if` guard is evaluated for `pull_request_target`.
+//! When a guard is provably false for that event, every line of its job or step is blocked for the secret-sink check.
+//! YAML aliases and anchors and unsupported expression tokens give no proof rather than being resolved.
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -92,10 +96,11 @@ fn child(nodes: &[GuardNode], parent: usize, key: &str) -> Option<usize> {
         .find(|&index| !nodes[index].is_item && nodes[index].key == key)
 }
 
-/// Inclusive ranges include references before an own late condition.
+/// Block every line of a job or step whose own `if` guard is provably false for `pull_request_target`, including lines above that `if`.
 ///
 /// `nodes` is the ownership tree and `index` is the job or step entry whose direct `if` child is evaluated; an out-of-range `index` panics.
 /// When that guard is provably false for `pull_request_target`, every line in the entry's inclusive range is added to `blocked`.
+/// Returns unit.
 fn mark_rejected(nodes: &[GuardNode], index: usize, blocked: &mut BTreeSet<usize>) {
     let Some(guard) = child(nodes, index, "if") else {
         return;

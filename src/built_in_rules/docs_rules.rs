@@ -11,6 +11,7 @@ pub(crate) static UNSAFE_FN_SIGNATURE_REGEX: OnceLock<Regex> = OnceLock::new();
 /// `block` is the parsed function to check and `file` is the source file the finding points at.
 /// `config` supplies the rule's `everyCallable` switch, which widens scope past externally public functions.
 /// The finding, appended to `findings`, asks for an intent line and for whatever parameters, return value and errors the fn has.
+/// Returns unit.
 pub(crate) fn analyse_public_function_doc(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -50,13 +51,13 @@ pub(crate) fn analyse_public_function_doc(
     }
 }
 
-/// Externally-public functions returning syntactic `Result<...>` should
-/// document the error contract. The rule fires when the preceding rustdoc
-/// (if any) does not contain `# Errors` or `## Errors`. Type-alias `Result`
-/// shapes are intentionally not detected - see `fn returns_result`.
+/// Report an externally public function returning a syntactic `Result<...>` whose rustdoc, if any, has no `# Errors` or `## Errors` section.
+///
+/// A `Result` behind a type alias is not detected by design; see `fn returns_result`.
 ///
 /// `block` is the parsed function, `file` is the source file the finding points at, and the finding is appended to `findings`.
 /// It also stays quiet for a `### Errors` heading or for error prose such as `fails if` or `returns an error`.
+/// Returns unit.
 pub(crate) fn analyse_missing_errors_section(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -92,13 +93,14 @@ pub(crate) fn analyse_missing_errors_section(
     ));
 }
 
-/// Public functions that can panic should declare `# Panics` in rustdoc.
-/// "Can panic" is approximated by `panic!`, `unwrap`, or `expect` in the
-/// body. Fires only on `pub` items so private helpers and test scaffolding
-/// are not noisy.
+/// Report a public function that can panic but whose rustdoc has no `# Panics` section.
+///
+/// "Can panic" is approximated by `panic!`, `unwrap` or `expect` in the body.
+/// Only externally public, non-test functions are checked, so private helpers and test scaffolding stay quiet.
 ///
 /// `block` is the parsed function and `file` its source file; a file on a test-infrastructure path is skipped.
 /// An empty rustdoc, a `Panics` heading or panic prose such as `panics if` also keeps it quiet; otherwise a finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_missing_panics_section(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -159,12 +161,13 @@ fn missing_panics_section_finding(file: &SourceFile, block: &FunctionBlock) -> F
     )
 }
 
-/// Public `unsafe fn` requires a `# Safety` rustdoc section explaining the
-/// caller invariants. The unsafe-ness is detected from the signature line
-/// in `block.body` (which includes the `fn` line and preceding attrs).
+/// Report a public `unsafe fn` whose rustdoc has no `# Safety` section explaining the caller's invariants.
+///
+/// Unsafety is read from the signature line in `block.body`, which includes the `fn` line and preceding attributes.
 ///
 /// `block` is the parsed function and `file` is the source file the finding points at.
 /// A `docs.missing-safety-section` warning is appended to `findings` unless the rustdoc has a `Safety` heading.
+/// Returns unit.
 pub(crate) fn analyse_missing_safety_section(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -206,14 +209,14 @@ pub(crate) fn analyse_missing_safety_section(
     ));
 }
 
-/// Public functions whose rustdoc does not mention each parameter by name
-/// produce a finding; with `everyCallable` on, so does every other function
-/// outside test code, bridge-macro fns included. Skips empty rustdoc,
-/// underscore-prefixed parameters, and, with the switch off, bridge-macro fns
-/// and a lone parameter whose rustdoc uses a contract keyword such as "path".
+/// Report a public function whose rustdoc does not mention each parameter by name; empty rustdoc and underscore-prefixed parameters are skipped.
+///
+/// With `everyCallable` on, every other function outside test code is checked too, bridge-macro fns included.
+/// With it off, bridge-macro fns and a lone parameter whose rustdoc uses a contract keyword such as "path" are skipped.
 ///
 /// `block` is the parsed function, `file` is the source file the finding points at, and `config` supplies the rule's `everyCallable` switch.
 /// One finding naming every undocumented parameter is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_missing_param_doc(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -302,10 +305,11 @@ fn missing_param_doc_finding(
     )
 }
 
-/// The second sentence of the missing-doc message: what else the rustdoc should say, asked only for what the
-/// fn has. It names each non-underscore parameter, asks what it returns only when it returns something other
-/// than `()` or `!` (for a `Result`, only when its written success type is neither), and asks when it fails
-/// only when it returns a `Result`. Empty when there is nothing more.
+/// Build the second sentence of the missing-doc message, asking the rustdoc only for what the fn has.
+///
+/// - It names each non-underscore parameter.
+/// - It asks what the fn returns only for a return other than `()` or `!`; for a `Result`, only when its written success type is neither.
+/// - It asks when the fn fails only when it returns a `Result`.
 ///
 /// `block` is the function the message is about; its source supplies the parameter names and the signature.
 /// Returns the sentence with a leading space so it can follow the first one, or an empty string when nothing is asked.
@@ -357,14 +361,13 @@ fn backticked_name_list(names: &[String]) -> String {
     }
 }
 
-/// Public functions whose rustdoc does not describe their return value
-/// produce a finding; with `everyCallable` on, so does every other function
-/// outside test code, bridge-macro fns included. Skips `-> ()` and `-> !`
-/// fns, empty rustdocs and, with the switch off, Result-returning and
-/// bridge-macro fns; with it on, a Result is checked for its success value.
+/// Report a documented function outside test code whose rustdoc leaves its return undescribed.
+///
+/// By default only public functions with a value return other than a Result are checked.
+/// `everyCallable` adds private and bridge functions, unit and diverging returns, and the success value of a Result.
 ///
 /// `block` is the parsed function, `file` is the source file the finding points at, and `config` supplies the rule's `everyCallable` switch.
-/// It also skips a constructor or builder returning `Self` or a summary already naming the value, and otherwise appends a finding to `findings`.
+/// Returns unit after adding a finding to `findings` when the return remains undescribed.
 pub(crate) fn analyse_missing_return_doc(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -375,26 +378,29 @@ pub(crate) fn analyse_missing_return_doc(
     if !is_documentable_block(block, every_callable) || is_skipped_bridge(block, every_callable) {
         return;
     }
-    if !signature_has_return_type(&block.body) {
-        return;
-    }
     let docs = function_doc_text(block);
-    if docs.is_empty() || docs.has_returns_section() {
+    if docs.is_empty() {
         return;
     }
     let signature = own_signature(&block.body);
-    if is_skipped_return(block, signature.as_ref(), every_callable) {
+    let Some(kind) = return_doc_kind(block, signature.as_ref(), every_callable) else {
         return;
+    };
+    let documented = match kind {
+        ReturnDocKind::Value => {
+            // A constructor or builder returns the type its summary already describes.
+            docs.has_returns_section()
+                || signature.as_ref().is_some_and(is_constructor_or_builder)
+                || has_described_return_value(block, signature.as_ref(), &docs.summary())
+        }
+        ReturnDocKind::Unit | ReturnDocKind::Never => {
+            docs.contains_section("Returns")
+                || describes_no_return(&docs.text, kind, block.returns_result)
+        }
+    };
+    if !documented {
+        findings.push(missing_return_doc_finding(file, block, kind));
     }
-    // A constructor or builder returns the type its summary already describes.
-    if signature.as_ref().is_some_and(is_constructor_or_builder) {
-        return;
-    }
-    let summary = docs.summary();
-    if has_described_return_value(block, signature.as_ref(), &summary) {
-        return;
-    }
-    findings.push(missing_return_doc_finding(file, block));
 }
 
 /// Accept the bounded summary forms that tell API readers what a function returns.
@@ -412,43 +418,82 @@ fn has_described_return_value(
         || is_conversion_summary_naming_return_value(summary, signature)
 }
 
-/// The fn's own signature, parsed from its item text, so a nested fn, a `where` clause or an attribute's text
-/// is never read as this fn's shape. `None` when the text does not parse as one fn, which leaves every
-/// signature-based exemption unapplied.
+/// Parse the fn's own signature from its item text, so a nested fn, a `where` clause or an attribute's text is never read as this fn's shape.
 ///
 /// `body` is the fn's item text; lines that start with `//` are dropped before it is parsed as an impl fn, then as a trait fn.
-/// Returns the parsed signature, or `None` when neither form parses.
+/// Returns the parsed signature, or `None` when neither form parses or its brackets nest past the parser limit.
 fn own_signature(body: &str) -> Option<syn::Signature> {
     let code = body_without_doc_comments(body);
-    syn::parse_str::<syn::ImplItemFn>(&code)
+    crate::project::parse_rust_fragment::<syn::ImplItemFn>(&code)
         .map(|item| item.sig)
-        .or_else(|_| syn::parse_str::<syn::TraitItemFn>(&code).map(|item| item.sig))
+        .or_else(|_| {
+            crate::project::parse_rust_fragment::<syn::TraitItemFn>(&code).map(|item| item.sig)
+        })
         .ok()
 }
 
-/// Report whether the return rule skips a declared return that hands the caller nothing to describe:
-/// `-> ()` and `-> !` always, and a `Result` unless `every_callable` carries the rule's `everyCallable`
-/// switch and the Result's written success type is neither. The `# Errors` rule covers a Result's failures;
-/// a Result without a written success type (`fmt::Result`) or with an unparsed signature stays skipped.
+/// The return contract a callable needs its rustdoc to explain: a value, unit (`()` or no written return), or `!`.
 ///
-/// `block` says whether the fn returns a `Result` and `signature` is its parsed signature, if any.
-/// Returns true when the declared return is skipped, false when its value still needs describing.
-fn is_skipped_return(
+/// A Result is classified by its success type, so `Result<(), E>` counts as unit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnDocKind {
+    Value,
+    Unit,
+    Never,
+}
+
+/// Classify the written return in `signature` for `block`, using a Result's success type in place of the Result.
+///
+/// `block` says whether the fn returns a Result, and `signature` is its parsed signature, if any.
+/// `every_callable` carries the rule's `everyCallable` switch; with it off, only value returns other than a Result are checked.
+/// Returns the contract kind or None for an unparsed signature, an unknown Result success type, or a return outside the selected scope.
+fn return_doc_kind(
     block: &FunctionBlock,
     signature: Option<&syn::Signature>,
     every_callable: bool,
-) -> bool {
-    let returned = signature.and_then(|signature| match &signature.output {
+) -> Option<ReturnDocKind> {
+    let returned = match &signature?.output {
         syn::ReturnType::Type(_, returned) => Some(returned.as_ref()),
         syn::ReturnType::Default => None,
-    });
-    if block.returns_result {
-        return !every_callable
-            || returned
-                .and_then(result_success_type)
-                .is_none_or(is_empty_type);
-    }
-    returned.is_some_and(is_empty_type)
+    };
+    let output = if block.returns_result {
+        if !every_callable {
+            return None;
+        }
+        Some(result_success_type(returned?)?)
+    } else {
+        returned
+    };
+    let kind = match output {
+        Some(syn::Type::Never(_)) => ReturnDocKind::Never,
+        None => ReturnDocKind::Unit,
+        Some(output) if is_empty_type(output) => ReturnDocKind::Unit,
+        Some(_) => ReturnDocKind::Value,
+    };
+    (every_callable || kind == ReturnDocKind::Value).then_some(kind)
+}
+
+/// Recognize explicit no-value prose in rustdoc `text` for the given return `kind`, such as "returns unit" or "never returns".
+///
+/// `returns_result` marks a unit success value, which prose naming the `Ok` value, such as "Returns `Ok(())` once saved", also documents.
+/// Returns true when the prose explains that the function returns unit, returns `Ok` or never returns, as applicable.
+fn describes_no_return(text: &str, kind: ReturnDocKind, returns_result: bool) -> bool {
+    let normalized = normalized_contract_text(text);
+    let phrases: &[&str] = match kind {
+        ReturnDocKind::Never => &["never returns", "does not return"],
+        ReturnDocKind::Unit | ReturnDocKind::Value => &[
+            "returns unit",
+            "returns no value",
+            "returns nothing",
+            "return no value",
+            "does not return a value",
+            "no return value",
+        ],
+    };
+    contains_any_phrase(&normalized, phrases)
+        || (returns_result
+            && kind == ReturnDocKind::Unit
+            && contains_any_phrase(&normalized, &["returns ok"]))
 }
 
 /// The written success type of a `Result<T, ...>` return, such as `String` in `io::Result<String>`.
@@ -834,26 +879,43 @@ fn is_descriptive_summary(words: &[String], named_at: usize, is_bool_result: boo
             .any(|word| is_listed(ARTICLES, word))
 }
 
-/// Build the `docs.missing-return-doc` advisory finding for a function whose rustdoc leaves its return value undescribed.
+/// Build the `docs.missing-return-doc` advisory for a function whose rustdoc leaves its return undescribed.
 ///
-/// `file` and `block` are the source file and function the finding points at; a `Result` fn is asked only about its success value.
+/// `file` and `block` locate the finding, and `kind` identifies a value return, unit return, or diverging function.
 /// Returns the finding with medium confidence and a remediation asking for return prose or a `# Returns` section.
-fn missing_return_doc_finding(file: &SourceFile, block: &FunctionBlock) -> Finding {
+fn missing_return_doc_finding(
+    file: &SourceFile,
+    block: &FunctionBlock,
+    kind: ReturnDocKind,
+) -> Finding {
     // A Result reaches this rule only for its success value; the `# Errors` rule asks about its failures.
     let described = if block.returns_result {
         "the success value"
     } else {
         "the return value"
     };
+    let (problem, remediation) = match kind {
+        ReturnDocKind::Value => (
+            format!("returns a value; its rustdoc does not describe what {described} represents."),
+            "Describe the return value in prose or in a `# Returns` section. Include meaningful empty or boundary cases.",
+        ),
+        ReturnDocKind::Unit if block.returns_result => (
+            "returns no value on success; its rustdoc does not describe the return.".to_string(),
+            "Describe what a successful unit return means in prose or in a `# Returns` section.",
+        ),
+        ReturnDocKind::Unit => (
+            "returns no value; its rustdoc does not describe the return.".to_string(),
+            "State that the function returns no value in prose or in a `# Returns` section.",
+        ),
+        ReturnDocKind::Never => (
+            "never returns; its rustdoc does not say so.".to_string(),
+            "Say that the function never returns and describe how it transfers or ends control.",
+        ),
+    };
     block_finding_with_extras(
         BlockFindingDescriptor {
             rule_id: "docs.missing-return-doc",
-            message: format!(
-                "{} `{}` returns a value; its rustdoc does not describe what {} represents.",
-                callable_label(block),
-                block.name,
-                described
-            ),
+            message: format!("{} `{}` {}", callable_label(block), block.name, problem),
             file,
             block,
             severity: Severity::Advisory,
@@ -861,19 +923,17 @@ fn missing_return_doc_finding(file: &SourceFile, block: &FunctionBlock) -> Findi
         },
         BlockFindingExtras {
             confidence: Confidence::Medium,
-            remediation: Some(
-                "Describe the return value in the rustdoc - either in prose (e.g. `Returns the count of ...`) or in a `# Returns` section. The description should answer 'what does this represent at the edge values, when might it be empty/None/zero' rather than restating the return type."
-                    .to_string(),
-            ),
+            remediation: Some(remediation.to_string()),
             metadata: json!({}),
         },
     )
 }
 
-/// Check closures assigned to `const` and `static` items as callables, for each documentation rule whose
-/// `everyCallable` switch is on; with every switch off no closure is checked.
+/// Check closures assigned to `const` and `static` items as callables, for each documentation rule whose `everyCallable` switch is on.
+/// With every switch off, no closure is checked.
 ///
 /// Each of `blocks` from `file` goes through the public-doc, parameter and return rules whose switch `config` turns on, adding to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_closure_item_docs(
     file: &SourceFile,
     blocks: &[FunctionBlock],

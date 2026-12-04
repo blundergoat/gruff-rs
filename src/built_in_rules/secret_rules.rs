@@ -77,6 +77,7 @@ pub(crate) static HIGH_ENTROPY_STRING_REGEX: OnceLock<Regex> = OnceLock::new();
 ///
 /// `unit` supplies the file's source text, path and optional syntax tree, and every finding is appended to `findings`.
 /// `config` reaches the regex and high-entropy detectors, which read the GCP rule's enablement and the entropy parameters from it.
+/// Returns unit.
 pub(crate) fn analyse_sensitive_data(
     unit: &SourceUnit<'_>,
     config: &Config,
@@ -98,6 +99,7 @@ pub(crate) fn analyse_sensitive_data(
 /// `rule` supplies the regex, id and message, `unit` the source, path and line starts, and `config` the suppression checks.
 /// A private-key header proven to be a native regex pattern constant is skipped as well.
 /// Each reportable match is appended to `findings` with a fixed preview marker and no symbol.
+/// Returns unit.
 fn push_regex_pattern_matches(
     unit: &SourceUnit<'_>,
     config: &Config,
@@ -213,6 +215,7 @@ impl<'ast> syn::visit::Visit<'ast> for NativePrivateKeyPatternUse {
     ///
     /// `call` qualifies only outside child modules, as an absolute `::regex::Regex::new` call with exactly one argument.
     /// That argument must be the path `self::` followed by the tracked constant name; a qualifying call sets `native_call`.
+    /// Returns unit.
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         // Only a path-based call can establish the absolute native constructor required for a quiet result.
         if let syn::Expr::Path(function) = call.func.as_ref() {
@@ -247,6 +250,7 @@ impl<'ast> syn::visit::Visit<'ast> for NativePrivateKeyPatternUse {
     /// Keep child-module calls from lending their same-named constants to the enclosing file's quiet-pattern proof.
     ///
     /// `item` is the visited module; the depth counter rises while its contents are walked and falls back afterwards.
+    /// Returns unit.
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         self.module_depth += 1;
         syn::visit::visit_item_mod(self, item);
@@ -256,6 +260,7 @@ impl<'ast> syn::visit::Visit<'ast> for NativePrivateKeyPatternUse {
     /// Reject a regex crate alias that could make an unrelated constructor hide the key warning.
     ///
     /// `item` sets `aliased_crate` when it renames any crate to `regex`; the walk then continues into it.
+    /// Returns unit.
     fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
         self.aliased_crate |= item
             .rename
@@ -409,6 +414,7 @@ fn gcp_finding_contains_private_key(
 /// Run every protected-health identifier detector for one user-visible source file.
 ///
 /// `unit` supplies the source text, and each labelled SSN, MRN or Medicare value that is not a placeholder is appended to `findings`.
+/// Returns unit.
 fn analyse_phi_patterns(unit: &SourceUnit<'_>, findings: &mut Vec<Finding>) {
     push_phi_matches(
         unit,
@@ -444,6 +450,7 @@ fn analyse_phi_patterns(unit: &SourceUnit<'_>, findings: &mut Vec<Finding>) {
 ///
 /// `regex` must capture the identifier in a group named `value`, and `category` names it in the message, metadata and placeholder check.
 /// `unit` supplies the source and line starts, and each finding is appended to `findings`.
+/// Returns unit.
 fn push_phi_matches(
     unit: &SourceUnit<'_>,
     category: &str,
@@ -508,6 +515,7 @@ const GCP_SERVICE_ACCOUNT_PATTERN: &str = r#"(?s)"type"\s*:\s*"service_account".
 /// Generic private-key coverage remains coordinated by `gcp_finding_contains_private_key`.
 ///
 /// `unit` supplies the source searched with the shared service-account pattern, and one finding per match is appended to `findings`.
+/// Returns unit.
 fn analyse_gcp_service_account_keys(unit: &SourceUnit<'_>, findings: &mut Vec<Finding>) {
     let regex = GCP_SERVICE_ACCOUNT_REGEX.get_or_init(|| {
         ::regex::Regex::new(self::GCP_SERVICE_ACCOUNT_PATTERN)
@@ -542,6 +550,7 @@ const HIGH_ENTROPY_RULE_ID: &str = "sensitive-data.high-entropy-string";
 ///
 /// `config` supplies the rule's `minLength` and `entropy` parameters, and `unit` supplies the source whose quoted runs are scanned.
 /// Values inside public PEM blocks are skipped, and each reportable value is appended to `findings` as a generic-marker finding.
+/// Returns unit.
 pub(crate) fn analyse_high_entropy_strings(
     unit: &SourceUnit<'_>,
     config: &Config,

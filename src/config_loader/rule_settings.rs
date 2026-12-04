@@ -12,6 +12,7 @@ use super::*;
 /// `ignore` replaces its negative list, and an absent key leaves its list untouched.
 ///
 /// Returns Err with the message from `expand_rule_selectors` when either key fails to expand.
+/// Returns unit on success.
 pub(crate) fn apply_selector_settings(
     rules: &serde_json::Map<String, Value>,
     registry: &rules::RuleRegistry,
@@ -36,6 +37,7 @@ pub(crate) fn apply_selector_settings(
 /// Each parsed setting is inserted into `settings` by `insert_rule_setting`; an absent `rules.custom` key changes nothing.
 ///
 /// Returns Err when `rules.custom` is not an object, or with the first error from `insert_rule_setting` for an unknown, duplicate or invalid entry.
+/// Returns unit on success.
 pub(crate) fn apply_custom_rule_settings(
     rules: &serde_json::Map<String, Value>,
     registry: &rules::RuleRegistry,
@@ -75,6 +77,7 @@ pub(crate) struct RuleSources<'a> {
 /// `context` is the config key named in the unknown-id message, such as `rules.custom`.
 ///
 /// Returns Err for an unknown id, for an id already in `settings`, or with the error from `parse_rule_setting`.
+/// Returns unit on success.
 pub(crate) fn insert_rule_setting(
     rule_id: &str,
     rule_value: &Value,
@@ -201,6 +204,7 @@ pub(crate) fn parse_rule_enabled(
 ///
 /// Returns Err for `threshold` without `severity` or a lone `severity` on a thresholded rule.
 /// Errors from `apply_threshold` and `apply_severity_override` are passed through.
+/// Returns unit on success.
 pub(crate) fn apply_rule_thresholds(
     rule_id: &str,
     rule_object: &serde_json::Map<String, Value>,
@@ -359,6 +363,7 @@ pub(crate) fn validate_optional_rule_options(
 /// `severity_value` must name a severity such as warning, and both values are written into `setting` only when every check passes.
 ///
 /// Returns Err when `ensure_rule_supports_threshold` refuses the rule, the threshold is not a number, or the severity name is not recognised.
+/// Returns unit on success.
 pub(crate) fn apply_threshold(
     rule_id: &str,
     threshold_value: &Value,
@@ -385,6 +390,7 @@ pub(crate) fn apply_threshold(
 ///
 /// `rule_id` names the rule in the error message, `severity_value` is the configured value, and the parsed severity is written into `setting`.
 /// Returns Err when the value is not a recognised severity name such as warning, leaving `setting` unchanged.
+/// Returns unit on success.
 pub(crate) fn apply_severity_override(
     rule_id: &str,
     severity_value: &Value,
@@ -404,6 +410,7 @@ pub(crate) fn apply_severity_override(
 ///
 /// `rule_id` names the rule, `options_value` is the `options` value, `registry` declares each option's kind, and values go into `setting`.
 /// Returns Err when `options_value` is not an object, or with the first error from `validate_rule_option_entry`; earlier entries stay in `setting`.
+/// Returns unit on success.
 pub(crate) fn validate_rule_options(
     rule_id: &str,
     options_value: &Value,
@@ -424,6 +431,7 @@ pub(crate) fn validate_rule_options(
 /// `rule_id` and `name` identify the option looked up in `registry`, and `value` is its configured value.
 /// A string-array option goes into the string-array options of `setting` and a boolean option into its boolean options.
 /// Returns Err for an option the rule does not declare, a string array that `string_array` refuses, or a boolean option set to a non-boolean.
+/// Returns unit on success.
 fn validate_rule_option_entry(
     rule_id: &str,
     name: &str,

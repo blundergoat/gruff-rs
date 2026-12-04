@@ -7,13 +7,13 @@ use super::*;
 
 pub(crate) static BIND_ALL_INTERFACES_REGEX: OnceLock<Regex> = OnceLock::new();
 
-/// `security.hardcoded-bind-all-interfaces` — flags listener address
-/// literals that bind to every network interface, optionally followed
-/// by a port, in production and executable test source.
+/// `security.hardcoded-bind-all-interfaces` flags listener address literals that bind every network interface, with or without a port.
+/// Production and executable test source are both scanned.
 ///
 /// `unit` supplies the file and source text that the address pattern scans.
 /// `ast` is the parsed source, used to skip literals that only feed a client connection or a `starts_with` comparison.
 /// Every other match outside a comment line is pushed onto `findings` with its address.
+/// Returns unit.
 pub(crate) fn analyse_hardcoded_bind_all_interfaces(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -32,6 +32,7 @@ pub(crate) fn analyse_hardcoded_bind_all_interfaces(
 /// `unit` gives the file and line starts used to place the match, and `capture` is the regex match whose `addr` group names the address.
 /// `lines` holds the source lines; a match on a line starting with `//` or `/*` after indentation is skipped.
 /// `non_listeners` holds byte ranges of client-address or comparison literals, and a match inside one is skipped.
+/// Returns unit.
 fn record_bind_capture(
     unit: &SourceUnit<'_>,
     capture: &regex::Captures<'_>,
@@ -136,6 +137,7 @@ mod non_listener_literals {
         /// Records all-interfaces literals bound by an untyped, immutable `let` whose only later use is a client connection argument.
         ///
         /// `block` is the block whose statements are scanned in order before its nested blocks and expressions are visited.
+        /// Returns unit.
         fn visit_block(&mut self, block: &'ast syn::Block) {
             for (index, statement) in block.stmts.iter().enumerate() {
                 let syn::Stmt::Local(local) = statement else {
@@ -173,6 +175,7 @@ mod non_listener_literals {
         /// Records the string literal given to `starts_with` and all-interfaces literals passed to `connect` on an `Arc::new` result.
         ///
         /// `call` is the method call inspected before its receiver and arguments are visited.
+        /// Returns unit.
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
             if call.method == "starts_with" {
                 if let Some(syn::Expr::Lit(literal)) = call.args.first() {
@@ -192,6 +195,7 @@ mod non_listener_literals {
         /// Records all-interfaces literals passed as the sole argument to a call whose path ends in `Endpoint::client`.
         ///
         /// `call` is the function call inspected before its function and arguments are visited.
+        /// Returns unit.
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if is_endpoint_client(call) {
                 if let Some(argument) = call.args.first() {
@@ -204,6 +208,7 @@ mod non_listener_literals {
         /// Visits the condition of an `assert!` macro so literals inside it can be recorded; other macros are not entered.
         ///
         /// `mac` is the macro invocation; only the first comma-separated argument is visited, and unparsable tokens are ignored.
+        /// Returns unit.
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
             if mac.path.is_ident("assert") {
                 let parser =
@@ -222,6 +227,7 @@ mod non_listener_literals {
     /// `expr` is the expression to follow through `parse`, `try_into`, `unwrap` and `expect` receivers, match arms and wrappers.
     /// `source` is the file text used to check each string literal's bytes against the all-interfaces pattern.
     /// Each matching literal's byte range is pushed onto `ranges`.
+    /// Returns unit.
     fn value_literals(expr: &syn::Expr, source: &str, ranges: &mut Vec<std::ops::Range<usize>>) {
         match expr {
             syn::Expr::Lit(literal) => {
@@ -265,6 +271,7 @@ mod non_listener_literals {
         /// Counts each unqualified path expression that names the tracked binding as one use.
         ///
         /// `path` is the path expression compared with the binding before its children are visited.
+        /// Returns unit.
         fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
             if path.qself.is_none() && path.path.is_ident(self.binding) {
                 self.total += 1;
@@ -275,6 +282,7 @@ mod non_listener_literals {
         /// Counts a single-argument `Endpoint::client` call whose argument is the tracked binding as a client use.
         ///
         /// `call` is the function call inspected before its children are visited, where the binding's path also counts as a use.
+        /// Returns unit.
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if is_endpoint_client(call) && argument_is_binding(call.args.first(), self.binding) {
                 self.client += 1;
@@ -285,6 +293,7 @@ mod non_listener_literals {
         /// Counts a single-argument `connect` call on an `Arc::new` result whose argument is the tracked binding as a client use.
         ///
         /// `call` is the method call inspected before its children are visited, where the binding's path also counts as a use.
+        /// Returns unit.
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
             if is_tls_client_connect(call) && argument_is_binding(call.args.first(), self.binding) {
                 self.client += 1;
@@ -295,6 +304,7 @@ mod non_listener_literals {
         /// Counts a macro whose tokens mention the tracked binding as one use, because its contents are not parsed.
         ///
         /// `mac` is the macro invocation whose token stream, nested groups included, is searched for the binding identifier.
+        /// Returns unit.
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
             if tokens_mention_binding(mac.tokens.clone(), self.binding) {
                 self.total += 1;
@@ -362,6 +372,7 @@ mod non_listener_literals {
 ///
 /// `blocks` are scanned line by line, each with its own taint state seeded from the first non-generic `fn` signature in its body text.
 /// Only the first request sink on a line is checked; a tainted argument adds a `security.ssrf-candidate` finding for `file` to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_ssrf_candidate(
     file: &SourceFile,
     blocks: &[FunctionBlock],
@@ -393,6 +404,7 @@ pub(crate) fn analyse_ssrf_candidate(
 /// `blocks` are scanned line by line, each with its own taint state seeded from the first non-generic `fn` signature in its body text.
 /// A line calling `serde_yaml::from_str` is skipped in functions whose name contains `config` or `yaml`, as intentional config parsing.
 /// On each remaining line, a tainted argument to the first sink adds a `security.unsafe-deserialization` finding for `file` to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_unsafe_deserialization(
     file: &SourceFile,
     blocks: &[FunctionBlock],
@@ -423,6 +435,7 @@ pub(crate) fn analyse_unsafe_deserialization(
 ///
 /// `source` is the file text searched line by line for `ParserOption::NOENT`, `ParserOption::DTDLOAD` or `.resolve_entities(true)`.
 /// Each matching line adds a `security.xxe-candidate` finding for `file` to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_xxe_candidate(file: &SourceFile, source: &str, findings: &mut Vec<Finding>) {
     let searchable = strip_rust_comments_after_string_mask(&strip_rust_string_literals(source));
     for (line_index, line) in searchable.lines().enumerate() {
@@ -449,6 +462,7 @@ pub(crate) fn analyse_xxe_candidate(file: &SourceFile, source: &str, findings: &
 /// `blocks` are scanned line by line, each with its own taint state seeded from the first non-generic `fn` signature in its body text.
 /// `ast` is the parsed file used to prove that a sink prints only a derived unit-enum label.
 /// Any other unescaped line with a sink and a tainted name adds one `security.template-injection-xss` finding for `file` to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_template_injection_xss(
     file: &SourceFile,
     ast: &syn::File,
@@ -863,6 +877,7 @@ impl FunctionTaint {
     ///
     /// `line` is the body line, read in order; a URL validation, allowlist or HTML escape naming a tainted value marks that value validated.
     /// A `let` whose right side reads input or a tainted name adds its binding as tainted, unless the binding is named like a predicate.
+    /// Returns unit.
     fn observe_line(&mut self, line: &str) {
         for name in self.tainted.clone() {
             if line_has_validation_evidence(line, &name) || name_is_sanitized(&name) {
@@ -881,6 +896,7 @@ impl FunctionTaint {
     ///
     /// `binding` is the bound name and `rhs` is the assigned expression text.
     /// A binding whose name looks sanitized, or whose name appears in `rhs` beside a validation marker, is also marked validated.
+    /// Returns unit.
     fn observe_binding(&mut self, binding: String, rhs: &str) {
         if rhs_is_input_source(rhs) || self.tainted.iter().any(|name| rhs_contains_name(rhs, name))
         {
@@ -1054,11 +1070,10 @@ fn unsafe_deserialization_argument(line: &str, taint: &FunctionTaint) -> Option<
     static DESERIALIZATION_SINK_REGEX: OnceLock<Regex> = OnceLock::new();
     let regex = static_regex(
         &DESERIALIZATION_SINK_REGEX,
-        // The optional turbofish keeps `serde_yaml::from_str::<Config>(body)` visible. These sinks
-        // frequently cannot infer their type parameter, so the annotated spelling is the common one
-        // and matching only the bare call left the dominant form of the pattern unreported. The
-        // argument excludes parentheses rather than `>` so a nested generic such as
-        // `::<Vec<String>>` is still consumed whole.
+        // The optional turbofish keeps `serde_yaml::from_str::<Config>(body)` visible.
+        // These sinks often cannot infer their type parameter, so the annotated spelling is the common one.
+        //
+        // The turbofish match excludes parentheses rather than `>`, so a nested generic such as `::<Vec<String>>` is consumed whole.
         r"(?:serde_yaml::from_(?:str|reader|slice)|bincode::(?:deserialize|deserialize_from)|rmp_serde::from_(?:slice|read)|serde_pickle::from_(?:slice|reader))(?:::<[^()]*>)?\s*\(\s*&?(?P<arg>[a-z_][a-z0-9_]*)",
     );
     let argument = regex.captures(line)?.name("arg")?.as_str();

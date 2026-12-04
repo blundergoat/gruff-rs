@@ -1,12 +1,19 @@
+//! Changed-region regressions for `--changed-ranges` and staged Git diffs.
+//!
+//! A user reaches this code by narrowing a run to changed lines; the run then reports only findings in that region.
+//!
+//! - Symbol and hunk scope run through the real range parser and function-block extraction.
+//! - The JSON suppressed count covers every finding left out, and `--no-baseline` re-surfaces baselined findings.
+//! - A staged diff is refused when a staged file also has unstaged edits.
+
 use super::*;
 
 /// Two undocumented public functions for the changed-region trio tests below.
-/// `alpha` occupies lines 1-7; a blank line 8 precedes `beta` on lines 9-15.
-/// Each draws one `docs.missing-public-doc` finding anchored at its
-/// function-block start (line 1 for `alpha`, line 8 for `beta`, since the block
-/// start absorbs the leading blank line). Exercising these through
-/// `--changed-ranges` drives the real range parse and AST block extraction, not
-/// hand-built blocks.
+///
+/// - `alpha` occupies lines 1-7; a blank line 8 precedes `beta` on lines 9-15.
+/// - Each draws one `docs.missing-public-doc` finding anchored at its function-block start.
+/// - That start is line 1 for `alpha` and line 8 for `beta`, because the block start absorbs the leading blank line.
+/// - Running them through `--changed-ranges` drives the real range parse and AST block extraction, not hand-built blocks.
 const UNDOCUMENTED_FUNCTIONS_FIXTURE: &str = "\
 pub fn alpha(seed: u32) -> u32 {
     let mut total = 0;
@@ -61,12 +68,11 @@ fn changed_region_options(ranges: &str, scope: ChangedScope) -> AnalysisOptions 
     }
 }
 
-// End-to-end symbol-scope widening through the live `--changed-ranges` path: a
-// line strictly inside `alpha`'s body (line 4) must keep `alpha`'s
-// signature-anchored finding and suppress everything outside the symbol, while
-// the same line under hunk scope keeps nothing (no finding sits on line 4). The
-// suppressed count must account for every finding outside the kept set, pinning
-// `in_region + suppressedCount == full_file_count`.
+// End-to-end symbol-scope widening through the live `--changed-ranges` path.
+//
+// A line strictly inside `alpha`'s body (line 4) must keep `alpha`'s signature-anchored finding and suppress everything outside the symbol.
+// The same line under hunk scope keeps nothing, because no finding sits on line 4.
+// The suppressed count must account for every finding outside the kept set, pinning `in_region + suppressedCount == full_file_count`.
 #[test]
 pub(crate) fn changed_ranges_symbol_scope_widens_to_enclosing_function() {
     let _guard = analysis_lock();
@@ -134,11 +140,10 @@ pub(crate) fn changed_ranges_symbol_scope_widens_to_enclosing_function() {
     assert_eq!(hunk.suppressed_count, Some(total));
 }
 
-// `--no-baseline` must override an applied baseline in changed-region mode. The
-// agent hook always passes `--no-baseline`, so a stray baseline (explicit or the
-// default `gruff-baseline.json`) can never silently hide findings from the
-// agent. With the baseline applied, the in-region finding is matched and removed
-// before the region filter; with `--no-baseline` it re-surfaces.
+// `--no-baseline` must override an applied baseline in changed-region mode.
+//
+// The agent hook always passes `--no-baseline`, so a stray baseline, explicit or the default `gruff-baseline.json`, never hides findings.
+// With the baseline applied, the in-region finding is matched and removed before the region filter; with `--no-baseline` it re-surfaces.
 #[test]
 pub(crate) fn no_baseline_resurfaces_baselined_findings_in_changed_region() {
     let _guard = analysis_lock();
@@ -248,4 +253,59 @@ pub(crate) fn changed_region_json_carries_suppressed_finding_count_and_scopes_fi
         findings.iter().all(|finding| finding["symbol"] != "beta"),
         "scoped JSON must exclude the out-of-region (beta) finding"
     );
+}
+
+/// A staged file edited again on disk is refused by name, because analysis would read lines the staged diff does not describe.
+#[test]
+pub(crate) fn staged_diff_refuses_a_staged_file_with_unstaged_edits() {
+    let dir = tempdir().expect("tempdir");
+    stage_lib_change(dir.path());
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "// unstaged\npub fn value() -> i32 { 2 }\n",
+    )
+    .expect("unstaged write");
+
+    let error = crate::changed_region::git_diff_patch(dir.path(), "staged", &[])
+        .expect_err("staged diff refuses the overlap");
+
+    assert!(
+        error.contains("because src/lib.rs also has unstaged edits"),
+        "{error}"
+    );
+}
+
+/// An unstaged edit to a file that is not staged leaves the staged diff usable.
+#[test]
+pub(crate) fn staged_diff_allows_an_unstaged_edit_in_another_file() {
+    let dir = tempdir().expect("tempdir");
+    stage_lib_change(dir.path());
+    fs::write(
+        dir.path().join("src/other.rs"),
+        "// unstaged\npub fn other() {}\n",
+    )
+    .expect("unstaged write");
+
+    let patch = crate::changed_region::git_diff_patch(dir.path(), "staged", &[])
+        .expect("staged diff succeeds");
+
+    assert_eq!(
+        patch.changed_files(),
+        std::collections::BTreeSet::from(["src/lib.rs".to_string()])
+    );
+}
+
+/// Commits `src/lib.rs` and `src/other.rs` in a new repository at `root`, then stages a one-line change to `src/lib.rs`.
+///
+/// Returns nothing; the repository is left with that change staged and `src/other.rs` unchanged.
+/// Panics when a write or Git command fails.
+fn stage_lib_change(root: &Path) {
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    fs::write(root.join("src/lib.rs"), "pub fn value() -> i32 { 1 }\n").expect("lib write");
+    fs::write(root.join("src/other.rs"), "pub fn other() {}\n").expect("other write");
+    super::hook::init_git_repo(root);
+    super::hook::git(root, &["add", "."]);
+    super::hook::git(root, &["commit", "-m", "initial"]);
+    fs::write(root.join("src/lib.rs"), "pub fn value() -> i32 { 2 }\n").expect("lib write");
+    super::hook::git(root, &["add", "src/lib.rs"]);
 }

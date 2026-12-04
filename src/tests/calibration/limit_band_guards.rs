@@ -106,6 +106,7 @@ fn file_of_lines(count: usize) -> String {
 }
 
 /// Assert one finding's band, severity and advice.
+/// Returns unit.
 fn assert_band(finding: &Finding, band: &str, severity: Severity, advice: &str) {
     assert_eq!(finding.metadata[LIMIT_BAND_KEY], json!(band), "{finding:?}");
     assert_eq!(finding.severity, severity, "{finding:?}");

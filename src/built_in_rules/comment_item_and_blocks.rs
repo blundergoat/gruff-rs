@@ -8,6 +8,7 @@ use super::*;
 ///
 /// `source` is the file's text; string literals are masked before comments are extracted from it.
 /// `file` supplies the report path, and each finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_comment_rules(file: &SourceFile, source: &str, findings: &mut Vec<Finding>) {
     let masked = strip_rust_string_literals(source);
     let comments = extract_rust_comments(&masked);
@@ -16,15 +17,15 @@ pub(crate) fn analyse_comment_rules(file: &SourceFile, source: &str, findings: &
     }
 }
 
-/// Report non-doc comments holding disabled Rust code, one finding per line. A line must look like code by
-/// [`is_disabled_rust_code`] and belong to a snippet that parses: its whole comment run, trimmed of prose
-/// before the first code-looking line and after the last line that ends the way code does, or a window of
-/// lines starting at it. A trailing `//` comment inside the disabled code is not part of it. A
-/// Markdown-fenced example is documentation and placeholder pseudocode such as `if .. { insert }` is prose, so
-/// neither is reported; the caller skips a clippy UI test file.
+/// Report non-doc comments holding disabled Rust code, one finding per line; the caller skips a clippy UI test file.
+///
+/// A line counts when [`is_disabled_rust_code`] accepts it and a snippet holding it parses, ignoring any trailing `//` comment in that code.
+/// The snippet is the comment run minus prose before the first code-looking line and after the last code-ending line, or a window from that line.
+/// A Markdown-fenced example is documentation and placeholder pseudocode such as `if .. { insert }` is prose, so neither is reported.
 ///
 /// `comments` holds every comment extracted from the file, doc comments included; only non-doc comments are judged.
 /// `file` supplies the report path, and each finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_commented_out_code(
     file: &SourceFile,
     comments: &[RustComment],
@@ -177,10 +178,10 @@ fn has_code_placeholder(text: &str) -> bool {
             .any(|(index, _)| is_elided_expression(&code, index))
 }
 
-/// A `..` stands for an elided expression when spaces surround it and what precedes it is a keyword, an
-/// operator or the line start, as in `if .. {` or `x = ..;`. A spaced range (`0 .. n`, `start .. end`), a rest
-/// pattern (`Some(..)`, `{ x, .. }`, `(first, ..)`), a slice (`[..]`) and a struct update
-/// (`..Default::default()`) are code.
+/// A spaced `..` stands for an elided expression when a keyword, an operator or the line start precedes it, as in `if .. {` or `x = ..;`.
+///
+/// A spaced range (`0 .. n`, `start .. end`) and a rest pattern (`Some(..)`, `{ x, .. }`, `(first, ..)`) are code.
+/// A slice (`[..]`) and a struct update (`..Default::default()`) are code too.
 ///
 /// `code` is the snippet text with string literals masked, and `index` is the byte offset of the `..` being judged.
 /// Returns true for an elided expression, and false for the code forms above or for a `..` that is not spaced.
@@ -217,6 +218,7 @@ fn is_elided_expression(code: &str, index: usize) -> bool {
 /// Emit one commented-out-code finding for a comment the caller has judged to be disabled code.
 ///
 /// The finding is advisory with medium confidence, reported at the line of `comment` in `file` and appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_commented_out_code_comment(
     file: &SourceFile,
     comment: &RustComment,
@@ -286,6 +288,7 @@ pub(crate) fn is_disabled_rust_code(text: &str) -> bool {
 /// Report externally public structs, enums, traits and inline modules without a doc comment, walking every item of a parsed file.
 ///
 /// `ast` is the parsed file, `file` supplies the report path, and each finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_item_rules(file: &SourceFile, ast: &syn::File, findings: &mut Vec<Finding>) {
     for item in &ast.items {
         analyse_public_item(file, item, findings);
@@ -295,6 +298,7 @@ pub(crate) fn analyse_item_rules(file: &SourceFile, ast: &syn::File, findings: &
 /// Check one item for a missing public doc, recursing into an inline module's items; only structs, enums, traits and modules are checked.
 ///
 /// `item` is the item to check, `file` supplies the report path, and each finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_public_item(file: &SourceFile, item: &Item, findings: &mut Vec<Finding>) {
     match item {
         Item::Mod(item_mod) => analyse_public_module_item(file, item_mod, findings),
@@ -341,6 +345,7 @@ pub(crate) fn analyse_public_item(file: &SourceFile, item: &Item, findings: &mut
 /// Check an inline module's own doc and then each item inside it; a `mod name;` declaration with no body is skipped.
 ///
 /// `item_mod` is the module item, `file` supplies the report path, and each finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_public_module_item(
     file: &SourceFile,
     item_mod: &syn::ItemMod,
@@ -375,6 +380,7 @@ pub(crate) struct PublicItemDoc<'a> {
 /// Report a named item that is externally public yet carries no doc attribute.
 ///
 /// `item` holds the visibility, attributes, name and name span to judge; `file` gives the report path, and a finding goes to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_public_named_item_doc(
     file: &SourceFile,
     item: PublicItemDoc<'_>,
@@ -389,6 +395,7 @@ pub(crate) fn analyse_public_named_item_doc(
 ///
 /// `name` is the item's name, shown in the message and used as the finding's symbol; `span` gives the reported line.
 /// `file` supplies the report path, and the finding is pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn push_missing_public_item_doc(
     file: &SourceFile,
     name: String,
@@ -431,6 +438,7 @@ pub(crate) fn rust_trait_default_blocks(ast: &syn::File, source: &str) -> Vec<Fu
 ///
 /// `item` is the item to inspect, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
 /// Each default method found is pushed onto `blocks`.
+/// Returns unit.
 fn collect_trait_default_blocks(
     item: &Item,
     lines: &[&str],
@@ -490,11 +498,12 @@ pub(crate) fn rust_const_closure_blocks(ast: &syn::File, source: &str) -> Vec<Fu
     blocks
 }
 
-/// Walk `const` items and inline modules for closures with a block body, carrying a `#[cfg(test)]` module's test
-/// context down; an expression-bodied closure has no body block to measure.
+/// Walk `const` items and inline modules for closures with a block body, carrying a `#[cfg(test)]` module's test context down.
+/// An expression-bodied closure has no body block to measure, so it is not collected.
 ///
 /// `item` is the item to inspect, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
 /// Each measured closure is pushed onto `blocks`.
+/// Returns unit.
 fn collect_const_closure_blocks(
     item: &Item,
     lines: &[&str],
@@ -550,11 +559,12 @@ pub(crate) fn rust_closure_item_blocks(ast: &syn::File, source: &str) -> Vec<Fun
     blocks
 }
 
-/// Walk `const` and `static` items and inline modules for assigned closures, expression- or block-bodied,
-/// carrying a `#[cfg(test)]` module's test context down.
+/// Walk `const` and `static` items and inline modules for assigned closures, whether expression- or block-bodied.
+/// A `#[cfg(test)]` module's test context is carried down to the closures inside it.
 ///
 /// `item` is the item to inspect, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
 /// Each closure found is pushed onto `blocks` with its body replaced by the closure's signature written as a `fn`.
+/// Returns unit.
 fn collect_closure_item_blocks(
     item: &Item,
     lines: &[&str],
@@ -602,6 +612,7 @@ fn collect_closure_item_blocks(
 ///
 /// `item_mod` is the module, skipped without an inline body; `lines` holds the source lines; `test_context` is the outer test context.
 /// Closures found are pushed onto `blocks`.
+/// Returns unit.
 fn collect_module_closure_blocks(
     item_mod: &syn::ItemMod,
     lines: &[&str],
@@ -756,6 +767,21 @@ pub(crate) fn rust_function_blocks(ast: &syn::File, source: &str) -> Vec<Functio
         collect_function_blocks(item, &lines, false, &mut blocks);
     }
 
+    if blocks
+        .iter()
+        .any(|block| block.ignore_comment_line.is_some())
+    {
+        // A line that starts with // can still be inside a string or a block comment.
+        let comments = extract_rust_comments(&strip_rust_string_literals(source));
+        for block in &mut blocks {
+            if let Some(line) = block.ignore_comment_line.take() {
+                block.ignore_without_reason = comments
+                    .binary_search_by_key(&line, |comment| comment.line)
+                    .is_err();
+            }
+        }
+    }
+
     blocks
 }
 
@@ -763,6 +789,7 @@ pub(crate) fn rust_function_blocks(ast: &syn::File, source: &str) -> Vec<Functio
 ///
 /// `item` is the item to inspect, and other item kinds add nothing; a module goes to `collect_module_function_blocks`.
 /// `lines` holds the file's source lines, `test_context` says whether an enclosing module is test code, and blocks are pushed onto `blocks`.
+/// Returns unit.
 pub(crate) fn collect_function_blocks(
     item: &Item,
     lines: &[&str],
@@ -783,6 +810,7 @@ pub(crate) fn collect_function_blocks(
 ///
 /// `item_fn` is the parsed function, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
 /// The record is pushed onto `blocks`.
+/// Returns unit.
 pub(crate) fn push_item_function_block(
     item_fn: &syn::ItemFn,
     lines: &[&str],
@@ -808,6 +836,7 @@ pub(crate) fn push_item_function_block(
 ///
 /// `item_impl` is the impl block; its methods are test code when `test_context` is set or the impl has a test or `cfg(test)` attribute.
 /// `lines` holds the file's source lines, and one record per method is pushed onto `blocks`.
+/// Returns unit.
 pub(crate) fn push_impl_function_blocks(
     item_impl: &syn::ItemImpl,
     lines: &[&str],
@@ -828,6 +857,7 @@ pub(crate) fn push_impl_function_blocks(
 ///
 /// `method` is the parsed impl method, `lines` holds the file's source lines, and `test_context` says whether its impl is test code.
 /// The record is pushed onto `blocks`.
+/// Returns unit.
 pub(crate) fn push_impl_method_function_block(
     method: &syn::ImplItemFn,
     lines: &[&str],

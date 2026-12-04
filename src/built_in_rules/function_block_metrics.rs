@@ -5,8 +5,8 @@
 use super::*;
 
 /// One parsed Rust function and the source facts used by block-level rules.
-/// Users reach this internal boundary whenever a scan evaluates documentation,
-/// size, complexity, test, security, or reliability findings for a function.
+///
+/// A scan uses it whenever it evaluates documentation, size, complexity, test, security or reliability findings for a function.
 #[derive(Clone)]
 pub(crate) struct FunctionBlock {
     pub(crate) name: String,
@@ -26,6 +26,9 @@ pub(crate) struct FunctionBlock {
     pub(crate) is_async: bool,
     pub(crate) returns_result: bool,
     pub(crate) ignore_without_reason: bool,
+    /// One-based line of the `//` comment directly above a test's attributes that may give its reasonless `#[ignore]` a reason.
+    /// It is only a candidate until checked against the file's lexed comments; None for other functions or when no such comment exists.
+    pub(crate) ignore_comment_line: Option<usize>,
     pub(crate) unpinned_should_panic: bool,
     pub(crate) body_is_declarative_literal: bool,
     /// Cyclomatic, nesting and cognitive complexity counted on the parsed body.
@@ -46,6 +49,7 @@ impl FunctionBlock {
 /// `item_mod` is the parsed module and `lines` its source lines; a function-name span past the end of `lines` can panic while a block is built.
 /// `test_context` is true inside test code, and it is turned on for this module's items when `is_test_module` accepts `item_mod`.
 /// Each block found in the module's items is appended to `blocks`.
+/// Returns unit.
 pub(crate) fn collect_module_function_blocks(
     item_mod: &syn::ItemMod,
     lines: &[&str],
@@ -93,6 +97,7 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
     let body = line_slice(parts.lines, start, end);
     let is_test = has_test_attr(parts.attrs);
     let test_context = parts.test_context || has_cfg_test_attr(parts.attrs);
+    let ignore_without_reason = has_ignore_without_reason(parts.attrs);
 
     FunctionBlock {
         name: parts.name,
@@ -111,7 +116,12 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
         test_context,
         is_async: parts.is_async,
         returns_result: parts.returns_result,
-        ignore_without_reason: has_ignore_without_reason(parts.attrs),
+        ignore_without_reason,
+        ignore_comment_line: if is_test && ignore_without_reason {
+            ignore_comment_candidate(parts.attrs, parts.lines)
+        } else {
+            None
+        },
         unpinned_should_panic: has_unpinned_should_panic_attrs(parts.attrs),
         body_is_declarative_literal: is_declarative_literal_body(parts.block),
         complexity: syntax_complexity(parts.block),
@@ -131,14 +141,12 @@ fn declaration_code_line_count(body: &str, declaration_offset: usize) -> usize {
         .count()
 }
 
-/// True iff the block is exactly one trailing expression whose shape is a
-/// "data declaration": array literal, `vec!` macro, struct/enum literal,
-/// or a `match` whose every arm body is a pure expression (no statements
-/// inside any arm block). Used by `size.function-length` to avoid flagging
-/// functions whose length is entirely table data, not logic. Anything with
-/// preceding statements, control flow outside the trailing expression, or
-/// match arms with embedded statement blocks is NOT declarative.
+/// True when the block is exactly one trailing "data declaration" expression, so `size.function-length` skips table-only functions.
 ///
+/// A data declaration is an array literal, a `vec!` macro, a struct or enum literal, or a `match` whose every arm body is a pure expression.
+/// Any preceding statement, control flow outside the trailing expression, or match arm with a statement block makes it not declarative.
+///
+/// `block` is the parsed body of the function being measured.
 /// Returns true when `block` holds only such a trailing expression, and false otherwise.
 pub(crate) fn is_declarative_literal_body(block: &syn::Block) -> bool {
     if block.stmts.len() != 1 {
@@ -303,6 +311,7 @@ impl LoopPatternState {
     /// Consume any matches still left after the line's last character, counting each one while a tracked loop scope is open.
     ///
     /// `matches` holds the line's match start offsets in order and `next_match` is the index of the first one not yet counted.
+    /// Returns unit.
     fn count_remaining_matches(&mut self, matches: &[usize], mut next_match: usize) {
         while next_match < matches.len() {
             self.count_match_inside_loop();
@@ -311,6 +320,8 @@ impl LoopPatternState {
     }
 
     /// Count one pattern match when a tracked loop scope is open at the current position, and ignore it otherwise.
+    ///
+    /// Returns unit.
     fn count_match_inside_loop(&mut self) {
         if !self.loop_depths.is_empty() {
             self.occurrences += 1;
@@ -320,6 +331,7 @@ impl LoopPatternState {
     /// Track brace depth for one source character, ignoring every character but braces.
     ///
     /// `character` is the line's next character: `{` enters a scope and `}` leaves one.
+    /// Returns unit.
     fn apply_source_char(&mut self, character: char) {
         match character {
             '{' => self.enter_scope(),
@@ -329,6 +341,8 @@ impl LoopPatternState {
     }
 
     /// Open one brace scope, track it as a loop scope when a pending loop marker is not static bounded, and clear that marker.
+    ///
+    /// Returns unit.
     fn enter_scope(&mut self) {
         self.depth += 1;
         if let Some(ignored) = self.pending_loop_ignored.take() {
@@ -339,6 +353,8 @@ impl LoopPatternState {
     }
 
     /// Close one brace scope, dropping every loop body opened at or inside the current depth.
+    ///
+    /// Returns unit.
     fn leave_scope(&mut self) {
         self.loop_depths
             .retain(|loop_depth| *loop_depth < self.depth);

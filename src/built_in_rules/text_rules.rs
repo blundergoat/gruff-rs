@@ -16,6 +16,7 @@ use crate::custom_rules::rust_comment_scope_source;
 ///
 /// `unit` is the discovered file and its source text, and `config` holds the user's rule settings.
 /// Each rule appends what it reports to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_text_rules(
     unit: &SourceUnit<'_>,
     config: &Config,
@@ -33,6 +34,7 @@ pub(crate) fn analyse_text_rules(
 /// `unit` supplies the file and its source text; only Rust files whose paths are not exempt are measured.
 /// `config` gives the `size.file-length` threshold and severity applied to the production code-line count.
 /// The file finding and any oversized inline test module findings are appended to `findings`.
+/// Returns unit.
 fn analyse_file_length(unit: &SourceUnit<'_>, config: &Config, findings: &mut Vec<Finding>) {
     // File length measures Rust source only; JSON, YAML, TOML and other text files are data, not logic
     // (FAMILY-CONTRACT section 12, search `Size and complexity findings in two bands`).
@@ -87,6 +89,7 @@ fn analyse_file_length(unit: &SourceUnit<'_>, config: &Config, findings: &mut Ve
 ///
 /// `unit` supplies the reported file and `config` the threshold and severity; `test_modules` holds the measured inline test modules.
 /// Each finding is appended to `findings`.
+/// Returns unit.
 fn push_oversized_test_module_findings(
     unit: &SourceUnit<'_>,
     config: &Config,
@@ -318,6 +321,7 @@ fn line_has_code(source: &[u8], comments: &[u8], code: &[u8], attribute_depth: &
 /// `byte` is the code-view byte at the current index, or `None` past the end of the code view's line.
 /// An opening bracket raises `attribute_depth` and a closing one lowers it; any other byte leaves it unchanged.
 /// Call it only while the depth is above zero: a closing bracket at zero underflows, which panics in debug builds.
+/// Returns unit.
 fn track_attribute_bracket(byte: Option<&u8>, attribute_depth: &mut usize) {
     match byte {
         Some(b'[') => *attribute_depth += 1,

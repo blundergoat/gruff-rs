@@ -138,6 +138,7 @@ pub(crate) fn source_without_comments(source: &str) -> String {
 /// as in `Option::is_none`, so it cannot stand in for a same-named private fn here.
 ///
 /// `source` is the text to scan, passed with comments blanked, and `output` gains a space then the path for each kept reference.
+/// Returns unit.
 fn append_serde_default_references(source: &str, output: &mut String) {
     static SERDE_ATTRIBUTE_REGEX: OnceLock<Regex> = OnceLock::new();
     static DEFAULT_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -332,6 +333,7 @@ pub(crate) fn has_raw_string_hashes_at(bytes: &[u8], start: usize, hashes: usize
 ///
 /// `bytes` is the source being masked, `start` and `end` bound the half-open range, and `output` gains one space per byte, newlines kept.
 /// It panics if the range is out of order or runs past the end of `bytes`.
+/// Returns unit.
 pub(crate) fn mask_bytes(bytes: &[u8], start: usize, end: usize, output: &mut String) {
     for byte in &bytes[start..end] {
         mask_byte(*byte, output);
@@ -341,6 +343,7 @@ pub(crate) fn mask_bytes(bytes: &[u8], start: usize, end: usize, output: &mut St
 /// Mask one source byte, keeping line breaks so masked text stays line-aligned.
 ///
 /// `output` gains a newline when `byte` is a newline and a space otherwise.
+/// Returns unit.
 pub(crate) fn mask_byte(byte: u8, output: &mut String) {
     if byte == b'\n' {
         output.push('\n');

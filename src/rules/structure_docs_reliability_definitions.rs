@@ -1,6 +1,7 @@
 //! Registry definitions for structure, documentation, and reliability rules.
-//! The catalogue supplies stable IDs, descriptions, thresholds, and guidance to
-//! rule listing, generated docs, and findings shown to CLI and action users.
+//!
+//! The catalogue supplies stable IDs, descriptions, thresholds, and guidance.
+//! Rule listing, generated docs, and the findings shown to CLI and action users all read it.
 
 use super::*;
 
@@ -319,7 +320,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::Medium,
         None,
-        "Flags public functions returning a value whose rustdoc lacks a Returns description; with `everyCallable`, also documented private and crate-visible functions and impl methods and closures bound to `const` or `static` items, and a `Result`'s success value.",
+        "Flags documented functions whose rustdoc lacks a return description. By default, this includes private functions, item-bound closures, unit and diverging returns, and the success case of a `Result`.",
         options: EVERY_CALLABLE_OPTIONS,
         false_positives: &[
             FalsePositiveShape {

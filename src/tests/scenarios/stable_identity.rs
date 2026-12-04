@@ -830,6 +830,33 @@ pub(crate) fn project_root_stops_at_git_boundary_for_nested_repos() {
     assert_eq!(wt_paths, vec![PathBuf::from("sub")]);
 }
 
+/// A linked directory gives callers the same relative paths and finding identities as the real project.
+#[cfg(unix)]
+#[test]
+pub(crate) fn linked_project_target_keeps_relative_report_paths_and_identities() {
+    let _guard = analysis_lock();
+    let sandbox = tempdir().expect("temporary caller");
+    let caller = sandbox.path().canonicalize().expect("canonical caller");
+    let project = caller.join("project");
+    fs::create_dir_all(project.join(".git")).expect("Git marker");
+    fs::write(project.join("lib.rs"), "pub fn calculate() {}\n").expect("fixture source");
+    std::os::unix::fs::symlink(&project, caller.join("linked")).expect("project link");
+
+    let scan = |target: &str| {
+        let (root, paths) = command_setup::resolve_scan_context(&caller, &[PathBuf::from(target)])
+            .expect("resolve project targets");
+        assert_eq!(root, project);
+        let report = analyse_project_paths(&root, paths);
+        assert_eq!(report.paths.analysed_files, 1);
+        serde_json::to_value(report).expect("serialize relative report")
+    };
+    let direct = scan("project");
+    let linked = scan("linked");
+    assert_eq!(linked["run"]["inputs"], serde_json::json!(["."]));
+    assert_eq!(linked["findings"], direct["findings"]);
+    assert_eq!(linked["paths"], direct["paths"]);
+}
+
 /// Restore the caller's working directory after exercising a CLI path lookup in a test.
 ///
 /// The guard runs during ordinary cleanup and if the assertion panics.
@@ -838,7 +865,116 @@ struct RestoreCurrentDir(PathBuf);
 
 impl Drop for RestoreCurrentDir {
     /// Switch the process back to the working directory this guard saved, ignoring any error so cleanup never panics.
+    /// Returns unit.
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.0);
     }
+}
+
+/// Write two files with the same reviewed findings and a baseline from a whole-project scan of both.
+///
+/// `dir` is the project root that receives `a.rs`, `b.rs`, a README and `baseline.json`.
+/// Returns the number of findings the whole-project scan reviewed.
+fn write_two_file_baseline_project(dir: &Path) -> usize {
+    fs::write(dir.join("README.md"), "# Fixture\n").expect("readme write");
+    for name in ["a.rs", "b.rs"] {
+        fs::write(dir.join(name), "pub fn one() {}\npub fn two() {}\n").expect("fixture write");
+    }
+    let generated = run_project_analysis(
+        dir,
+        AnalysisOptions {
+            generate_baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            ..default_test_options()
+        },
+    )
+    .expect("baseline generation succeeds");
+    generated.findings.len()
+}
+
+/// A scan narrowed to some files, by path or by a diff, never reports the skipped files' reviewed baseline rows as resolved.
+#[test]
+pub(crate) fn partial_scan_reports_no_reviewed_row_resolved() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    let reviewed = write_two_file_baseline_project(dir.path());
+    assert!(
+        reviewed >= 2,
+        "each file must add a reviewed finding, got {reviewed}"
+    );
+
+    // With the two cross-crate rules off, the run never lists the files it skipped, so only the requested paths show the scan is partial.
+    let rules_off = format!(
+        "schemaVersion: {SCHEMA_VERSION}\nrules:\n  dead-code.unused-private-item-candidate:\n    enabled: false\n  waste.unwrap-expect:\n    enabled: false\n"
+    );
+    for config in [None, Some(rules_off)] {
+        if let Some(text) = &config {
+            fs::write(dir.path().join(".gruff-rs.yaml"), text).expect("config write");
+        }
+        let partial = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                paths: vec![PathBuf::from("a.rs")],
+                baseline: Some(PathBuf::from("baseline.json")),
+                no_config: config.is_none(),
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("analysis succeeds");
+        let baseline = partial.baseline.as_ref().expect("baseline present");
+        // b.rs was never read, so its reviewed rows are unknown rather than resolved.
+        assert_eq!(baseline.absent_count, 0, "config {config:?}");
+        assert!(baseline.unchanged_count > 0, "a.rs findings stay reviewed");
+    }
+
+    // A diff narrows the scan too: one naming only a.rs (cross-crate rules off), and one naming no Rust file (default rules).
+    let a_patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -2,1 +2,1 @@\n-pub fn two() {}\n+pub fn two() {}\n";
+    let readme_patch = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,1 +1,1 @@\n-# Old\n+# Fixture\n";
+    for (patch, no_config) in [(a_patch, false), (readme_patch, true)] {
+        fs::write(dir.path().join("scope.patch"), patch).expect("patch write");
+        let diff_scan = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                paths: vec![PathBuf::from(".")],
+                baseline: Some(PathBuf::from("baseline.json")),
+                diff: Some(DiffSelection::Patch {
+                    path: dir.path().join("scope.patch"),
+                    scope: ChangedScope::Symbol,
+                }),
+                no_config,
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("diff analysis succeeds");
+        let baseline = diff_scan.baseline.as_ref().expect("baseline present");
+        assert_eq!(baseline.absent_count, 0, "patch {patch:?}");
+    }
+}
+
+/// A whole-project scan spelled `./` still counts as complete, so baseline rows for a deleted file are reported resolved.
+#[test]
+pub(crate) fn root_spelling_scan_still_reports_removed_rows_resolved() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    fs::remove_file(dir.path().join("b.rs")).expect("b.rs removed");
+
+    let full = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from("./")],
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("analysis succeeds");
+    let baseline = full.baseline.as_ref().expect("baseline present");
+    assert!(
+        baseline.absent_count > 0,
+        "the deleted file's rows are resolved"
+    );
 }

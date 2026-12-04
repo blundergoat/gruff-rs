@@ -30,6 +30,7 @@ const LOCKFILE_TWIN_NAME: &str = "other.json";
 ///
 /// `project_root` is the project directory; each case is written to its corpus path under the `src` directory created there.
 /// Panics if that directory or any case file cannot be written.
+/// Returns unit.
 fn write_redaction_corpus(project_root: &Path) {
     let aws_source = concat!(
         "//! Synthetic redaction fixture.\n\n",
@@ -102,6 +103,7 @@ fn finding_scopes(report: &AnalysisReport) -> BTreeSet<String> {
 /// `baseline` is the report of the run without exclusions and `configured` the report of the run with them.
 /// `expected` lists the `rule id @ path` scopes that should be in `baseline` but not `configured`, in any order.
 /// The assertion panics when the removed set differs from `expected` in either direction.
+/// Returns unit.
 fn assert_removed_scopes(
     baseline: &AnalysisReport,
     configured: &AnalysisReport,
@@ -198,6 +200,7 @@ fn suppression_line(text: &str) -> &str {
 ///
 /// `project_root` is the project directory; both files are written into the `web` directory created there.
 /// Panics if that directory or either file cannot be written.
+/// Returns unit.
 fn write_lockfile_corpus(project_root: &Path) {
     let digest = concat!("q7ZxM2kPv9LtB4nR", "w8HsD3jFy6GcT5mV", "a1UeN0bK");
     let key = concat!("AKIA", "QQZZRSTVZZZZWWWW");
@@ -222,8 +225,9 @@ fn rules_for(report: &AnalysisReport, file_path: &str) -> Vec<String> {
 }
 
 /// Skip the entropy rule in a package-manager lockfile, count it, and leave every other rule reporting there.
-/// A lockfile carries thousands of published integrity digests, so the family skips that one rule by file name -
-/// and publishes the count, because section 13a permits no surface to filter in silence.
+///
+/// A lockfile carries thousands of published integrity digests, so the family skips that one rule by file name.
+/// The skip publishes its count, because section 13a permits no surface to filter in silence.
 #[test]
 pub(crate) fn built_in_lockfile_skip_removes_only_entropy_and_publishes_its_row() {
     let _guard = analysis_lock();
@@ -286,8 +290,9 @@ pub(crate) fn init_seeds_no_lockfile_ignore_globs() {
 }
 
 /// Report the suppression count on `summary` text, the surface that applies it.
-/// FAMILY-CONTRACT.md section 13a: a surface may decline to filter, but it may never
-/// filter in silence, and the count it publishes is the count `analyse` publishes.
+///
+/// FAMILY-CONTRACT.md section 13a: a surface may decline to filter, but it may never filter in silence.
+/// The count it publishes is the count `analyse` publishes.
 #[test]
 pub(crate) fn sensitive_exclusion_reports_its_count_on_summary_text() {
     let _guard = analysis_lock();

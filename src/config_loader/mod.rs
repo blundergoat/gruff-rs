@@ -26,8 +26,8 @@ pub(crate) use selectors::{
 };
 pub(crate) use sensitive_exclusions::{apply_sensitive_exclusions_section, SensitiveExclusionRule};
 
-pub(crate) const LEGACY_SECRET_PREVIEWS_ERROR: &str =
-    "Config key \"allowlists.secretPreviews\" is removed in 0.6.0: FAMILY-CONTRACT.md section 5 makes category markers unconditional, so the key authorises nothing; delete it from the configuration. Run `gruff-rs migrate-config --config <old> --output <new>` to upgrade.";
+/// Config error for the removed `allowlists.secretPreviews` key; `apply_allowlists_section` appends `MIGRATE_CONFIG_HINT` to it.
+pub(crate) const LEGACY_SECRET_PREVIEWS_ERROR: &str = "Config key \"allowlists.secretPreviews\" is removed in 0.6.0: FAMILY-CONTRACT.md section 5 makes category markers unconditional.";
 
 /// Load the resolved config used by one analysis command.
 /// An absent config path falls back to project discovery, while `--no-config` keeps safe defaults.
@@ -140,11 +140,11 @@ const CONFIG_SECTIONS: &[(&str, ConfigSectionHandler)] = &[
 ];
 
 /// Apply the paired deep-analysis limits after validating their public shape.
-/// Missing members retain the defaults while the diagnostic still records that
-/// the effective budget came from configuration.
+/// Missing members keep their defaults, while the diagnostic still records that the effective budget came from configuration.
 ///
 /// `value` is the `deepScanBudget` section, and `config` has its budget replaced only when every member is valid.
 /// Returns Err when the section is not an object or has an unknown key, a non-boolean `enabled`, or a limit that is not a positive integer.
+/// Returns unit on success.
 pub(crate) fn apply_deep_scan_budget_section(
     value: &Value,
     config: &mut Config,
@@ -207,6 +207,7 @@ fn parse_positive_budget_limit(
 ///
 /// `path` names the config file in error messages, `value` is its parsed root, and `config` takes each section in `CONFIG_SECTIONS` order.
 /// Returns Err when the root is not an object, has an unknown key or no `schemaVersion`, or a section fails; earlier sections stay applied.
+/// Returns unit on success.
 pub(crate) fn apply_config_value(
     path: &Path,
     value: &Value,
@@ -239,6 +240,7 @@ pub(crate) fn apply_config_value(
 ///
 /// `value` is the `schemaVersion` entry, and `config` records it once it equals `SCHEMA_VERSION`.
 /// Returns Err when the entry is not a string or names a different schema version.
+/// Returns unit on success.
 pub(crate) fn apply_schema_version_section(
     value: &Value,
     config: &mut Config,
@@ -261,6 +263,7 @@ pub(crate) fn apply_schema_version_section(
 ///
 /// `value` is the `gate` section, and `config` gets the parsed gate unless the section is null.
 /// Returns Err with the message from `parse_gate` when a non-null section is malformed.
+/// Returns unit on success.
 pub(crate) fn apply_gate_section(value: &Value, config: &mut Config) -> Result<(), String> {
     // A YAML null means the user has not enabled a finding-count gate.
     if !value.is_null() {
@@ -303,6 +306,7 @@ fn parse_gate(value: &Value) -> Result<Gate, String> {
 ///
 /// `value` is the `gate.severity` object, and `gate` has its `error`, `warning` and `advisory` caps overwritten from it.
 /// Returns Err when `value` is not an object, has another key, or holds a cap that is not a non-negative integer.
+/// Returns unit on success.
 fn apply_gate_severity(value: &Value, gate: &mut Gate) -> Result<(), String> {
     let mapping = value
         .as_object()
@@ -365,6 +369,7 @@ fn parse_gate_scope(value: &Value) -> Result<GateScope, String> {
 /// `value` is the `failOn` section, and `config` gets one `minimum_severity` entry per command, replacing any earlier one.
 /// Returns Err when the section is neither null nor an object, or an entry fails `parse_minimum_severity_entry`.
 /// Entries applied before the failing one stay in `config`.
+/// Returns unit on success.
 pub(crate) fn apply_minimum_severity_section(
     value: &Value,
     config: &mut Config,
@@ -386,11 +391,12 @@ pub(crate) fn apply_minimum_severity_section(
 
 /// Apply the display floor from a scalar `minimumSeverity`, refusing the per-command map that used to gate.
 ///
-/// The map form is the whole reason this exists: it is valid YAML that used to gate a build, and reading it as a
-/// display floor would change what a committed configuration does without changing what it says.
+/// The map form is refused, not read, because it is valid YAML that used to gate a build.
+/// Reading it as a display floor would change what a committed configuration does without changing what it says.
 ///
 /// `value` is the `minimumSeverity` entry, and `config` gets its `display_floor` from it; null leaves it unchanged.
 /// Returns Err for a map, a non-string, or a string that does not parse as a severity.
+/// Returns unit on success.
 fn apply_display_floor_section(value: &Value, config: &mut Config) -> Result<(), String> {
     // YAML null leaves the report showing everything it found.
     if value.is_null() {
@@ -443,6 +449,7 @@ fn parse_minimum_severity_entry(
 ///
 /// `paths_value` is the `paths` section, and `config` has its ignored paths and their compiled matchers replaced when `ignore` is present.
 /// Returns Err when the section is not an object, has a key other than `ignore`, or `ignore` is not an array of strings.
+/// Returns unit on success.
 pub(crate) fn apply_paths_section(paths_value: &Value, config: &mut Config) -> Result<(), String> {
     let paths = paths_value
         .as_object()
@@ -462,6 +469,7 @@ pub(crate) fn apply_paths_section(paths_value: &Value, config: &mut Config) -> R
 /// `allowlists_value` is the `allowlists` section.
 /// `config` has its accepted abbreviations replaced by `acceptedAbbreviations`, ASCII-lowercased, when that key is present.
 /// Returns Err for a non-object section, an unknown key, an abbreviation list that is not an array of strings, or any `secretPreviews` key.
+/// Returns unit on success.
 pub(crate) fn apply_allowlists_section(
     allowlists_value: &Value,
     config: &mut Config,
@@ -484,7 +492,10 @@ pub(crate) fn apply_allowlists_section(
     }
     // Presence is the test, not content: an empty list reads as configured redaction just as a populated one does.
     if allowlists.contains_key("secretPreviews") {
-        return Err(LEGACY_SECRET_PREVIEWS_ERROR.to_string());
+        return Err(format!(
+            "{LEGACY_SECRET_PREVIEWS_ERROR} {}",
+            crate::migrate_config::MIGRATE_CONFIG_HINT
+        ));
     }
     Ok(())
 }
@@ -495,6 +506,7 @@ pub(crate) fn apply_allowlists_section(
 /// `rules_value` is the `rules` section, read against the built-in registry and the custom rules already in `config`.
 /// `config` receives the selectors and per-rule settings; keys other than `select`, `ignore` and `custom` are treated as rule IDs.
 /// Returns Err when the section is not an object or a selector or rule setting is invalid; earlier settings stay in `config`.
+/// Returns unit on success.
 pub(crate) fn apply_rules_section(rules_value: &Value, config: &mut Config) -> Result<(), String> {
     let registry = rules::builtin_registry();
     let rules = rules_value
@@ -538,6 +550,7 @@ pub(crate) fn apply_rules_section(rules_value: &Value, config: &mut Config) -> R
 ///
 /// `custom_rules_value` is the `custom_rules` list, and `config` gets the parsed list as its custom rules only when every entry is valid.
 /// Returns Err when the section is not an array, an entry fails `parse_custom_rule`, or two entries share an ID.
+/// Returns unit on success.
 pub(crate) fn apply_custom_rules_section(
     custom_rules_value: &Value,
     config: &mut Config,

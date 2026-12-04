@@ -73,6 +73,7 @@ fn excluded_security_rule_diagnostic(rule_id: &str, pillar: Pillar) -> RunDiagno
 ///
 /// `findings` is sorted in place by file path, line (a missing line sorts as 0), rule id and message.
 /// Consecutive entries with equal fingerprints then collapse to the first; equal fingerprints the sort leaves apart both stay.
+/// Returns unit.
 pub(crate) fn sort_and_dedupe_findings(findings: &mut Vec<Finding>) {
     findings.sort_by(|left, right| {
         (
@@ -509,11 +510,38 @@ fn sensitive_exclusion_matches_finding(
 }
 
 /// Analyse the selected sources under a project root and assemble the report, recording history when the options ask for it.
+/// Analysis runs on a thread with a 64 MiB stack, room for deeply nested Rust; a panic there is re-raised on the calling thread.
+/// When that thread cannot start, analysis runs on the calling thread instead.
 ///
 /// `project_root` is where discovery and diff resolution start, and `config` supplies the rule settings.
 /// `options` carries the requested paths, diff selection, baseline settings, output format and optional history file.
 /// Returns the report, whose diagnostics include missing paths and score-excluded security rules; Err holds a diff or baseline failure.
 pub(crate) fn run_analysis_in_project(
+    project_root: &Path,
+    options: &AnalysisOptions,
+    config: &Config,
+) -> Result<AnalysisReport, RunFailure> {
+    std::thread::scope(|scope| {
+        let analysis = std::thread::Builder::new()
+            .name("gruff-analysis".to_string())
+            // syn's parser and the rule visitors recurse once per nesting level.
+            // A main thread has 8 MiB on Linux and 1 MiB on Windows by default, and syn overflows 1 MiB at about 150 nested generics.
+            .stack_size(64 * 1024 * 1024)
+            .spawn_scoped(scope, || analyse_in_project(project_root, options, config));
+        match analysis {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => analyse_in_project(project_root, options, config),
+        }
+    })
+}
+
+/// Run discovery, diff selection, rules and report assembly for `run_analysis_in_project` on the current thread.
+///
+/// `project_root`, `options` and `config` are passed through unchanged from `run_analysis_in_project`.
+/// Returns the report, or Err with a diff, baseline or report-path failure.
+fn analyse_in_project(
     project_root: &Path,
     options: &AnalysisOptions,
     config: &Config,
@@ -554,6 +582,7 @@ pub(crate) fn run_analysis_in_project(
 /// Append the gate's diagnostic to the report, or a `gate-config-error` diagnostic when the gate's scope precondition fails.
 ///
 /// `report` is the finished report whose diagnostics gain one entry, and `gate` is the configured gate; None leaves the report unchanged.
+/// Returns unit.
 pub(crate) fn apply_gate_diagnostic(report: &mut AnalysisReport, gate: Option<&Gate>) {
     let Some(gate) = gate else {
         return;
@@ -589,6 +618,8 @@ fn collect_report_inputs(
     diff_filter: Option<&ResolvedDiffFilter>,
 ) -> Result<ReportInputs, String> {
     let analysed_paths = analysed_display_paths(&discovery.files);
+    // Decided before the coverage moves into analysis; a narrowed scan cannot prove a reviewed finding is gone.
+    let whole_project = coverage.covers_whole_project(project_root, &options.paths);
     let (findings, function_blocks_by_file) =
         analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
@@ -604,6 +635,7 @@ fn collect_report_inputs(
         &function_blocks_by_file,
         &excluded_identities,
         &mut diagnostics,
+        whole_project,
     )?;
     let inputs = ReportInputs {
         discovery,
@@ -662,12 +694,13 @@ fn analysed_findings(
 
 /// Attach each ordinary finding's durable identity, which SARIF publishes as its code-scanning fingerprint.
 ///
-/// A sensitive finding is left unnamed, because it has no durable identity at all; a finding this run cannot name
-/// keeps `None` and is published without a fingerprint rather than with a guessed one.
+/// A sensitive finding is left unnamed, because it has no durable identity at all.
+/// A finding this run cannot name keeps `None` and is published without a fingerprint rather than with a guessed one.
 ///
 /// `findings` is updated in place: each one's baseline identity and subject are set together, or both cleared when it cannot be named.
 /// `blocks_by_file` holds each file's parsed functions, which supply declaration positions and same-named function lines.
 /// If the identities cannot be computed, every finding is left as it was.
+/// Returns unit.
 fn name_findings(findings: &mut [Finding], blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>) {
     let declaration_position = declaration_position_from_blocks(blocks_by_file);
     let same_named = same_named_lines_from_blocks(blocks_by_file);
@@ -799,12 +832,13 @@ type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
 
 /// Meet the baseline for this run and turn every collision it found into a diagnostic the user reads.
 ///
-/// Eligible findings with a usable symbol are named by rule, file, symbol and declaration ordinal, so findings of one rule that name one
-/// function share an identity while a same-named function gets another ordinal, which keeps one review from covering both.
+/// Eligible findings with a usable symbol are named by rule, file, symbol and declaration ordinal.
+/// Findings of one rule on one function share an identity; a same-named function gets another ordinal, so one review cannot cover both.
 ///
 /// `project_root` and `options` locate the baseline; applying it can drop entries from `findings` and sets `baseline_status` on the rest.
 /// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
 /// `diagnostics` gains one `baseline-collision` entry per collision.
+/// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 ///
 /// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
 /// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
@@ -815,6 +849,7 @@ fn resolve_run_baseline(
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
     excluded_identities: &BTreeMap<String, usize>,
     diagnostics: &mut Vec<RunDiagnostic>,
+    whole_project: bool,
 ) -> Result<RunBaseline, String> {
     let position = declaration_position_from_blocks(function_blocks_by_file);
     let (resolution, summary) = resolve_baseline(
@@ -823,34 +858,11 @@ fn resolve_run_baseline(
         findings,
         &position,
         excluded_identities,
+        whole_project,
     )?;
-    let (report, deltas, collisions) = split_baseline_resolution(resolution);
+    let (report, deltas, collisions) = baseline::split_baseline_resolution(resolution);
     diagnostics.extend(baseline::collision_diagnostics(&collisions));
     Ok((report, deltas, summary))
-}
-
-/// Unpack a baseline resolution into its report section, its per-rule deltas and the collisions it found.
-///
-/// `resolution` is the baseline outcome, or None when the run produced none.
-/// Returns the report and collisions as given, plus the deltas only when the report is not freshly generated and the list is non-empty.
-/// A None `resolution` returns None for both sections and no collisions.
-fn split_baseline_resolution(
-    resolution: Option<BaselineResolution>,
-) -> (
-    Option<BaselineReport>,
-    Option<Vec<RuleDelta>>,
-    Vec<BaselineCollision>,
-) {
-    let Some(BaselineResolution {
-        report,
-        deltas,
-        collisions,
-    }) = resolution
-    else {
-        return (None, None, Vec::new());
-    };
-    let deltas = (!report.generated && !deltas.is_empty()).then_some(deltas);
-    (Some(report), deltas, collisions)
 }
 
 /// Collect the display path of every analysed source file, Rust or not.
@@ -889,22 +901,23 @@ fn project_coverage(
     diff_filter: Option<&ResolvedDiffFilter>,
 ) -> ProjectCoverage {
     let analysed_rust_files = rust_display_paths(&discovery.files);
+    // A diff that dropped Rust files leaves the scan partial whichever rules run, so the baseline reports no reviewed row as resolved.
+    let diff_selection_narrowed = diff_filter.is_some_and(|filter| {
+        !filter.explicit_ranges && !pre_diff_rust_paths.is_subset(&analysed_rust_files)
+    });
     let needs_universe = config.is_rule_enabled("dead-code.unused-private-item-candidate")
         || config.is_rule_enabled("waste.unwrap-expect");
-    // Without the two rules that reason across the whole crate, the scanned files are all the coverage the report needs.
+    // Without the two rules that reason across the whole crate, the scanned files are all the coverage the rules need.
     if !needs_universe {
         return ProjectCoverage {
             discoverable_rust_files: analysed_rust_files.clone(),
             analysed_rust_files,
-            diff_selection_narrowed: false,
+            diff_selection_narrowed,
             parse_incomplete: false,
         };
     }
 
     let discoverable_rust_files = discover_project_rust_universe(project_root, options, config);
-    let diff_selection_narrowed = diff_filter.is_some_and(|filter| {
-        !filter.explicit_ranges && !pre_diff_rust_paths.is_subset(&analysed_rust_files)
-    });
     ProjectCoverage {
         discoverable_rust_files,
         analysed_rust_files,
@@ -1012,11 +1025,31 @@ pub(crate) fn analyse_discovered_sources_with_artifacts(
             blocks_by_file.insert(parsed.file.display_path.clone(), blocks);
         }
         findings.extend(artifacts.findings);
-        diagnostics.extend(parsed.diagnostics.iter().cloned());
+        append_source_diagnostics(parsed, config, diagnostics);
     }
     AnalysisArtifacts {
         findings,
         function_blocks_by_file: blocks_by_file,
+    }
+}
+
+/// Add one parsed file's parser diagnostics and, for a Rust file, a warning per unknown rule ID in its gruff directive comments.
+///
+/// `parsed` supplies the source, its display path and its parser diagnostics; `config` supplies the custom rule IDs that count as known.
+/// `diagnostics` is the run's diagnostic list and gains the new entries.
+/// Returns unit.
+fn append_source_diagnostics(
+    parsed: &ParsedSource,
+    config: &Config,
+    diagnostics: &mut Vec<RunDiagnostic>,
+) {
+    diagnostics.extend(parsed.diagnostics.iter().cloned());
+    if parsed.file.is_rust {
+        diagnostics.extend(crate::inline_suppressions::unknown_gruff_suppressions(
+            &parsed.source,
+            &parsed.file.display_path,
+            config,
+        ));
     }
 }
 
@@ -1152,6 +1185,7 @@ impl AnalysisCapabilities {
     ///
     /// `definition` is the enabled rule: a project rule turns on Rust parsing and the project context, and a Rust rule turns on parsing.
     /// A text rule turns on parsing only when it needs the syntax tree; no rule ever turns a capability off.
+    /// Returns unit.
     fn include_builtin_rule(&mut self, definition: &rules::RuleDefinition) {
         match definition.kind {
             rules::RuleKind::Project => {
@@ -1172,6 +1206,7 @@ impl AnalysisCapabilities {
     /// Account for one enabled custom rule, whose every scope leaves the run's capabilities unchanged.
     ///
     /// `rule` is the custom rule; matching on its scope means a new scope will not compile until it is handled here.
+    /// Returns unit.
     fn include_custom_rule(&mut self, rule: &CustomRule) {
         match rule.scope {
             CustomRuleScope::Text | CustomRuleScope::RustCode | CustomRuleScope::Comments => {}
@@ -1192,6 +1227,7 @@ fn text_rule_needs_rust_ast(rule_id: &str) -> bool {
 ///
 /// `project_root` and `config` are passed to the history writer, and `options` names the history file, if any.
 /// `report` supplies the findings and evaluated-file count, and its diagnostics may gain entries from the history writer.
+/// Returns unit.
 pub(crate) fn record_history_if_requested(
     project_root: &Path,
     options: &AnalysisOptions,
