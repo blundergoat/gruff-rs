@@ -106,7 +106,6 @@ fn analyse_block_documentation_rules(
     if families.block_docs {
         analyse_public_function_doc(file, block, config, findings);
         analyse_missing_errors_section(file, block, findings);
-        analyse_missing_panics_section(file, block, findings);
         analyse_missing_safety_section(file, block, findings);
         analyse_missing_param_doc(file, block, config, findings);
         analyse_missing_return_doc(file, block, config, findings);
@@ -176,36 +175,47 @@ pub(crate) fn analyse_block_size(
         );
         findings.push(finding);
     }
-    analyse_parameter_count(file, block, config, findings);
+    if !block.is_trait_impl {
+        analyse_parameter_count(
+            file,
+            &block.name,
+            block.declaration_line,
+            block.param_count,
+            config,
+            findings,
+        );
+    }
 }
 
 /// Report a function that declares more parameters than the configured limit.
 ///
-/// `file` and `block` give the function's location and parameter count; `config` supplies the `size.parameter-count` limit and severity.
+/// `file`, `name` and `line` locate the signature. `params` excludes its receiver and `config` supplies the limit and severity.
 /// A finding over the limit carries a limit band and is pushed onto `findings`.
 /// Returns unit.
 fn analyse_parameter_count(
     file: &SourceFile,
-    block: &FunctionBlock,
+    name: &str,
+    line: usize,
+    params: usize,
     config: &Config,
     findings: &mut Vec<Finding>,
 ) {
-    let params = block.param_count;
     let rule_id = "size.parameter-count";
     let threshold = config.threshold(rule_id) as usize;
     // Functions over the parameter limit ask the user for a clearer input contract.
     if params > threshold {
-        let mut finding = block_finding_with_metadata(
-            BlockFindingDescriptor {
-                rule_id,
-                message: format!("Function `{}` declares {params} parameters.", block.name),
-                file,
-                block,
-                severity: config.severity(rule_id, rules::builtin_severity(rule_id)),
-                pillar: Pillar::Size,
-            },
-            threshold_metadata(params, threshold, "parameters"),
-        );
+        let mut finding = Finding::new(FindingDescriptor {
+            rule_id: rule_id.into(),
+            message: format!("Function `{name}` declares {params} parameters."),
+            file_path: file.display_path.clone(),
+            line: Some(line),
+            symbol: Some(name.into()),
+            severity: config.severity(rule_id, rules::builtin_severity(rule_id)),
+            pillar: Pillar::Size,
+            confidence: Confidence::High,
+            remediation: None,
+            metadata: threshold_metadata(params, threshold, "parameters"),
+        });
         apply_limit_band(
             &mut finding,
             params,
@@ -214,6 +224,49 @@ fn analyse_parameter_count(
             GROUP_PARAMETERS,
         );
         findings.push(finding);
+    }
+}
+
+/// Check parameter limits on required trait signatures already present in the parsed item tree.
+///
+/// `file` locates findings. `items` includes inline modules and `config` supplies the limit.
+/// Returns unit after adding declaration findings to `findings`. Default bodies receive this check with their other metrics.
+pub(crate) fn analyse_required_trait_parameters(
+    file: &SourceFile,
+    items: &[Item],
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    for item in items {
+        match item {
+            Item::Trait(trait_item) if !has_cfg_test_attr(&trait_item.attrs) => {
+                for method in &trait_item.items {
+                    let syn::TraitItem::Fn(method) = method else {
+                        continue;
+                    };
+                    if method.default.is_none()
+                        && !has_cfg_test_attr(&method.attrs)
+                        && !has_test_attr(&method.attrs)
+                    {
+                        let name = &method.sig.ident;
+                        analyse_parameter_count(
+                            file,
+                            &name.to_string(),
+                            line_from_span(name.span().start()),
+                            count_params(&method.sig.inputs),
+                            config,
+                            findings,
+                        );
+                    }
+                }
+            }
+            Item::Mod(module) if !is_test_module(module) => {
+                if let Some((_, nested)) = &module.content {
+                    analyse_required_trait_parameters(file, nested, config, findings);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

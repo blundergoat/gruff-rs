@@ -11,6 +11,10 @@ use super::*;
 pub(crate) struct FunctionBlock {
     pub(crate) name: String,
     pub(crate) param_count: usize,
+    /// Trait implementations inherit their signatures from the trait declaration.
+    pub(crate) is_trait_impl: bool,
+    /// Byte range of the parsed body for matching runtime panic sites in the same source snapshot.
+    pub(crate) body_range: std::ops::Range<usize>,
     /// First line of the block, its attached docs and attributes included; body offsets count from here.
     pub(crate) start_line: usize,
     /// Line of the function's name, where a block finding is reported, so the report names the signature a
@@ -25,6 +29,7 @@ pub(crate) struct FunctionBlock {
     pub(crate) test_context: bool,
     pub(crate) is_async: bool,
     pub(crate) returns_result: bool,
+    pub(crate) infallible_error: bool,
     pub(crate) ignore_without_reason: bool,
     /// One-based line of the `//` comment directly above a test's attributes that may give its reasonless `#[ignore]` a reason.
     /// It is only a candidate until checked against the file's lexed comments; None for other functions or when no such comment exists.
@@ -75,7 +80,7 @@ pub(crate) struct FunctionBlockParts<'a> {
     pub(crate) attrs: &'a [syn::Attribute],
     pub(crate) test_context: bool,
     pub(crate) is_async: bool,
-    pub(crate) returns_result: bool,
+    pub(crate) output: &'a ReturnType,
     pub(crate) name_start: LineColumn,
     pub(crate) block_end: LineColumn,
     pub(crate) block: &'a syn::Block,
@@ -102,6 +107,8 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
     FunctionBlock {
         name: parts.name,
         param_count: parts.param_count,
+        is_trait_impl: false,
+        body_range: parts.block.span().byte_range(),
         start_line: start + 1,
         declaration_line: function_index + 1,
         line_count: end.saturating_sub(start) + 1,
@@ -115,7 +122,8 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
         is_test,
         test_context,
         is_async: parts.is_async,
-        returns_result: parts.returns_result,
+        returns_result: is_result_return_type(parts.output),
+        infallible_error: has_infallible_error(parts.output),
         ignore_without_reason,
         ignore_comment_line: if is_test && ignore_without_reason {
             ignore_comment_candidate(parts.attrs, parts.lines)
@@ -229,6 +237,44 @@ pub(crate) fn is_result_return_type(output: &ReturnType) -> bool {
         .last()
         .map(|segment| segment.ident == "Result")
         .unwrap_or(false)
+}
+
+/// Check the written error argument of a Result for Rust's never type or the standard Infallible spelling.
+///
+/// `output` is the parsed signature return. Returns false for single-argument aliases and other error types.
+fn has_infallible_error(output: &ReturnType) -> bool {
+    let ReturnType::Type(_, return_type) = output else {
+        return false;
+    };
+    let Type::Path(path) = return_type.as_ref() else {
+        return false;
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return false;
+    };
+    if segment.ident != "Result" {
+        return false;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return false;
+    };
+    let Some(syn::GenericArgument::Type(error)) = args.args.get(1) else {
+        return false;
+    };
+    match error {
+        Type::Never(_) => true,
+        Type::Path(path) => {
+            let mut names = path.path.segments.iter().map(|part| &part.ident);
+            match (names.next(), names.next(), names.next(), names.next()) {
+                (Some(name), None, None, None) => name == "Infallible",
+                (Some(root), Some(module), Some(name), None) => {
+                    (root == "core" || root == "std") && module == "convert" && name == "Infallible"
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// Counts occurrences of `pattern` that appear inside a loop body in

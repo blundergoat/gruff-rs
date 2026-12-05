@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "upstream_rule_guards.rs"]
+mod upstream_rule_guards;
+
 /// Analyse one source file without project config so built-in rustdoc defaults remain visible.
 ///
 /// `source` is written as the library file of a fresh temporary project, which is analysed with no config and no baseline.
@@ -118,7 +121,7 @@ pub unsafe fn read_byte(pointer: *const u8) -> u8 {
     }
 }
 
-/// Keeps outer block and line rustdoc distinct from inner, ordinary, detached, and explicit forms.
+/// Accepts attached literal doc attributes and keeps inner, ordinary and detached comments separate.
 #[test]
 pub(crate) fn function_docs_accept_only_supported_outer_rustdoc() {
     let _guard = analysis_lock();
@@ -139,7 +142,7 @@ pub struct DocumentedItem;
 
 pub fn docs_attached_to_another_item() {}
 
-#[doc = "Explicit doc attributes remain outside this milestone."]
+#[doc = "Describes the exported function."]
 pub fn explicit_doc_attribute() {}
 
 /// Existing line rustdoc remains accepted.
@@ -173,7 +176,6 @@ pub mod nested {
         missing_symbols,
         BTreeSet::from([
             "docs_attached_to_another_item",
-            "explicit_doc_attribute",
             "inner_docs_are_not_function_docs",
             "ordinary_block_comment",
             "ordinary_line_comment",

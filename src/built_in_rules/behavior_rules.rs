@@ -6,6 +6,10 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "runtime_panic.rs"]
+mod runtime_panic;
+pub(crate) use runtime_panic::runtime_panic_source;
+
 #[path = "safety_rationale.rs"]
 mod safety_rationale;
 #[path = "behavior_rules/tls_sql.rs"]
@@ -30,18 +34,17 @@ static UNSAFE_IMPL_REGEX: OnceLock<Regex> = OnceLock::new();
 /// Check each source line for unsafe and waste patterns in the user's scan.
 /// A proved external test module affects only `waste.unwrap-expect`.
 ///
-/// `file` is the file each finding names, and `source` is its full text, which the rules also read through string- and comment-masked copies.
+/// `unit` supplies the file, its source and its external test ownership. Each entry of `runtime_lines` pairs
+/// the runtime source, which preserves literal arguments, with the same line stripped of comments and strings.
 /// `blocks` are the parsed functions whose test-context line ranges silence both waste rules, and new findings are appended to `findings`.
-/// `external_test_module` is true when another selected file proved this file is a test module.
 /// Returns unit.
 pub(crate) fn analyse_line_rules(
-    file: &SourceFile,
-    source: &str,
+    unit: &SourceUnit<'_>,
     blocks: &[FunctionBlock],
-    external_test_module: bool,
+    runtime_lines: Vec<(&str, &str)>,
     findings: &mut Vec<Finding>,
 ) {
-    let source_lines: Vec<&str> = source.lines().collect();
+    let source = unit.source;
     let searchable_source = strip_rust_string_literals(source);
     let raw_lines: Vec<&str> = searchable_source.lines().collect();
     let code_only_source = strip_rust_comments_after_string_mask(&searchable_source);
@@ -52,12 +55,12 @@ pub(crate) fn analyse_line_rules(
         .map(|block| (block.start_line, block.start_line + block.line_count))
         .collect();
     let context = LineRuleContext {
-        file,
-        source_lines: &source_lines,
+        file: unit.file,
         raw_lines: &raw_lines,
         code_only_lines: &code_only_lines,
         test_context_ranges: &test_context_ranges,
-        external_test_module,
+        external_test_module: unit.external_test_module,
+        runtime_lines,
     };
 
     for line_index in 0..raw_lines.len() {
@@ -70,8 +73,8 @@ pub(crate) fn analyse_line_rules(
 /// The external-module fact comes from another selected parsed file.
 /// A developer scanning only this file receives no parent-module exception.
 pub(crate) struct LineRuleContext<'a> {
+    runtime_lines: Vec<(&'a str, &'a str)>,
     file: &'a SourceFile,
-    source_lines: &'a [&'a str],
     raw_lines: &'a [&'a str],
     code_only_lines: &'a [&'a str],
     test_context_ranges: &'a [(usize, usize)],
@@ -85,10 +88,9 @@ impl LineRuleContext<'_> {
     /// Returns unit.
     fn analyse_line(&self, line_index: usize, findings: &mut Vec<Finding>) {
         let line_number = line_index + 1;
-        let source_line = self.source_lines[line_index];
         let code_only_line = self.code_only_lines[line_index];
         self.analyse_safety_line(code_only_line, line_index, line_number, findings);
-        self.analyse_waste_line(code_only_line, source_line, line_number, findings);
+        self.analyse_waste_line(code_only_line, line_number, findings);
     }
 
     /// Decide whether a line belongs to test code that the waste rules leave silent.
@@ -179,20 +181,19 @@ impl LineRuleContext<'_> {
 
     /// Flag `unwrap`/`expect` calls and possibly avoidable `clone()` calls on one line, skipping test-context lines.
     ///
-    /// `line` is the code-only text the patterns match; `raw_line` is the original text used to recognise accepted unwrap shapes.
+    /// `line` is the code-only text from the original source used to check clone calls and test attributes.
     /// `line_number` is the one-based line reported, and new findings are appended to `findings`.
     /// The unwrap check also stays silent when the file is a proved external test module.
     /// Returns unit.
-    fn analyse_waste_line(
-        &self,
-        line: &str,
-        raw_line: &str,
-        line_number: usize,
-        findings: &mut Vec<Finding>,
-    ) {
-        // A proved external test module is test code; other unwrap calls remain in the user's report.
-        if static_regex(&UNWRAP_EXPECT_CALL_REGEX, r"\.(unwrap|expect)\s*\(").is_match(line)
-            && !is_accepted_unwrap_line(raw_line, &self.file.display_path)
+    fn analyse_waste_line(&self, line: &str, line_number: usize, findings: &mut Vec<Finding>) {
+        // A file containing only a shebang or byte-order mark has no corresponding runtime line.
+        let (runtime_source, runtime_code) = self
+            .runtime_lines
+            .get(line_number - 1)
+            .copied()
+            .unwrap_or_default();
+        if static_regex(&UNWRAP_EXPECT_CALL_REGEX, r"\.(unwrap|expect)\s*\(").is_match(runtime_code)
+            && !is_accepted_unwrap_line(runtime_source, &self.file.display_path)
             && !line.contains("#[test]")
             && !self.line_is_in_test_context(line_number)
             && !self.external_test_module

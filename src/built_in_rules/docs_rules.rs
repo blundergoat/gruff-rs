@@ -63,7 +63,7 @@ pub(crate) fn analyse_missing_errors_section(
     block: &FunctionBlock,
     findings: &mut Vec<Finding>,
 ) {
-    if !block.is_externally_public || !block.returns_result {
+    if !block.is_externally_public || !block.returns_result || block.infallible_error {
         return;
     }
     let docs = function_doc_text(block);
@@ -95,15 +95,16 @@ pub(crate) fn analyse_missing_errors_section(
 
 /// Report a public function that can panic but whose rustdoc has no `# Panics` section.
 ///
-/// "Can panic" is approximated by `panic!`, `unwrap` or `expect` in the body.
+/// Runtime assertions, explicit panics and the panicking Option and Result methods count.
 /// Only externally public, non-test functions are checked, so private helpers and test scaffolding stay quiet.
 ///
-/// `block` is the parsed function and `file` its source file; a file on a test-infrastructure path is skipped.
+/// `block` is the parsed function, `runtime` the byte-aligned runtime code, and `file` the source file used for findings.
 /// An empty rustdoc, a `Panics` heading or panic prose such as `panics if` also keeps it quiet; otherwise a finding is appended to `findings`.
 /// Returns unit.
 pub(crate) fn analyse_missing_panics_section(
     file: &SourceFile,
     block: &FunctionBlock,
+    runtime: &str,
     findings: &mut Vec<Finding>,
 ) {
     if !block.is_externally_public || block.is_test || block.test_context {
@@ -112,37 +113,42 @@ pub(crate) fn analyse_missing_panics_section(
     if path_is_test_infrastructure(&file.display_path) {
         return;
     }
-    if !block_body_can_panic(&block.body) {
-        return;
-    }
     let docs = function_doc_text(block);
     if docs.is_empty() || docs.contains_section("Panics") || docs.has_panic_contract_prose() {
         return;
     }
-    findings.push(missing_panics_section_finding(file, block));
+    let body = runtime.get(block.body_range.clone()).unwrap_or_default();
+    if let Some(operation) = first_panic_operation(body) {
+        findings.push(missing_panics_section_finding(file, block, &operation));
+    }
 }
 
-/// Decide whether function source calls `panic!`, `unwrap` or `expect`, ignoring string literals and comments.
+/// Find the first supported panic operation in the function's masked runtime code.
 ///
-/// `body` is the function's source text.
-/// Returns true when the remaining code has `panic!`, `.unwrap` or `.expect` followed by optional whitespace and `(`, false otherwise.
-fn block_body_can_panic(body: &str) -> bool {
-    let stripped = strip_rust_string_literals(body);
-    let code_only = strip_rust_comments_after_string_mask(&stripped);
-    static_regex(&PANIC_MACRO_REGEX, r"\bpanic!\s*\(").is_match(&code_only)
-        || static_regex(&UNWRAP_EXPECT_CALL_REGEX, r"\.(unwrap|expect)\s*\(").is_match(&code_only)
+/// `body` contains executable source. Returns the method or macro name to show the developer, or None.
+fn first_panic_operation(body: &str) -> Option<String> {
+    static PANIC_OPERATION: OnceLock<Regex> = OnceLock::new();
+    let matched = static_regex(&PANIC_OPERATION, r"\b(panic|assert|assert_eq|assert_ne)\s*!\s*[({\[]|\.\s*(unwrap|expect|unwrap_err|expect_err)\s*\(").captures(body)?;
+    matched
+        .get(1)
+        .map(|name| format!("{}!", name.as_str()))
+        .or_else(|| matched.get(2).map(|name| name.as_str().to_owned()))
 }
 
 /// Build the `docs.missing-panics-section` advisory finding for a public function whose body can panic.
 ///
-/// `file` is the source file and `block` the function the finding points at and names.
+/// `file` and `block` locate the function. `operation` names the observed panic source.
 /// Returns the finding with high confidence and a remediation asking for a `# Panics` section.
-fn missing_panics_section_finding(file: &SourceFile, block: &FunctionBlock) -> Finding {
+fn missing_panics_section_finding(
+    file: &SourceFile,
+    block: &FunctionBlock,
+    operation: &str,
+) -> Finding {
     block_finding_with_extras(
         BlockFindingDescriptor {
             rule_id: "docs.missing-panics-section",
             message: format!(
-                "Public function `{}` contains code that can panic (`panic!`, `unwrap`, or `expect`); its rustdoc needs a `# Panics` section.",
+                "Public function `{}` calls `{operation}`, which can panic. Its rustdoc needs a `# Panics` section.",
                 block.name
             ),
             file,

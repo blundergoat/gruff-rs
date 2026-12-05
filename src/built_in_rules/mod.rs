@@ -298,6 +298,9 @@ fn analyse_rust_rules(
     analyse_block_dependent_rust_rules(unit, ast, config, families, blocks, findings);
     analyse_rust_source_rules(unit, ast, families, findings);
     analyse_rust_ast_rules(unit, ast, config, families, findings);
+    if families.block_docs || families.item_rules {
+        suggest_converting_plain_comments(unit.source, findings);
+    }
 }
 
 /// Run the Rust rule families that read function blocks, such as the block rules, closure docs, network security and line rules.
@@ -325,6 +328,9 @@ fn analyse_block_dependent_rust_rules(
         analyse_closure_item_docs(unit.file, &closure_items, config, findings);
     }
     if families.block_size || families.block_complexity {
+        if families.block_size {
+            analyse_required_trait_parameters(unit.file, &ast.items, config, findings);
+        }
         let trait_defaults = rust_trait_default_blocks(ast, unit.source);
         analyse_measure_only_blocks(unit.file, &trait_defaults, config, families, findings);
         let const_closures = rust_const_closure_blocks(ast, unit.source);
@@ -335,12 +341,34 @@ fn analyse_block_dependent_rust_rules(
         analyse_unsafe_deserialization(unit.file, blocks, findings);
         analyse_template_injection_xss(unit.file, ast, blocks, findings);
     }
+    if families.block_docs || families.line_rules {
+        analyse_runtime_rules(unit, ast, families, blocks, findings);
+    }
+}
+
+/// Share the runtime code of `unit` across enabled panic-documentation and line checks.
+///
+/// The syntax tree `ast` identifies compile-time initializers, and `blocks` gives each function's body.
+/// Returns unit after appending the results for enabled `families` to `findings`.
+fn analyse_runtime_rules(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    families: EnabledBuiltinFamilies,
+    blocks: &[FunctionBlock],
+    findings: &mut Vec<Finding>,
+) {
+    let source = runtime_panic_source(unit.source, ast);
+    let code = strip_rust_comments_after_string_mask(&strip_rust_string_literals(&source));
+    if families.block_docs {
+        for block in blocks {
+            analyse_missing_panics_section(unit.file, block, &code, findings);
+        }
+    }
     if families.line_rules {
         analyse_line_rules(
-            unit.file,
-            unit.source,
+            unit,
             blocks,
-            unit.external_test_module,
+            source.lines().zip(code.lines()).collect(),
             findings,
         );
     }

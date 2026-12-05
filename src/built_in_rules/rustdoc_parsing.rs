@@ -1,12 +1,47 @@
 //! Function rustdoc parsing supplies one attached-comment contract to block rules.
 //! It uses the parser's function attributes to distinguish the user's outer
-//! `///` and `/** */` comments from inner, ordinary, detached, or explicit forms.
+//! line comments, block comments and literal doc attributes from inner or detached documentation.
 
 use super::*;
 
+/// Point a public documentation finding at an ordinary line comment that the developer can convert in place.
+///
+/// `source` supplies the original lines. Returns unit after adjusting the message and remediation of matching `findings`.
+pub(crate) fn suggest_converting_plain_comments(source: &str, findings: &mut [Finding]) {
+    let mut missing = findings
+        .iter_mut()
+        .filter(|f| f.rule_id == "docs.missing-public-doc" && f.message.starts_with("Public "))
+        .peekable();
+    if missing.peek().is_none() {
+        return;
+    }
+    let lines: Vec<_> = source.lines().collect();
+    let masked = strip_rust_string_literals(source);
+    let ordinary: BTreeSet<_> = extract_rust_comments(&masked)
+        .into_iter()
+        .filter(|comment| !comment.is_doc && !comment.text.is_empty())
+        .map(|comment| comment.line)
+        .collect();
+    for finding in missing {
+        let Some(previous) = finding.line.and_then(|line| line.checked_sub(1)) else {
+            continue;
+        };
+        if ordinary.contains(&previous)
+            && lines
+                .get(previous.saturating_sub(1))
+                .is_some_and(|line| line.trim_start().starts_with("//"))
+        {
+            let advice = "Turn the existing `//` comment into a `///` doc comment.";
+            finding.message.push(' ');
+            finding.message.push_str(advice);
+            finding.remediation = Some(advice.into());
+        }
+    }
+}
+
 /// Attached outer rustdoc, normalized and shared by every function-level documentation rule.
 ///
-/// `start_line` records where the user's `///` or `/** */` comment begins.
+/// `start_line` records where the user's attached outer documentation begins.
 /// `text` is the normalized comment that each documentation rule checks for sections and prose.
 #[derive(Clone)]
 pub(crate) struct FunctionRustdoc {
@@ -96,11 +131,11 @@ fn extract_attached_outer_rustdoc(
     })
 }
 
-/// Accept one parser-owned `///` or `/** */` attribute and reject deferred explicit doc attributes.
+/// Accept a string-valued outer doc attribute, including the attributes Rust derives from doc comments.
 ///
-/// `lines` holds the file's source lines and `attribute` is one parsed attribute, kept only when its source line starts with `///` or `/**`.
+/// `lines` provides the source bounds and `attribute` supplies its attachment, path and value.
 /// Returns the attribute's 1-based line with its normalized doc text.
-/// `None` means an inner doc comment, an explicit `doc` attribute, a value that is not a string, or a span with no source line.
+/// `None` means an inner attribute, a different path, a nonliteral value or a span outside the source.
 fn supported_outer_rustdoc_attribute(
     lines: &[&str],
     attribute: &syn::Attribute,
@@ -108,13 +143,8 @@ fn supported_outer_rustdoc_attribute(
     let attribute_line = line_from_span(attribute.span().start());
 
     // Missing source text can occur only for a synthetic span, which users cannot document here.
-    let source_line = lines.get(attribute_line.saturating_sub(1))?.trim_start();
-
-    // Only source-visible outer comments are in scope; inner and `#[doc = ...]` forms stay deferred.
-    if !(source_line.starts_with("///") || source_line.starts_with("/**"))
-        || source_line.starts_with("//!")
-        || source_line.starts_with("/*!")
-    {
+    lines.get(attribute_line.saturating_sub(1))?;
+    if !matches!(attribute.style, syn::AttrStyle::Outer) || !attribute.path().is_ident("doc") {
         return None;
     }
 

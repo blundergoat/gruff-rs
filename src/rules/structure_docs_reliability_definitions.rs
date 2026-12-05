@@ -210,7 +210,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::High,
         None,
-        "Flags public Rust API items without attached outer `///` or `/** */` rustdoc; with `everyCallable`, also private and crate-visible functions and impl methods, trait implementation methods included, and closures bound to `const` or `static` items, outside test code.",
+        "Flags public Rust API items without attached outer rustdoc (`///`, `/** */` or a literal `#[doc = …]` attribute). For adjacent `//` comments, suggests converting the existing text; with `everyCallable`, also private and crate-visible functions and impl methods, trait implementation methods included, and closures bound to `const` or `static` items, outside test code.",
         options: EVERY_CALLABLE_OPTIONS,
         false_positives: &[
             FalsePositiveShape {
@@ -272,7 +272,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::High,
         None,
-        "Flags externally public functions returning Result without a # Errors rustdoc section.",
+        "Flags externally public Result-returning functions without an error contract, excluding `Result<T, Infallible>` and `Result<T, !>`.",
     ),
     rule_definition!(
         "docs.missing-panics-section",
@@ -282,7 +282,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::High,
         None,
-        "Flags public functions containing panic!/unwrap/expect without a # Panics rustdoc section.",
+        "Flags documented public functions with runtime `panic!`, `assert!`, `assert_eq!`, `assert_ne!`, `unwrap`, `expect`, `unwrap_err` or `expect_err` and no panic contract.",
     ),
     rule_definition!(
         "docs.missing-safety-section",

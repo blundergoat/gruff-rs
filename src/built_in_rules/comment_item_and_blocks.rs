@@ -464,7 +464,7 @@ fn collect_trait_default_blocks(
                         attrs,
                         test_context,
                         is_async: sig.asyncness.is_some(),
-                        returns_result: is_result_return_type(&sig.output),
+                        output: &sig.output,
                         name_start: sig.ident.span().start(),
                         block_end: body.span().end(),
                         block: body,
@@ -526,7 +526,7 @@ fn collect_const_closure_blocks(
                 attrs: &item_const.attrs,
                 test_context,
                 is_async: closure.asyncness.is_some(),
-                returns_result: is_result_return_type(&closure.output),
+                output: &closure.output,
                 name_start: item_const.ident.span().start(),
                 block_end: body.span().end(),
                 block: &body.block,
@@ -599,7 +599,7 @@ fn collect_closure_item_blocks(
         attrs,
         test_context,
         is_async: closure.asyncness.is_some(),
-        returns_result: is_result_return_type(&output),
+        output: &output,
         name_start: ident.span().start(),
         block_end: expr.span().end(),
         block: &empty_body,
@@ -825,7 +825,7 @@ pub(crate) fn push_item_function_block(
         attrs: &item_fn.attrs,
         test_context,
         is_async: item_fn.sig.asyncness.is_some(),
-        returns_result: is_result_return_type(&item_fn.sig.output),
+        output: &item_fn.sig.output,
         name_start: item_fn.sig.ident.span().start(),
         block_end: item_fn.block.span().end(),
         block: &item_fn.block,
@@ -848,13 +848,20 @@ pub(crate) fn push_impl_function_blocks(
     for impl_item in &item_impl.items {
         // Only parsed method bodies enter function-level naming checks.
         if let ImplItem::Fn(method) = impl_item {
-            push_impl_method_function_block(method, lines, impl_test_context, blocks);
+            push_impl_method_function_block(
+                method,
+                lines,
+                impl_test_context,
+                item_impl.trait_.is_some(),
+                blocks,
+            );
         }
     }
 }
 
 /// Build a method record while preserving its declaration as the report anchor.
 ///
+/// `is_trait_impl` leaves parameter-count advice on the trait that owns the signature.
 /// `method` is the parsed impl method, `lines` holds the file's source lines, and `test_context` says whether its impl is test code.
 /// The record is pushed onto `blocks`.
 /// Returns unit.
@@ -862,9 +869,10 @@ pub(crate) fn push_impl_method_function_block(
     method: &syn::ImplItemFn,
     lines: &[&str],
     test_context: bool,
+    is_trait_impl: bool,
     blocks: &mut Vec<FunctionBlock>,
 ) {
-    blocks.push(function_block_from_parts(FunctionBlockParts {
+    let mut block = function_block_from_parts(FunctionBlockParts {
         lines,
         name: method.sig.ident.to_string(),
         param_count: count_params(&method.sig.inputs),
@@ -872,9 +880,11 @@ pub(crate) fn push_impl_method_function_block(
         attrs: &method.attrs,
         test_context,
         is_async: method.sig.asyncness.is_some(),
-        returns_result: is_result_return_type(&method.sig.output),
+        output: &method.sig.output,
         name_start: method.sig.ident.span().start(),
         block_end: method.block.span().end(),
         block: &method.block,
-    }));
+    });
+    block.is_trait_impl = is_trait_impl;
+    blocks.push(block);
 }
