@@ -1,3 +1,8 @@
+//! Read the project's `Cargo.lock` into a summary of its locked packages.
+//!
+//! A missing lockfile gives no summary and no diagnostic; one that cannot be read or parsed as TOML adds a diagnostic and gives no summary.
+//! Packages are sorted by name, version and source, with a missing source first, so the summary has one stable order.
+
 use super::*;
 
 /// Read and parse the project's `Cargo.lock` into a summary of its locked packages.
@@ -128,6 +133,7 @@ fn locked_package_from_value(
 /// Sort locked packages in place by name, then version string, then source, with a missing source ordered first.
 ///
 /// `packages` is reordered in place by a stable sort, so entries with equal keys keep their relative order.
+/// Returns unit.
 fn sort_locked_packages(packages: &mut [LockedPackageSummary]) {
     packages.sort_by(|left, right| {
         (

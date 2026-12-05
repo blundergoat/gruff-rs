@@ -312,6 +312,7 @@ fn options_from_hook(args: &HookArgs, include_changed_ranges: bool) -> AnalysisO
 /// `changed_region_active` says a changed-region selector narrowed the scan.
 ///
 /// Returns Err with the message when the base tree cannot be exported or analysed or the rescan fails.
+/// Returns unit on success.
 fn apply_hook_new_only(
     report: &mut AnalysisReport,
     args: &HookArgs,
@@ -352,6 +353,7 @@ fn apply_hook_new_only(
 /// `diff_base_identities` are base counts already computed and subtracted from the rescan; when None under `args.diff`, they are recomputed.
 ///
 /// Returns Err with the message when the rescan or the base-tree scan fails, and Ok without touching `report` when no rescan is needed.
+/// Returns unit on success.
 fn apply_hook_changed_region_new_only(
     report: &mut AnalysisReport,
     args: &HookArgs,
@@ -394,6 +396,7 @@ fn apply_hook_changed_region_new_only(
 ///
 /// `report` is changed in place: for each stable identity, its first findings up to the base count are removed and the rest kept in order.
 /// `base_counts` maps each stable identity to how often the base held it; it is cloned, not consumed.
+/// Returns unit.
 pub(crate) fn apply_stable_identity_new_only(
     report: &mut AnalysisReport,
     base_counts: &BTreeMap<String, usize>,
@@ -486,6 +489,7 @@ fn hook_diff_base_ref(mode: &str) -> &str {
 /// `output_root` is the directory the files are written beneath, at their tree-relative paths.
 ///
 /// Returns Err when git fails, a listed path is unsafe or not a blob, the batch output is malformed, or a file cannot be written.
+/// Returns unit on success.
 fn export_git_base_tree(
     project_root: &Path,
     base_ref: &str,
@@ -558,6 +562,7 @@ fn git_cat_file_batch(
 ///
 /// `output_root` is the export directory, `safe` is the validated tree-relative path, and `content` is the blob's bytes.
 /// Returns Err naming the directory or file when it cannot be created or written.
+/// Returns unit on success.
 fn write_base_tree_blob(output_root: &Path, safe: &Path, content: &[u8]) -> Result<(), String> {
     let output_path = output_root.join(safe);
     if let Some(parent) = output_path.parent() {
@@ -736,6 +741,7 @@ impl TempBaseTree {
 
 impl Drop for TempBaseTree {
     /// Delete the exported base tree and everything in it when the guard goes out of scope, ignoring any removal error.
+    /// Returns unit.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
@@ -1029,6 +1035,7 @@ fn hook_diagnostics(diagnostics: Vec<RunDiagnostic>) -> Vec<Value> {
 ///
 /// `report` is changed in place: those findings are removed and their number is added to `report.suppressed_count`.
 /// Nothing changes unless `changed_region_active` is true and `new_only_active` is false.
+/// Returns unit.
 pub(crate) fn apply_hook_changed_region_filter(
     report: &mut AnalysisReport,
     changed_region_active: bool,

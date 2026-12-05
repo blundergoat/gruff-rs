@@ -82,10 +82,7 @@ pub(crate) use analysis::{apply_gate_diagnostic, failed_run_report, run_analysis
 pub(crate) use baseline::write_baseline;
 #[cfg(test)]
 pub(crate) use baseline::{apply_baseline, migrate_baseline};
-pub(crate) use baseline::{
-    record_history, resolve_baseline, rule_deltas_from_counts, BaselineCollision,
-    BaselineResolution,
-};
+pub(crate) use baseline::{record_history, resolve_baseline, rule_deltas_from_counts};
 use baseline_file::{BaselineData, BaselineEntry, SensitiveCounts, SensitiveSummary};
 #[cfg(test)]
 pub(crate) use baseline_identity::{compute_identity_for, normalise_measured_values};
@@ -267,6 +264,7 @@ fn run_analyse_command(args: AnalyseArgs, writer: OutputWriter) -> ExitCode {
 ///
 /// `caller_root` is the launch directory, if available. Empty `paths` normally select that directory.
 /// An explicit `config_path`, `no_config`, or `no_interaction` lets the caller bypass the prompt.
+/// Returns unit.
 fn prompt_for_scan_config(
     caller_root: Option<&Path>,
     paths: &[PathBuf],
@@ -421,6 +419,7 @@ fn analyse_run_config(
 ///
 /// `report` loses the excluded findings, `selectors` are the display flags, and `configured_floor` is the config's display floor, if any.
 /// A minimum severity in `selectors` overrides `configured_floor`; no filtering is attempted when neither requests a filter.
+/// Returns unit.
 fn apply_display_selectors(
     report: &mut AnalysisReport,
     selectors: &DisplaySelectors,
@@ -440,7 +439,10 @@ fn apply_display_selectors(
 }
 
 /// Make `--fail-on-new` act on new findings, with a default cap of zero errors.
-/// `config` keeps any existing gate limits and switches to failing on a match. Analysis reports exit 2 when no baseline is available.
+/// Analysis reports exit 2 when no baseline is available.
+///
+/// `config` gets a gate scoped to new findings that fails on a match; limits it already set are kept, and a missing error cap becomes 0.
+/// Returns unit.
 pub(crate) fn apply_fail_on_new(config: &mut Config) {
     let gate = config.gate.get_or_insert_with(Gate::default);
     gate.scope = GateScope::New;

@@ -73,8 +73,8 @@ Revisit triggers:
 
 ## References
 
-- M07 task file: `.goat-flow/tasks/0.1.2/M07-failthreshold-parser-hardening.md` (the `FromStr` + `Deserialize` impls this ADR relies on).
-- M08a task file: `.goat-flow/tasks/0.1.2/M08a-config-schema-foundation.md` (foundation milestone).
-- M08b task file: `.goat-flow/tasks/0.1.2/M08b-cli-default-flip-and-init-template.md` (default flip milestone).
-- gruff-go 0.1.2 M02 task file: `gruff-go/.goat-flow/tasks/0.1.2/M02-config-schema-bump-and-cli-wire-through.md` (sibling-port reference design).
+- 0.1.2 M07 task, failthreshold parser hardening (the `FromStr` + `Deserialize` impls this ADR relies on).
+- 0.1.2 M08a task, config schema foundation (foundation milestone).
+- 0.1.2 M08b task, CLI default flip and init template (default flip milestone).
+- gruff-go 0.1.2 M02 task, config schema bump and CLI wire-through (sibling-port reference design).
 - Auto-memory entries: `feedback-minimum-severity-gating-philosophy`, `feedback-minimum-severity-off-switch-none`, `feedback-no-bc-ceremony`.

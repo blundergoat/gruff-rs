@@ -9,6 +9,7 @@ use super::*;
 /// `unit` is the parsed source file and `blocks` are its functions, each passed to `analyse_block`.
 /// `config` supplies thresholds and severities, and `families` selects which rule groups run.
 /// Findings from every function are pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_blocks(
     unit: &SourceUnit<'_>,
     blocks: &[FunctionBlock],
@@ -26,6 +27,7 @@ pub(crate) fn analyse_blocks(
 /// `unit` is the source file holding `block`, `config` supplies thresholds and severities, and `families` selects which rule groups run.
 /// Test-quality rules run first, and a block in test context gets no other rules.
 /// Findings are pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_block(
     unit: &SourceUnit<'_>,
     block: &FunctionBlock,
@@ -48,6 +50,7 @@ pub(crate) fn analyse_block(
 ///
 /// `file` and `block` locate the function, `config` supplies rule settings, and `families` enables the group through `block_test_quality`.
 /// Findings are pushed onto `findings`.
+/// Returns unit.
 fn analyse_block_test_rules(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -65,6 +68,7 @@ fn analyse_block_test_rules(
 /// `file` and `block` locate the function, `config` supplies thresholds and severities, and `families` selects which groups run.
 /// `searchable_body` is the body with string literals stripped, read only by the performance rules.
 /// Findings are pushed onto `findings`.
+/// Returns unit.
 fn analyse_block_metric_rules(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -88,6 +92,7 @@ fn analyse_block_metric_rules(
 ///
 /// `file` and `block` locate the function, `config` supplies rule settings, and `families` gates naming and doc rules separately.
 /// Doc rules cover public docs, errors, panics and safety sections, parameters and returns; findings are pushed onto `findings`.
+/// Returns unit.
 fn analyse_block_documentation_rules(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -101,7 +106,6 @@ fn analyse_block_documentation_rules(
     if families.block_docs {
         analyse_public_function_doc(file, block, config, findings);
         analyse_missing_errors_section(file, block, findings);
-        analyse_missing_panics_section(file, block, findings);
         analyse_missing_safety_section(file, block, findings);
         analyse_missing_param_doc(file, block, config, findings);
         analyse_missing_return_doc(file, block, config, findings);
@@ -112,6 +116,7 @@ fn analyse_block_documentation_rules(
 ///
 /// `unit` is the source file holding `block`, `families` selects the groups, and `searchable_body` is the body with string literals stripped.
 /// Findings are pushed onto `findings`.
+/// Returns unit.
 fn analyse_block_behavior_rules(
     unit: &SourceUnit<'_>,
     block: &FunctionBlock,
@@ -136,6 +141,7 @@ fn analyse_block_behavior_rules(
 /// `file` and `block` give the function's location and executable line count, and `config` supplies thresholds and severities.
 /// A body over the `size.function-length` limit that is not a declarative literal gets a finding with a limit band.
 /// Findings, including the parameter-count check, are pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_block_size(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -169,35 +175,47 @@ pub(crate) fn analyse_block_size(
         );
         findings.push(finding);
     }
-    analyse_parameter_count(file, block, config, findings);
+    if !block.is_trait_impl {
+        analyse_parameter_count(
+            file,
+            &block.name,
+            block.declaration_line,
+            block.param_count,
+            config,
+            findings,
+        );
+    }
 }
 
 /// Report a function that declares more parameters than the configured limit.
 ///
-/// `file` and `block` give the function's location and parameter count; `config` supplies the `size.parameter-count` limit and severity.
+/// `file`, `name` and `line` locate the signature. `params` excludes its receiver and `config` supplies the limit and severity.
 /// A finding over the limit carries a limit band and is pushed onto `findings`.
+/// Returns unit.
 fn analyse_parameter_count(
     file: &SourceFile,
-    block: &FunctionBlock,
+    name: &str,
+    line: usize,
+    params: usize,
     config: &Config,
     findings: &mut Vec<Finding>,
 ) {
-    let params = block.param_count;
     let rule_id = "size.parameter-count";
     let threshold = config.threshold(rule_id) as usize;
     // Functions over the parameter limit ask the user for a clearer input contract.
     if params > threshold {
-        let mut finding = block_finding_with_metadata(
-            BlockFindingDescriptor {
-                rule_id,
-                message: format!("Function `{}` declares {params} parameters.", block.name),
-                file,
-                block,
-                severity: config.severity(rule_id, rules::builtin_severity(rule_id)),
-                pillar: Pillar::Size,
-            },
-            threshold_metadata(params, threshold, "parameters"),
-        );
+        let mut finding = Finding::new(FindingDescriptor {
+            rule_id: rule_id.into(),
+            message: format!("Function `{name}` declares {params} parameters."),
+            file_path: file.display_path.clone(),
+            line: Some(line),
+            symbol: Some(name.into()),
+            severity: config.severity(rule_id, rules::builtin_severity(rule_id)),
+            pillar: Pillar::Size,
+            confidence: Confidence::High,
+            remediation: None,
+            metadata: threshold_metadata(params, threshold, "parameters"),
+        });
         apply_limit_band(
             &mut finding,
             params,
@@ -209,10 +227,54 @@ fn analyse_parameter_count(
     }
 }
 
+/// Check parameter limits on required trait signatures already present in the parsed item tree.
+///
+/// `file` locates findings. `items` includes inline modules and `config` supplies the limit.
+/// Returns unit after adding declaration findings to `findings`. Default bodies receive this check with their other metrics.
+pub(crate) fn analyse_required_trait_parameters(
+    file: &SourceFile,
+    items: &[Item],
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    for item in items {
+        match item {
+            Item::Trait(trait_item) if !has_cfg_test_attr(&trait_item.attrs) => {
+                for method in &trait_item.items {
+                    let syn::TraitItem::Fn(method) = method else {
+                        continue;
+                    };
+                    if method.default.is_none()
+                        && !has_cfg_test_attr(&method.attrs)
+                        && !has_test_attr(&method.attrs)
+                    {
+                        let name = &method.sig.ident;
+                        analyse_parameter_count(
+                            file,
+                            &name.to_string(),
+                            line_from_span(name.span().start()),
+                            count_params(&method.sig.inputs),
+                            config,
+                            findings,
+                        );
+                    }
+                }
+            }
+            Item::Mod(module) if !is_test_module(module) => {
+                if let Some((_, nested)) = &module.content {
+                    analyse_required_trait_parameters(file, nested, config, findings);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Report cyclomatic, nesting and cognitive complexity for one function, each counted on its parsed body.
 ///
 /// `file` and `block` give the function and its precomputed measures, and `config` supplies each rule's threshold and severity.
 /// Each measure above its threshold pushes one finding onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_block_complexity(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -239,6 +301,7 @@ pub(crate) fn analyse_block_complexity(
 ///
 /// `file` is the source file, `blocks` are the measure-only bodies, and `config` supplies thresholds and severities.
 /// `families` gates the size and complexity groups; blocks in test context are skipped, and findings are pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_measure_only_blocks(
     file: &SourceFile,
     blocks: &[FunctionBlock],
@@ -260,6 +323,7 @@ pub(crate) fn analyse_measure_only_blocks(
 ///
 /// `file` and `block` locate the function, `cyclomatic` is its measured complexity, and `config` supplies the threshold and severity.
 /// A finding with a limit band is pushed onto `findings`; nothing is added at or below the threshold.
+/// Returns unit.
 pub(crate) fn analyse_cyclomatic_complexity(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -306,6 +370,7 @@ pub(crate) fn analyse_cyclomatic_complexity(
 ///
 /// `file` and `block` locate the function, `nesting` is its measured depth in levels, and `config` supplies the threshold and severity.
 /// A finding with a limit band is pushed onto `findings`; nothing is added at or below the threshold.
+/// Returns unit.
 pub(crate) fn analyse_nesting_depth(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -355,6 +420,7 @@ pub(crate) struct BlockAnalysisContext<'a> {
 ///
 /// `ctx` carries the file, function and config; `measures` holds the cognitive score, with cyclomatic and nesting values kept as metadata.
 /// A finding with a limit band is pushed onto `findings`; nothing is added at or below the threshold.
+/// Returns unit.
 pub(crate) fn analyse_cognitive_complexity(
     ctx: BlockAnalysisContext<'_>,
     measures: SyntaxComplexity,
@@ -407,6 +473,7 @@ pub(crate) fn analyse_cognitive_complexity(
 /// Runs the naming rules for one function, currently only the placeholder-name check.
 ///
 /// `file` and `block` locate the function and its name, and `config` supplies rule settings; findings are pushed onto `findings`.
+/// Returns unit.
 pub(crate) fn analyse_block_naming(
     file: &SourceFile,
     block: &FunctionBlock,

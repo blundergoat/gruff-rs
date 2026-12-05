@@ -1,3 +1,9 @@
+//! Record the modules, items and call names of one parsed Rust file in the project-wide index.
+//!
+//! `collect_project_rust_index` walks the file's items by kind, descending into inline modules, and then collects its call names.
+//! Each summary keeps the item's file, line, module path, visibility, cfg and test context, and whether it counts as exported.
+//! `use` declarations, macros and other untracked item kinds add nothing.
+
 use super::*;
 
 pub(crate) struct ProjectIndexBuilders<'a> {
@@ -11,6 +17,7 @@ pub(crate) struct ProjectIndexBuilders<'a> {
 /// `file` is the scanned file the summaries point back to, and `source` is its text, which the call-name scan reads.
 /// `ast` is the parsed file whose top-level items are walked, and `module_path` is the module path they belong to.
 /// `builders` holds the vectors this appends module, item and call-name summaries to; the walk starts outside any cfg or test context.
+/// Returns unit.
 pub(crate) fn collect_project_rust_index(
     file: &SourceFile,
     source: &str,
@@ -32,6 +39,7 @@ pub(crate) fn collect_project_rust_index(
 ///
 /// `scope` carries the file, module path and inherited cfg and test flags, and `syn_items` are the items declared directly in that module.
 /// Module summaries are appended to `modules` and all other summaries to `items`; the bodies of inline modules are walked as well.
+/// Returns unit.
 pub(crate) fn collect_project_items(
     scope: ProjectItemScope<'_>,
     syn_items: &[Item],
@@ -55,6 +63,7 @@ pub(crate) struct ProjectItemScope<'a> {
 ///
 /// `scope` is the enclosing module context and `item` is the item to record; `use` declarations, macros and other unlisted kinds add nothing.
 /// A module records itself in `modules` and its inline items through `collect_project_items`; other tracked kinds record summaries in `items`.
+/// Returns unit.
 pub(crate) fn collect_project_item(
     scope: ProjectItemScope<'_>,
     item: &Item,
@@ -80,6 +89,7 @@ pub(crate) fn collect_project_item(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_fn` is the function whose name, line, visibility and attributes fill the summary appended to `items`.
 /// A test or cfg-test attribute marks it as test code, and an export attribute or `is_reached_without_rust_reference` sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_function(
     scope: ProjectItemScope<'_>,
     item_fn: &syn::ItemFn,
@@ -110,6 +120,7 @@ pub(crate) fn collect_project_function(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_struct` is the struct whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_struct(
     scope: ProjectItemScope<'_>,
     item_struct: &syn::ItemStruct,
@@ -137,6 +148,7 @@ pub(crate) fn collect_project_struct(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_enum` is the enum whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_enum(
     scope: ProjectItemScope<'_>,
     item_enum: &syn::ItemEnum,
@@ -164,6 +176,7 @@ pub(crate) fn collect_project_enum(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_trait` is the trait whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_trait(
     scope: ProjectItemScope<'_>,
     item_trait: &syn::ItemTrait,
@@ -191,6 +204,7 @@ pub(crate) fn collect_project_trait(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_const` is the constant whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_const(
     scope: ProjectItemScope<'_>,
     item_const: &syn::ItemConst,
@@ -218,6 +232,7 @@ pub(crate) fn collect_project_const(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_static` is the static whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_static(
     scope: ProjectItemScope<'_>,
     item_static: &syn::ItemStatic,
@@ -245,6 +260,7 @@ pub(crate) fn collect_project_static(
 /// `scope` gives the file, module path and inherited cfg and test flags.
 /// `item_type` is the alias whose name, line, visibility and attributes fill the summary appended to `items`.
 /// Only a test scope or a cfg-test attribute marks it as test code, and only an export attribute sets its exported flag.
+/// Returns unit.
 pub(crate) fn collect_project_type_alias(
     scope: ProjectItemScope<'_>,
     item_type: &syn::ItemType,
@@ -271,6 +287,7 @@ pub(crate) fn collect_project_type_alias(
 ///
 /// `scope` is the enclosing module context and `item_impl` is the impl block whose `fn` items are walked.
 /// Each method summary is appended to `items` by `collect_project_method`.
+/// Returns unit.
 pub(crate) fn collect_project_impl(
     scope: ProjectItemScope<'_>,
     item_impl: &syn::ItemImpl,
@@ -288,6 +305,7 @@ pub(crate) fn collect_project_impl(
 /// `scope` gives the file, module path and inherited cfg and test flags, and `item_impl` is the enclosing impl block.
 /// `method` is the method whose summary is appended to `items`; cfg or test attributes on the block or the method set its matching flags.
 /// Its container is the impl's self type name, a trait impl sets its trait flag, and export detection matches `collect_project_function`.
+/// Returns unit.
 pub(crate) fn collect_project_method(
     scope: ProjectItemScope<'_>,
     item_impl: &syn::ItemImpl,
@@ -322,6 +340,7 @@ pub(crate) fn collect_project_method(
 ///
 /// `scope` is the parent module context, and `item_mod` is the `mod` item whose summary is appended to `modules`.
 /// An inline body's items go to `modules` and `items` under the joined module path, inheriting the module's cfg gating and test context.
+/// Returns unit.
 pub(crate) fn collect_project_module(
     scope: ProjectItemScope<'_>,
     item_mod: &syn::ItemMod,

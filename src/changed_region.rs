@@ -87,12 +87,12 @@ fn parse_patch_selection(project_root: &Path, path: &Path) -> Result<DiffPatchLi
     Ok(patch)
 }
 
-/// Narrow discovery to the patch's changed files for file-based diff modes;
-/// explicit-range mode keeps every analysed file because the ranges already
-/// scope the findings.
+/// Narrow discovery to the patch's changed files for file-based diff modes.
+/// Explicit-range mode keeps every analysed file because the ranges already scope the findings.
 ///
 /// `discovery` is changed in place: its `files` keep only entries whose display path the patch lists as changed.
 /// `diff_filter` is the resolved filter; `None`, a full scan, leaves `discovery` untouched.
+/// Returns unit.
 pub(crate) fn apply_diff_file_selection(
     discovery: &mut DiscoveryResult,
     diff_filter: Option<&ResolvedDiffFilter>,
@@ -142,6 +142,7 @@ pub(crate) fn explicit_ranges_patch(
 ///
 /// `project_root` is the repository Git runs in, and `paths` are the operands passed after `--` to both the diff and the untracked-file listing.
 /// Returns the parsed diff; an `Err` carries a spawn failure or Git's stderr when `git diff` or `git ls-files` fails.
+/// With `staged`, an `Err` also names each staged file that has unstaged edits.
 pub(crate) fn git_diff_patch(
     project_root: &Path,
     mode: &str,
@@ -168,6 +169,11 @@ pub(crate) fn git_diff_patch(
     }
     let patch = git_output(project_root, &git_args_with_paths(&diff_arguments, paths))?;
     let mut parsed = parse_unified_diff(&patch);
+    // Analysis reads files from disk, so a staged file with later unstaged edits would be scanned on lines the staged ranges do not describe.
+    // Refuse such files by name instead of reporting a falsely clean result.
+    if mode == "staged" {
+        refuse_unstaged_edits(project_root, &parsed)?;
+    }
     // A new file has no committed side to diff against, so `git diff` says nothing about it. Working-tree mode folds those
     // in as whole-file changes; without this a file the operator just created would be scanned and then filtered away.
     if mode == "working-tree" {
@@ -179,9 +185,42 @@ pub(crate) fn git_diff_patch(
     Ok(parsed)
 }
 
-/// Parse a `--changed-ranges` value (comma-separated `start-end` or single lines)
-/// into the set of 1-based line numbers it covers. Errors on non-integers,
-/// zero/negative lines, reversed ranges, or an empty result.
+/// Refuse a staged diff when any staged file also differs between the index and the working tree.
+/// An unstaged edit to a file that is not staged blocks nothing.
+///
+/// `project_root` is the repository Git runs in, and `staged` is the parsed staged diff whose changed files are checked.
+/// Returns `Ok(())` when no staged file has unstaged edits.
+/// An `Err` carries Git's failure, or names each staged file that also has unstaged edits.
+/// Returns unit on success.
+fn refuse_unstaged_edits(project_root: &Path, staged: &DiffPatchLineMap) -> Result<(), String> {
+    // Without `--cached`, `git diff` lists the files whose working-tree copy differs from the index; `-z` keeps unusual names unquoted.
+    let arguments = [
+        "diff",
+        "--relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-only",
+        "-z",
+    ]
+    .map(String::from);
+    let unstaged = git_output_bytes(project_root, &arguments)?;
+    let staged_files = staged.changed_files();
+    let diverged = unstaged
+        .split(|byte| *byte == 0)
+        .map(|name| String::from_utf8_lossy(name).to_string())
+        .filter(|name| staged_files.contains(name))
+        .collect::<BTreeSet<_>>();
+    if diverged.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "staged diff cannot be checked against working-tree files because {} also has unstaged edits; stage or stash unstaged changes, or use --diff working-tree",
+        diverged.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// Parse a `--changed-ranges` value (comma-separated `start-end` or single lines) into the set of 1-based line numbers it covers.
+/// Errors on non-integers, zero or negative lines, reversed ranges, or an empty result.
 ///
 /// Blank parts between commas in `ranges` are skipped.
 /// Returns the covered line numbers in ascending order; an `Err` quotes the offending part, or says no line was given.

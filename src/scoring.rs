@@ -56,11 +56,11 @@ pub(crate) fn summarize(findings: &[Finding]) -> Summary {
 /// Findings: <total> total · <e> error · <w> warning · <a> advisory
 /// ```
 ///
-/// The score carries two decimals, the findings tally is error-first, and the
-/// separator is the literal middot `·` (U+00B7).
+/// The score carries two decimals, the findings tally is error-first, and the separator is the literal middot `·` (U+00B7).
 ///
 /// `out` receives the two lines, appended to its existing text, and `report` supplies the composite score, grade, and finding tallies.
 /// When the report has no grade or no composite score, the first line reads `Composite: n/a (nothing evaluated)` instead.
+/// Returns unit.
 pub(crate) fn render_composite_block(out: &mut String, report: &AnalysisReport) {
     use std::fmt::Write as _;
     // A run that evaluated nothing has no composite; printing 100.00 would call an empty scan perfect.

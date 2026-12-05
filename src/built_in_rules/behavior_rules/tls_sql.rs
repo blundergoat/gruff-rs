@@ -16,6 +16,7 @@ static TLS_VERIFICATION_DISABLED_REGEX: OnceLock<Regex> = OnceLock::new();
 /// `source` is the file text, scanned line by line with string literals and comments masked, and `file` is the file each finding names.
 /// Per line, only the first non-`mut` `let` of a lowercase name updates the tracked set: `true` adds it, any other value removes it.
 /// Each function-start line clears the set, and each matching line appends one `security.tls-verification-disabled` finding to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_tls_verification_disabled(
     file: &SourceFile,
     source: &str,
@@ -119,6 +120,7 @@ fn tls_bypass_uses_true_binding(line: &str, true_bindings: &BTreeSet<String>) ->
 ///
 /// `source` is the file text; calls are matched with string literals and comments masked, while templates are read from the original.
 /// `file` is the file each finding names, and each flagged line appends one `security.sql-dynamic-query` finding to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_sql_dynamic_query(
     file: &SourceFile,
     source: &str,
@@ -149,6 +151,7 @@ pub(crate) fn analyse_sql_dynamic_query(
 ///
 /// `searchable` is the masked copy of `source` that is matched, `source` supplies the template text, and `starts` maps offsets to lines.
 /// `emitted` holds the lines already reported and gains each new one; each new line appends one finding for `file` to `findings`.
+/// Returns unit.
 fn push_direct_sql_dynamic_query_findings(
     file: &SourceFile,
     source: &str,
@@ -190,6 +193,7 @@ fn push_direct_sql_dynamic_query_findings(
 /// `searchable` is the masked copy of `source` scanned line by line; `source` supplies template text and `starts` gives line byte offsets.
 /// `emitted` holds the lines already reported and gains each new one; each new line appends one finding for `file` to `findings`.
 /// A binding on the sink's own line counts, and a later `let` that rebinds the name to something else does not clear it.
+/// Returns unit.
 fn push_bound_sql_dynamic_query_findings(
     file: &SourceFile,
     source: &str,
@@ -427,6 +431,7 @@ fn format_literal_fragments(template: &str) -> String {
 ///
 /// `character` is the character just read, `chars` is the rest of the template, and `output` receives the translated text.
 /// A doubled brace becomes one brace, a placeholder or lone `}` becomes one space, and `chars` is advanced past what was consumed.
+/// Returns unit.
 fn append_format_literal_fragment(
     character: char,
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
@@ -444,6 +449,7 @@ fn append_format_literal_fragment(
 /// Emit one literal brace for an escaped `{{` or `}}` pair.
 ///
 /// `chars` is advanced past the second brace of the pair, and `brace` is the character pushed onto `output`.
+/// Returns unit.
 fn push_escaped_format_brace(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
     output: &mut String,
@@ -456,6 +462,7 @@ fn push_escaped_format_brace(
 /// Drop the contents of one placeholder from the literal-only output.
 ///
 /// `chars` is advanced past the next `}`, or to the end when there is none, and `output` receives one space in place of the placeholder.
+/// Returns unit.
 fn skip_format_placeholder(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
     output: &mut String,
@@ -476,9 +483,9 @@ fn skip_format_placeholder(
 fn fixed_placeholder_arity_is_safe(source: &str, format_start: usize, template: &str) -> bool {
     let placeholders = placeholder_arg_names(template);
     // Every placeholder must be a simple identifier proven to be a fixed `?` list.
-    // A positional `{}` or indexed `{0}` interpolates a value the exemption cannot
-    // prove is a `?` list (it is formatted straight into the SQL text), so its
-    // presence alongside a proven list must not suppress the finding.
+    //
+    // A positional `{}` or indexed `{0}` formats a value straight into the SQL text, and the exemption cannot prove that value is a `?` list.
+    // So one such placeholder next to a proven list still leaves the finding in place.
     !placeholders.is_empty()
         && placeholders.iter().all(|name| {
             is_simple_identifier(name)

@@ -285,6 +285,7 @@ fn render_text(report: &AnalysisReport, digest: &SummaryDigest, duration_ms: u12
 /// Write one line per report diagnostic giving its type and message, with its file in parentheses when it has one.
 ///
 /// `out` receives the lines and `report` supplies the diagnostics; a report without diagnostics writes nothing.
+/// Returns unit.
 fn render_diagnostics_text(out: &mut String, report: &AnalysisReport) {
     for diagnostic in &report.diagnostics {
         let _ = write!(
@@ -309,6 +310,7 @@ mod rule_delta_blocks {
     ///
     /// `out` receives the lines and `deltas` holds the per-rule movement; None, or no rule with a nonzero net, writes nothing.
     /// A negative net counts as improved and a positive one as regressed, and a side with no rules prints no line.
+    /// Returns unit.
     pub(super) fn render_text(out: &mut String, deltas: Option<&[RuleDelta]>) {
         let Some(deltas) = deltas else {
             return;
@@ -356,6 +358,7 @@ mod rule_delta_blocks {
 ///
 /// `out` receives the text, `report` supplies the values, and `duration_ms` is the run time shown on the card.
 /// `mid` runs once after the duration line, so a caller can insert lines before the annotations.
+/// Returns unit.
 fn render_scan_card(
     out: &mut String,
     report: &AnalysisReport,
@@ -388,6 +391,7 @@ fn render_scan_card(
 /// The separate note keeps the shared score block consistent across ports.
 ///
 /// `out` receives the line and `report` supplies the baseline result, diagnostics and missing paths; with none of them, nothing is written.
+/// Returns unit.
 fn render_scan_annotations(out: &mut String, report: &AnalysisReport) {
     let mut annotations: Vec<String> = Vec::new();
     if let Some(baseline) = &report.baseline {
@@ -430,6 +434,7 @@ fn ignored_count_label(report: &AnalysisReport) -> String {
 ///
 /// `out` receives the hints and `report` decides them; ignored paths add the `--include-ignored` hint.
 /// A baseline that suppressed findings adds the `--no-baseline` hint, and no baseline with findings adds the `--generate-baseline` tip.
+/// Returns unit.
 fn render_scan_guidance(out: &mut String, report: &AnalysisReport) {
     if !report.paths.ignored_paths.is_empty() {
         let _ = writeln!(
@@ -495,6 +500,7 @@ fn display_project_root(project_root: &str) -> String {
 /// Write the Pillars section with one aligned row per pillar giving its grade, score and severity counts.
 ///
 /// `out` receives the section and `pillars` holds the digest rows in display order; an empty slice prints `(none)`.
+/// Returns unit.
 fn render_pillars_text(out: &mut String, pillars: &[PillarDigest]) {
     out.push_str("Pillars\n");
     if pillars.is_empty() {
@@ -542,6 +548,7 @@ fn digit_width(value: usize) -> usize {
 /// Write the Top rules section with each rule's count, id, severity, confidence and description in aligned columns.
 ///
 /// `out` receives the section and `rules` holds the digest rows in display order; an empty slice prints `(none)`.
+/// Returns unit.
 fn render_rules_text(out: &mut String, rules: &[RuleDigest]) {
     out.push_str("Top rules\n");
     if rules.is_empty() {
@@ -586,6 +593,7 @@ fn render_rules_text(out: &mut String, rules: &[RuleDigest]) {
 /// Write the Top file offenders section with each file's finding count, score and grade.
 ///
 /// `out` receives the section and `files` holds the digest rows in display order; an empty slice prints `(none)`.
+/// Returns unit.
 fn render_files_text(out: &mut String, files: &[FileDigest]) {
     out.push_str("Top file offenders\n");
     if files.is_empty() {

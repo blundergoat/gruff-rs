@@ -25,13 +25,13 @@ underlying data.
 The M24 matrix records convergent renderer evidence from Ruff, Biome, Detekt,
 PMD, RuboCop, Semgrep, and golangci-lint:
 
-- `.goat-flow/scratchpad/related-projects/ruff/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/biome/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/detekt/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/pmd/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rubocop/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/semgrep/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/golangci-lint/STUDY.md`
+- Ruff: local M24 study notes
+- Biome: local M24 study notes
+- Detekt: local M24 study notes
+- PMD: local M24 study notes
+- RuboCop: local M24 study notes
+- Semgrep: local M24 study notes
+- golangci-lint: local M24 study notes
 
 The projects consistently model SARIF and CI formats as reporter/emitter
 surfaces, not as the analyzer's native JSON output. M19 already sketched a SARIF

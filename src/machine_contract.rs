@@ -93,6 +93,7 @@ pub(crate) fn report_context(
 
 /// Reject a required path when JSON cannot express it without publishing an outside path.
 /// Returns success for a representable `report` or an error naming only the invalid path's last component.
+/// Returns unit on success.
 pub(crate) fn validate_required_paths(report: &AnalysisReport) -> Result<(), String> {
     let root = &report.machine_context.project_root;
     // A machine caller gets a structured error instead of a partial document or a host-specific path.
@@ -602,6 +603,7 @@ fn suppression_value(suppression: &SuppressionSummary, root: &str) -> Value {
 /// `report` supplies the optional baseline report, diff context, and per-rule deltas.
 ///
 /// Panics when `payload` is not a JSON object, or when a changed-file path has no project-relative form.
+/// Returns unit.
 fn add_optional_sections(payload: &mut Value, report: &AnalysisReport) {
     let object = payload
         .as_object_mut()
@@ -666,6 +668,7 @@ fn diff_value(diff: &MachineDiffContext, report: &AnalysisReport) -> Value {
 /// Set an optional positive number on a JSON object, leaving zero and absent values out.
 ///
 /// `object` gains `key` set to `value` only when `value` is present and above zero; otherwise it is left unchanged.
+/// Returns unit.
 fn insert_positive_usize(object: &mut Map<String, Value>, key: &str, value: Option<usize>) {
     if let Some(value) = value.filter(|value| *value > 0) {
         object.insert(key.to_string(), json!(value));
@@ -687,6 +690,7 @@ fn machine_number(value: f64) -> f64 {
 /// Publish a path field only when the path has a project-relative form, so no host path reaches the envelope.
 ///
 /// `object` gains `key` set to `value` made relative to `root`; it is left unchanged when `value` has no such form.
+/// Returns unit.
 fn insert_optional_path(object: &mut Map<String, Value>, key: &str, value: &str, root: &str) {
     if let Some(path) = relative_machine_path(value, root) {
         object.insert(key.to_string(), Value::String(path));

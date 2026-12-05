@@ -468,6 +468,7 @@ pub(crate) fn sarif_uri(path: &str) -> String {
 /// Append one byte to a URI under construction as a percent escape.
 ///
 /// `encoded` is the URI being built and gains `%` followed by two uppercase hex digits for `byte`.
+/// Returns unit.
 fn push_percent_encoded(encoded: &mut String, byte: u8) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     encoded.push('%');

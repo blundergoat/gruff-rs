@@ -1,3 +1,9 @@
+//! Architecture rules for a whole Rust project: module fan-out, public API surface and large modules.
+//!
+//! They run over the indexed project, using its module declarations and item summaries.
+//! Each rule runs only when the config enables it and adds one finding per file or module over its threshold.
+//! A binary crate root (`main.rs`) is exempt from the fan-out rule, because wiring every module together is its job.
+
 use super::*;
 
 /// Runs the module fan-out, public API surface and large module rules over the indexed project.
@@ -5,6 +11,7 @@ use super::*;
 /// `context` is the indexed project, with its module declarations and item summaries.
 /// `config` decides which of the rules run and supplies their thresholds and severities.
 /// `findings` receives one finding per file or module above a rule's threshold.
+/// Returns unit.
 pub(crate) fn analyse_architecture_rules(
     context: &ProjectContext,
     config: &Config,
@@ -22,6 +29,7 @@ pub(crate) fn analyse_architecture_rules(
 /// `context` is the indexed project whose module declarations are grouped by declaring file.
 /// `config` decides whether the rule is enabled and supplies its threshold and severity.
 /// `findings` receives one finding per file above the threshold.
+/// Returns unit.
 pub(crate) fn analyse_module_fan_out(
     context: &ProjectContext,
     config: &Config,
@@ -45,10 +53,9 @@ pub(crate) fn analyse_module_fan_out(
     }
 }
 
-// Binary crate roots (`main.rs`) wire every top-level module together,
-// so high fan-out is the norm there, not a smell. Library roots
-// (`lib.rs`) keep the fan-out check on - their job is composition.
 /// Tells whether a file is a `main.rs` binary crate root, which the module fan-out rule exempts.
+///
+/// A binary root wires every top-level module together, so high fan-out is normal there; a library root (`lib.rs`) keeps the check.
 ///
 /// `file_path` is the report path to check, with backslashes treated as forward slashes.
 ///
@@ -126,6 +133,7 @@ fn module_fan_out_finding(
 /// `context` is the indexed project whose items are grouped by file and module path.
 /// `config` decides whether the rule is enabled and supplies its threshold and severity.
 /// `findings` receives one finding per module above the threshold.
+/// Returns unit.
 pub(crate) fn analyse_public_api_surface(
     context: &ProjectContext,
     config: &Config,
@@ -230,6 +238,7 @@ fn public_api_surface_finding(
 /// `context` is the indexed project whose items are grouped by file and module path.
 /// `config` decides whether the rule is enabled and supplies its threshold and severity.
 /// `findings` receives one finding per module above the threshold.
+/// Returns unit.
 pub(crate) fn analyse_large_modules(
     context: &ProjectContext,
     config: &Config,

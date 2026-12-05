@@ -596,7 +596,7 @@ pub(crate) const SIZE_RULES: &[RuleDefinition] = &[
         Severity::Warning,
         Confidence::High,
         PARAMETER_COUNT_THRESHOLD,
-        "Flags functions with too many parameters.",
+        "Flags signatures with too many parameters. For trait methods, the declaration owns the count.",
         false_positives: &[
             FalsePositiveShape {
                 shape: "Public API entry points whose signature mirrors an external contract (FFI, JSON-RPC).",

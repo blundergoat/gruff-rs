@@ -36,6 +36,52 @@ fn rows(output: &Output, key: &str) -> Vec<Value> {
     })
 }
 
+/// A NUL byte in source makes `hook` exit 2 with a fatal `parse-error`; retired or misspelled IDs in suppression comments only warn.
+///
+/// Those `suppression-unknown-rule` warnings leave the default exit at 0, and `--fail-on-diagnostics` makes the same run exit 1.
+/// Returns unit after checking the hook's default and diagnostic-gated exits.
+#[test]
+fn hook_checks_source_bytes_and_suppression_ids() {
+    let root = unwrap_project();
+    fs::write(root.path().join("bad.rs"), b"//! Bad source.\n// raw: \0\n").expect("source");
+    let fatal = run(
+        root.path(),
+        "hook bad.rs --no-config --format json --deep-scan-budget 1:1",
+    );
+    assert_eq!(fatal.status.code(), Some(2));
+    assert!(rows(&fatal, "diagnostics").iter().any(|note| {
+        note["type"] == "parse-error" && note["severity"] == "fatal" && note["file"] == "bad.rs"
+    }));
+
+    fs::write(
+        root.path().join("good.rs"),
+        "//! Probe.\n// gruff: disable=complexity.npath, docs.missing-retun-doc, docs.missing-return-doc -- fixture\n\
+         // gruff: disable=docs.malformed-list, -- invalid list fixture\n\
+         pub const DECOY: &str = \"// gruff: disable=docs.decoy-rule\";\n",
+    )
+    .expect("source");
+    let control = run(root.path(), "hook good.rs --no-config --format json");
+    assert_eq!(control.status.code(), Some(0));
+    let warnings: Vec<Value> = rows(&control, "diagnostics")
+        .into_iter()
+        .filter(|note| note["type"] == "suppression-unknown-rule")
+        .collect();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings
+        .iter()
+        .all(|note| note["severity"] == "warning" && note["file"] == "good.rs"));
+    for id in ["complexity.npath", "docs.missing-retun-doc"] {
+        assert!(warnings.iter().any(|note| note["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(id))));
+    }
+    let gated = run(
+        root.path(),
+        "hook good.rs --no-config --format json --fail-on-diagnostics",
+    );
+    assert_eq!(gated.status.code(), Some(1));
+}
+
 /// Create a temporary project with package metadata, a README, and `src/lib.rs` holding `UNWRAP_SOURCE`.
 /// Returns the directory, which deletes the project when dropped.
 fn unwrap_project() -> TempDir {
@@ -51,6 +97,7 @@ fn unwrap_project() -> TempDir {
 }
 
 /// Record everything in `root` as the first commit of a new Git repository, panicking with Git's stderr on failure.
+/// Returns unit.
 fn commit_all(root: &Path) {
     let steps = [
         "init -q",

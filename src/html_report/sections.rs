@@ -397,6 +397,7 @@ fn distribution_max(distribution: &[DistributionBar]) -> usize {
 ///
 /// `bars` gains a bar `div` whose height comes from `distribution_bar_height` and that shows the count, and `axis` gains the bucket label.
 /// `bucket_bar` supplies the class, count and label, and `max` is the largest bucket count the height is scaled against.
+/// Returns unit.
 fn push_distribution_bar(
     bars: &mut String,
     axis: &mut String,

@@ -515,6 +515,7 @@ fn finding_by_rule<'a>(findings: &'a [Value], rule_id: &str) -> &'a Value {
 ///
 /// `lines` is the total line count including the key line, and a value of 0 still writes that line.
 /// Creates `src/` when missing and replaces any existing `src/lib.rs`; panics when either write fails.
+/// Returns unit.
 fn write_secret_oversized_rust_file(root: &Path, lines: usize) {
     fs::create_dir_all(root.join("src")).expect("src dir");
     let mut source = String::from("const LEAKED_KEY: &str = \"AKIA1234567890ABCDEF\";\n");
@@ -527,6 +528,7 @@ fn write_secret_oversized_rust_file(root: &Path, lines: usize) {
 /// Writes `src/lib.rs` under `root` as `lines` public `usize` filler constants, one per line, to set its file length.
 ///
 /// Creates `src/` when missing and replaces any existing `src/lib.rs`; panics when either write fails.
+/// Returns unit.
 fn write_oversized_rust_file(root: &Path, lines: usize) {
     fs::create_dir_all(root.join("src")).expect("src dir");
     let source = (0..lines)
@@ -539,6 +541,7 @@ fn write_oversized_rust_file(root: &Path, lines: usize) {
 ///
 /// `rel` is the file path relative to `root`; its parent directories are created first and any existing file is replaced.
 /// Panics when a directory or the file cannot be written.
+/// Returns unit.
 fn write_named_oversized_rust_file(root: &Path, rel: &str, lines: usize) {
     let path = root.join(rel);
     if let Some(parent) = path.parent() {
@@ -553,10 +556,10 @@ fn write_named_oversized_rust_file(root: &Path, rel: &str, lines: usize) {
 /// Writes `src/lib.rs` under `root` as `count` differently named constants that all hold the same AWS-access-key-shaped string.
 ///
 /// Creates `src/` when missing and replaces any existing `src/lib.rs`; panics when either write fails.
+/// Returns unit.
 fn write_aws_key_file(root: &Path, count: usize) {
     fs::create_dir_all(root.join("src")).expect("src dir");
-    // Distinct const names, identical AWS key value: each line yields a
-    // line-scope finding with the same constant message and no symbol.
+    // Distinct const names, identical AWS key value: each line yields a line-scope finding with the same constant message and no symbol.
     let source = (0..count)
         .map(|index| format!("const KEY_{index}: &str = \"AKIA1234567890ABCDEF\";\n"))
         .collect::<String>();
@@ -605,7 +608,8 @@ fn hook_diff_test_options() -> AnalysisOptions {
 /// Initialises a Git repository at `root` and sets a local test user name and email so commits can be made there.
 ///
 /// Panics when any of the Git commands fails.
-fn init_git_repo(root: &Path) {
+/// Returns unit.
+pub(super) fn init_git_repo(root: &Path) {
     git(root, &["init"]);
     git(root, &["config", "user.name", "Gruff Test"]);
     git(root, &["config", "user.email", "gruff@example.test"]);
@@ -614,7 +618,8 @@ fn init_git_repo(root: &Path) {
 /// Runs Git in the repository at `root` with the command-line arguments `args`, discarding its output.
 ///
 /// Panics when the command fails.
-fn git(root: &Path, args: &[&str]) {
+/// Returns unit.
+pub(super) fn git(root: &Path, args: &[&str]) {
     let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
     crate::changed_region::git_output(root, &args).expect("git command succeeds");
 }

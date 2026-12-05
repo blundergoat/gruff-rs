@@ -1,7 +1,15 @@
 ---
 category: report
-last_reviewed: 2026-10-03
+last_reviewed: 2026-12-04
 ---
+
+## Footgun: Internal Path Counts Include Unread Files
+
+**Status:** active | **Created:** 2026-12-04 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Verify unread-file totals against the serialized report when changing a read diagnostic.
+**Trigger phase:** VERIFY
+
+The M28 certificate test initially compared `PathSummary.analysed_files` with the number of readable files. The internal field held four discovered files. The JSON report counted one readable Rust file and showed four under `summary.discoveredFiles`. The analysed-file count subtracts both `read-error` and `read-skip-non-utf8` diagnostics in `src/machine_contract.rs` (search: "fn analysed_file_count"). The test checks both JSON counts in `src/tests/scenarios/discovery.rs` (search: "fn directory_scans_report_binary_certificate_files_and_continue").
 
 ## Footgun: Per-Format Renderer Helpers Tend To Duplicate
 

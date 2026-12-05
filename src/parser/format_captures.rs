@@ -13,6 +13,7 @@ use super::{char_literal_end, find_raw_string_end, raw_string_end, raw_string_op
 /// captured inside `format!`, `println!`, `eprintln!`, `print!`, `eprint!`, `write!`, `writeln!`, `panic!`, and `format_args!`.
 ///
 /// `source` is comment-blanked Rust file text with string literals intact; `output` receives each capture after a leading space.
+/// Returns unit.
 pub(super) fn append_format_macro_references(source: &str, output: &mut String) {
     let bytes = source.as_bytes();
     let mut index = 0usize;
@@ -215,6 +216,7 @@ fn read_string_literal(source: &str, start: usize) -> Option<(&str, bool)> {
 ///
 /// `template` is the literal's inner text, `is_raw` disables backslash escape skipping when true,
 /// and `output` receives each extracted identifier preceded by a space.
+/// Returns unit.
 fn extract_template_captures(template: &str, is_raw: bool, output: &mut String) {
     let bytes = template.as_bytes();
     let mut index = 0usize;
@@ -312,6 +314,7 @@ fn find_placeholder_close(bytes: &[u8], start: usize, is_raw: bool) -> Option<us
 /// Extract the primary capture identifier and any `$`-suffixed width or precision captures from one `{...}` body.
 ///
 /// `placeholder` is the slice between `{` and `}`, and `output` receives each valid identifier after a space.
+/// Returns unit.
 fn append_placeholder_captures(placeholder: &str, output: &mut String) {
     let (argument, specifier) = match placeholder.split_once(':') {
         Some((arg, spec)) => (arg, Some(spec)),
@@ -331,6 +334,7 @@ fn append_placeholder_captures(placeholder: &str, output: &mut String) {
 /// Extract dynamic width or precision identifier captures (`width$`, `prec$`) from a format specifier slice.
 ///
 /// `specifier` is the text after `:` inside `{...}`, and `output` receives each identifier followed by `$`.
+/// Returns unit.
 fn append_dollar_specifier_captures(specifier: &str, output: &mut String) {
     let bytes = specifier.as_bytes();
     let mut index = 0usize;

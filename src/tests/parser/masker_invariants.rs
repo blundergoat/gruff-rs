@@ -1,30 +1,24 @@
 //! Exercises parser masks that keep findings aligned with the original Rust source.
 //!
-//! Contributors run these invariants after literal or comment handling changes so
-//! CLI line numbers and code visibility remain stable across supported source shapes.
+//! Contributors run these invariants after changing literal or comment handling.
+//! They keep CLI finding line numbers and code visibility stable across supported source shapes.
 
 use crate::{
     byte_line_from_starts, extract_rust_comments, line_starts, rust_code_reference_source,
     strip_rust_comments_after_string_mask, strip_rust_string_literals,
 };
 
-// A token that is not a Rust keyword, operator, or comment marker. Its presence
-// in masked output proves a span passed through unchanged; its absence proves
-// the span was replaced.
+// A token that is not a Rust keyword, operator, or comment marker.
+// Its presence in masked output proves a span passed through unchanged; its absence proves the span was replaced.
 const SENTINEL: &str = "ZZMARKERZZ";
 
-// Single- and multi-byte characters whose adjacencies stress every masker
-// branch: quote and comment openers, escape and raw-string markers, braces for
-// unicode escapes, and multi-byte UTF-8 to confirm masking stays byte-aligned.
+// Single- and multi-byte characters whose adjacencies stress every masker branch.
+// They include quote and comment openers, escape and raw-string markers, unicode-escape braces, and multi-byte UTF-8 to check byte alignment.
 const FUZZ_ALPHABET: &[char] = &[
     ' ', '\n', '\t', '"', '\'', '\\', '/', '*', 'r', '#', '{', '}', 'x', 'u', 'a', 'b', ';', 'é',
     '🚀',
 ];
 
-// Hand-picked Rust fragments covering plain code, every string and char literal
-// form (including the quote-holding char-literal footgun), lifetimes, raw
-// strings with varied hash counts, doc and nested block comments, unterminated
-// forms, and multi-byte text.
 /// Lists hand-picked Rust fragments covering the source shapes the string and comment maskers treat specially.
 ///
 /// They include plain code, string and char literals, a char literal holding a double quote, and lifetimes.
@@ -83,9 +77,6 @@ fn concat_pairs(parts: &[&str]) -> Vec<String> {
     combos
 }
 
-// Every string of length one to three over the stress alphabet. Exhaustive
-// trigrams catch local masker bugs with no randomness, keeping the suite
-// deterministic.
 /// Builds every string of one to three characters over `FUZZ_ALPHABET`, so local masker bugs surface without randomness.
 ///
 /// Returns the strings in a fixed order, each one-character string followed by its longer extensions; the list is never empty.
@@ -123,13 +114,11 @@ fn all_inputs() -> Vec<String> {
     inputs
 }
 
-// The maskers replace spans in place: identical byte length and identical
-// newline offsets, so finding line and column numbers stay aligned with the
-// original source.
 /// Asserts a masker output keeps the input's byte length and newline offsets, so findings stay aligned with the original source.
 ///
 /// `label` names the masker or mask combination in the failure message, and `input` is the source before masking.
 /// `output` is the masked text; the assertion panics when its byte length or line start offsets differ from those of `input`.
+/// Returns unit.
 fn assert_byte_aligned(label: &str, input: &str, output: &str) {
     assert_eq!(
         input.len(),

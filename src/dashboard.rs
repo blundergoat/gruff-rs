@@ -44,6 +44,7 @@ pub(crate) fn run_dashboard(args: DashboardArgs) -> ExitCode {
 ///
 /// Serves only `GET` and `HEAD` (other methods receive `405`) with 5-second timeouts and a 16 KiB header cap against slow clients.
 /// `default_root` bounds scans, `deep_scan_budget` sets the default budget override, and `allow_budget_override` is true only on loopback.
+/// Returns unit.
 fn handle_dashboard_request(
     mut stream: TcpStream,
     default_root: &Path,
@@ -457,6 +458,7 @@ fn dashboard_shell(report: &AnalysisReport, scope: &RequestedScope, root: &Path)
 ///
 /// `status` and `content_type` set the HTTP status line and MIME type; `extra_headers` adds pre-terminated header lines such as `Allow`.
 /// `body` sets `Content-Length` and payload text, with the body bytes omitted when `head_only` is true for `HEAD` requests.
+/// Returns unit.
 fn respond_with_headers(
     stream: &mut TcpStream,
     status: &str,

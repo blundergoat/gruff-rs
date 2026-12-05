@@ -446,6 +446,7 @@ fn nested_git_repo_under_ignored_parent_dir_scans_its_own_sources() {
 }
 
 /// Execute `git` inside `dir` with `arguments` and assert a zero exit status.
+/// Returns unit.
 fn run_git(dir: &Path, arguments: &[&str]) {
     let output = Command::new("git")
         .current_dir(dir)
@@ -461,6 +462,7 @@ fn run_git(dir: &Path, arguments: &[&str]) {
 }
 
 /// Write minimal `Cargo.toml` and `README.md` markers inside `root` so temporary projects anchor their project root cleanly.
+/// Returns unit.
 fn write_project_markers(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),

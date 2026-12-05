@@ -234,7 +234,7 @@ rules:
   # Flags projects without a root README file.
   docs.missing-readme:
     enabled: true
-  # Flags public functions returning a value whose rustdoc lacks a Returns description; with `everyCallable`, also documented private and crate-visible functions and impl methods and closures bound to `const` or `static` items, and a `Result`'s success value.
+  # Checks return descriptions for documented callables, including unit and diverging returns by default.
   docs.missing-return-doc:
     enabled: true
     options:

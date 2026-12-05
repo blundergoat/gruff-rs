@@ -1,6 +1,6 @@
 //! Contract tests for the release workflow graph consumed by maintainers.
-//! They parse the checked-in YAML so candidate runs must traverse source,
-//! package, matrix, archive, and checksum gates before tag-only publication.
+//!
+//! They parse the checked-in YAML so candidate runs must pass source, package, matrix, archive, and checksum gates before tag-only publication.
 //! Negative mutations prove each load-bearing edge and draft stage is enforced.
 
 use serde_yaml::{Mapping, Value};
@@ -143,6 +143,7 @@ fn job_run_script(job: &Mapping) -> Result<String, String> {
 ///
 /// Reads the `needs` of `job`, which `job_name` names in errors, and passes when `prerequisite` is one of its job names.
 /// Returns an Err when `needs` cannot be read or does not include `prerequisite`.
+/// Returns unit on success.
 fn require_job_need(job: &Mapping, job_name: &str, prerequisite: &str) -> Result<(), String> {
     let prerequisites = job_needs(job, job_name)?;
     prerequisites
@@ -156,6 +157,7 @@ fn require_job_need(job: &Mapping, job_name: &str, prerequisite: &str) -> Result
 ///
 /// Passes when `stage` occurs anywhere in the joined `run` text of `job`, and `job_name` names the job in the missing-stage error.
 /// Returns an Err when the steps cannot be read or `stage` is absent.
+/// Returns unit on success.
 fn require_run_stage(job: &Mapping, job_name: &str, stage: &str) -> Result<(), String> {
     job_run_script(job)?
         .contains(stage)
@@ -167,6 +169,7 @@ fn require_run_stage(job: &Mapping, job_name: &str, stage: &str) -> Result<(), S
 ///
 /// Passes when one line of the joined `run` text of `job`, trimmed of surrounding whitespace, equals `command` exactly.
 /// `job_name` names the job in the missing-command error. Returns an Err when the steps cannot be read or no line matches.
+/// Returns unit on success.
 fn require_run_command(job: &Mapping, job_name: &str, command: &str) -> Result<(), String> {
     job_run_script(job)?
         .lines()
@@ -180,6 +183,7 @@ fn require_run_command(job: &Mapping, job_name: &str, command: &str) -> Result<(
 /// Passes when the `if` condition of `job` contains the `github.event_name == 'push'` and `startsWith(github.ref, 'refs/tags/v')` fragments.
 /// Other clauses, such as an added `|| true`, are not checked.
 /// `job_name` names the job in errors. Returns an Err when `if` is absent, is not text, or lacks either fragment.
+/// Returns unit on success.
 fn require_tag_only_publication(job: &Mapping, job_name: &str) -> Result<(), String> {
     // Missing or non-text conditions could let a candidate reach publication.
     let condition = required_field(job, "if", &format!("job `{job_name}`"))?
@@ -196,6 +200,7 @@ fn require_tag_only_publication(job: &Mapping, job_name: &str) -> Result<(), Str
 ///
 /// `triggers` is the workflow's `on` mapping, whose `push.tags` list must hold only the reviewed `v`-prefixed three-part version glob.
 /// Returns an Err when `push` is absent or not a mapping, `tags` is absent or not a sequence, or the list is not that single glob.
+/// Returns unit on success.
 fn require_release_tag_trigger(triggers: &Mapping) -> Result<(), String> {
     let push = required_mapping(
         required_field(triggers, "push", "workflow triggers")?,
@@ -219,6 +224,7 @@ fn require_release_tag_trigger(triggers: &Mapping) -> Result<(), String> {
 ///
 /// Passes when `job` has a `permissions` mapping whose only entry is `contents: read` and has no `environment` key.
 /// Returns an Err naming `job_name` for a missing or non-mapping `permissions`, any other scope or access, or an `environment` key.
+/// Returns unit on success.
 fn require_candidate_job_is_read_only(job: &Mapping, job_name: &str) -> Result<(), String> {
     let permissions = required_mapping(
         required_field(job, "permissions", &format!("job `{job_name}`"))?,
@@ -241,6 +247,7 @@ fn require_candidate_job_is_read_only(job: &Mapping, job_name: &str) -> Result<(
 ///
 /// `candidate_jobs` holds the three candidate job mappings, which are serialized back to YAML and must not mention `secrets.` anywhere.
 /// Returns an Err when serialization fails or any job's YAML contains `secrets.`.
+/// Returns unit on success.
 fn require_candidate_jobs_have_no_secrets(candidate_jobs: [&Mapping; 3]) -> Result<(), String> {
     let shared_job_yaml = candidate_jobs
         .into_iter()
@@ -268,6 +275,7 @@ fn require_candidate_jobs_have_no_secrets(candidate_jobs: [&Mapping; 3]) -> Resu
 /// `asset_verify` must need `source_verify` and `build` and contain `verify-assets` in its joined run text.
 ///
 /// Returns the first failing check's Err.
+/// Returns unit on success.
 fn validate_candidate_verification_jobs(
     source_verify: &Mapping,
     build: &Mapping,
@@ -310,6 +318,7 @@ fn validate_candidate_verification_jobs(
 /// `publish_crate` is the crate publication job mapping, which must need `source_verify` and `asset_verify`.
 /// Its `if` condition must contain both tag-push fragments, and its joined run text must contain `verify-package` and `cargo publish --locked`.
 /// Returns the first failing check's Err.
+/// Returns unit on success.
 fn validate_crate_publication_job(publish_crate: &Mapping) -> Result<(), String> {
     require_job_need(publish_crate, "publish_crate", "source_verify")?;
     require_job_need(publish_crate, "publish_crate", "asset_verify")?;
@@ -326,6 +335,7 @@ fn validate_crate_publication_job(publish_crate: &Mapping) -> Result<(), String>
 ///
 /// The first occurrences of `gh release create`, `gh release upload`, `verify-draft` and `gh release edit` must all exist and appear in that order.
 /// Returns the first failing check's Err.
+/// Returns unit on success.
 fn validate_github_publication_job(publish_github: &Mapping) -> Result<(), String> {
     require_job_need(publish_github, "publish_github", "source_verify")?;
     require_job_need(publish_github, "publish_github", "asset_verify")?;
@@ -381,6 +391,7 @@ fn validate_github_publication_job(publish_github: &Mapping) -> Result<(), Strin
 /// `publish_github` is the GitHub release job mapping whose joined run text must contain neither `--clobber` nor `gh release delete`.
 /// It must contain `gh release create`, and the first `gh release view`, if any, must come after the first `gh release create`.
 /// Returns an Err for the first broken guard, or when the job's steps cannot be read.
+/// Returns unit on success.
 fn require_fail_stop_draft_recovery(publish_github: &Mapping) -> Result<(), String> {
     let github_release_script = job_run_script(publish_github)?;
     (!github_release_script.contains("--clobber"))
@@ -407,6 +418,7 @@ fn require_fail_stop_draft_recovery(publish_github: &Mapping) -> Result<(), Stri
 /// `workflow` is the parsed release workflow, whose `on` mapping must hold the reviewed push tag trigger and a `workflow_dispatch` key.
 /// The `source_verify`, `build`, `asset_verify`, `publish_crate` and `publish_github` jobs must exist and pass their job validators.
 /// Returns the first failing check's Err.
+/// Returns unit on success.
 fn validate_release_workflow(workflow: &Value) -> Result<(), String> {
     let workflow_mapping = required_mapping(workflow, "workflow")?;
     let triggers = required_mapping(
@@ -432,6 +444,7 @@ fn validate_release_workflow(workflow: &Value) -> Result<(), String> {
 /// Overwrites the whole `needs` value of the `job_name` job in `workflow` with `prerequisites` as a YAML list of names.
 /// An empty slice models a job users could run without any verification gate.
 /// Panics when `workflow` has no `job_name` job mapping.
+/// Returns unit.
 fn set_job_needs(workflow: &mut Value, job_name: &str, prerequisites: &[&str]) {
     let job = required_job_mut(workflow, job_name).expect("negative-test job exists");
     job.insert(
@@ -449,6 +462,7 @@ fn set_job_needs(workflow: &mut Value, job_name: &str, prerequisites: &[&str]) {
 ///
 /// Inserts `value` as a YAML string under the `field` key of the `job_name` job in `workflow`, overwriting any existing value.
 /// Panics when `workflow` has no `job_name` job mapping.
+/// Returns unit.
 fn set_job_text_field(workflow: &mut Value, job_name: &str, field: &str, value: &str) {
     let job = required_job_mut(workflow, job_name).expect("negative-test job exists");
     job.insert(yaml_key(field), Value::String(value.to_string()));
@@ -478,6 +492,7 @@ fn replace_workflow_yaml_text(
 /// Serializes the `job_name` job of `workflow` and replaces the first occurrence of `original_text` with `replacement_text`.
 /// The reparsed mapping then replaces that job in `workflow`.
 /// Panics when the job is missing or does not serialize, `original_text` is absent from its YAML, or the edited text is not a YAML mapping.
+/// Returns unit.
 fn replace_job_yaml_text(
     workflow: &mut Value,
     job_name: &str,
@@ -505,6 +520,7 @@ fn replace_job_yaml_text(
 /// Reads the live release workflow, replaces the first occurrence of `original_text` with `replacement_text`, and validates the result.
 /// Panics when `validate_release_workflow` accepts the edit or returns an error that does not contain `expected_error`.
 /// Also panics when the workflow cannot be read, `original_text` is absent, or the edited text does not parse.
+/// Returns unit.
 fn assert_workflow_yaml_mutation_rejected(
     original_text: &str,
     replacement_text: &str,

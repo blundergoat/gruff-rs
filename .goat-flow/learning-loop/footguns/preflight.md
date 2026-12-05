@@ -42,7 +42,7 @@ Resist the temptation to "fix the truncation" by widening the `tail` window: the
 
 **Status:** active | **Created:** 2026-06-11 | **Evidence:** ACTUAL_MEASURED
 
-`target/debug/gruff-rs` and `target/release/gruff-rs` are local Cargo artifacts,
+Cargo's debug and release `gruff-rs` binaries are local build artifacts,
 not freshness-guaranteed project entrypoints. During the 2026-06-10 sibling
 audit (local scratchpad notes, not retained), this checkout's release binary
 was five days and nine commits behind HEAD and predated the `hook` subcommand
@@ -52,7 +52,7 @@ The debug path can also stay stale after a test-only build. During 0.5.0 M01,
 `cargo test accepted_abbreviations` compiled a test binary containing
 `src/init.rs` (search: `acceptedAbbreviations controls which short names`), but
 the next `cargo run -- init --stdout` reported a fresh dev target and executed
-an older `target/debug/gruff-rs` that omitted the new comment. The
+an older debug binary that omitted the new comment. The
 `src/tests/config_and_selectors/init_command.rs` contract passed while the CLI
 artifact remained byte-identical to the pre-change output. Running
 `CARGO_INCREMENTAL=0 cargo run -v -- init --stdout` forced the normal binary to
@@ -64,12 +64,12 @@ a stale normal binary after a test build, use a separate non-incremental
 fingerprint (`CARGO_INCREMENTAL=0 cargo run ...`) instead of trusting `Finished`
 alone. Benchmark through `scripts/test-performance.sh`, or run
 `cargo build --release` immediately before manually invoking
-`target/release/gruff-rs`. Do not treat deleting `target/` as the durable fix;
+the release binary. Do not treat deleting Cargo's build directory as the durable fix;
 the artifact can become stale again as soon as HEAD moves.
 
 **2026-07-13 extension:** Cargo package verification can produce the same trap
-without a test-only build. During M07, `target/debug/gruff-rs.d` named only
-`target/package/gruff-rs-0.4.0/src/...` inputs. Subsequent workspace `cargo
+without a test-only build. During M07, the debug binary's dependency file named only
+the package-verification copy's 0.4.0 sources as inputs. Subsequent workspace `cargo
 build` and `cargo run` both reported the dev target fresh and executed that
 package-copy binary, so the new focused metadata scan falsely retained an old
 permission finding while current unit tests passed. `CARGO_INCREMENTAL=0 cargo
@@ -93,7 +93,7 @@ runnable binary timestamp changed before trusting its output.
 after `src/built_in_rules/helpers.rs` changed (search:
 `safety_rationale_words`). The focused test binary accepted `same-thread
 access`, but `cargo run --verbose` printed `Fresh gruff-rs` and launched an
-older `target/debug/gruff-rs`, so a manual matrix reproduced the pre-change
+older debug binary, so a manual matrix reproduced the pre-change
 classifications. Repeating the exact scan with a fresh `CARGO_TARGET_DIR`
 accepted both hyphenated rationales and rejected the circular one. Treat a CLI
 proof after Clippy like a proof after tests or packaging: isolate its target or
@@ -104,8 +104,8 @@ catalogue, but the following `cargo run --quiet -- list-rules` still exposed
 the retired relationship target `sensitive-data.api-key` instead of the live
 `src/rules/idiom_security_size_test_definitions.rs` target (search:
 `sensitive-data.api-key-pattern`). The normal binary predated both changed
-sources, and `target/debug/gruff-rs.d` still named only
-`target/package/gruff-rs-0.4.0/src/...` inputs. `CARGO_INCREMENTAL=0 cargo
+sources, and the debug binary's dependency file still named only
+the package-verification copy's 0.4.0 sources as inputs. `CARGO_INCREMENTAL=0 cargo
 build` printed `Compiling gruff-rs`, advanced the executable timestamp, exposed
 the canonical target, and the complete 85-rule detail scan reported zero
 dangling links. A post-test CLI proof must therefore check both the marker and
@@ -114,7 +114,7 @@ normal command.
 
 **2026-10-03 extension:** goat-flow 1.17.0 reordered the gruff playbook's
 Availability Check (`.goat-flow/skill-docs/playbooks/gruff-code-quality.md`,
-search: `"target/release/$target"`) so `target/release/gruff-rs` is tried
+search: `"target/release/$target"`) so the release binary is tried
 before `bin/gruff-rs`. In this checkout the release binary was built the
 evening before the HEAD commit, so an agent following the playbook verbatim
 would have proved fixes against stale code. The preflight row for the wrapper

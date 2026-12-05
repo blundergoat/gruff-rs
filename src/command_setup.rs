@@ -7,6 +7,7 @@ use super::*;
 use std::path::Component;
 
 /// A failure that stopped setup or analysis before findings could be published.
+///
 /// The failing operation sets the diagnostic category that JSON, SARIF, and hook consumers read.
 /// The message tells the caller which input or operation to check.
 #[derive(Debug)]
@@ -114,12 +115,26 @@ fn absolute_scan_targets(caller_root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> 
         .collect()
 }
 
-/// Resolve one caller-typed scan target without dereferencing symlinks inside `caller_root`.
+/// Resolve a directory target to its real path and keep explicitly named file aliases.
+/// A directory whose typed or real path runs through a version-control internal directory keeps its typed path.
 ///
 /// For example, running `gruff-rs analyse vendor/link.rs` keeps the in-tree link path so it cannot escape the project or bypass `paths.ignore`.
 /// `caller_root` is the canonical launch directory and `path` is the scan target as typed; returns a canonical or lexically normalized path.
 fn resolve_scan_target(caller_root: &Path, path: &Path) -> PathBuf {
     let normalized = lexical_normalize(&absolutize(caller_root, path));
+    if normalized.is_dir() {
+        let resolved = normalized
+            .canonicalize()
+            .unwrap_or_else(|_| normalized.clone());
+        let crosses_vcs_internals = [&normalized, &resolved].iter().any(|target| {
+            discovery::vcs_internal_component(&display_path(Path::new(""), target)).is_some()
+        });
+        return if crosses_vcs_internals {
+            normalized
+        } else {
+            resolved
+        };
+    }
     // A target inside the folder the user ran the command from is walked part by part, so a symlink anywhere on the way is found.
     if let Ok(relative) = normalized.strip_prefix(caller_root) {
         let mut cursor = caller_root.to_path_buf();
@@ -328,6 +343,7 @@ pub(crate) fn resolve_command_setup(
 /// Otherwise `output` names the file written instead, replacing any file there, and `rendered` is the finished report text.
 ///
 /// Returns Err with a message naming the path when the file cannot be written, and Ok otherwise.
+/// Returns unit on success.
 pub(crate) fn emit_report_output(
     writer: OutputWriter,
     output: Option<PathBuf>,
