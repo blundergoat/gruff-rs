@@ -26,14 +26,8 @@ exist. Adding concrete edits, dry-run output, or SARIF fixes to
 
 ## Context
 
-The M24 matrix records convergent fix-safety evidence from Ruff, Biome, Clippy,
-rust-analyzer, and RuboCop:
-
-- Ruff: local M24 study notes
-- Biome: local M24 study notes
-- Clippy: local M24 study notes
-- rust-analyzer: local M24 study notes
-- RuboCop: local M24 study notes
+The M24 review found convergent fix-safety evidence from Ruff, Biome, Clippy,
+rust-analyzer, and RuboCop.
 
 Those analyzers separate diagnostic severity from edit applicability or
 autocorrect safety. This matters for gruff because many high-severity findings,

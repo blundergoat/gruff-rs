@@ -35,8 +35,7 @@ bash scripts/publish-crates.sh
 ```
 
 `publish-crates.sh` verifies the crate package and runs `cargo publish --dry-run --locked`. It uploads only with
-`--publish`, after a confirmation. When publishing, it first checks that crates.io accepts the saved token, before
-preflight runs, and prints the `cargo login` steps if not.
+`--publish`, after a confirmation. When `CARGO_REGISTRY_TOKEN` is set, it checks that token before preflight and explains how to replace a rejected token. Cargo authenticates with its configured credential provider at upload.
 
 ## Publish And Verify
 

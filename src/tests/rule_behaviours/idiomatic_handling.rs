@@ -144,6 +144,10 @@ unsafe impl Sync for Unexplained {}
 
 struct Explained;
 // SAFETY: Explained carries no data, so shared references cannot expose mutable state.
+#[cfg_attr(
+    all(),
+    allow(dead_code)
+)]
 unsafe impl Sync for Explained {}
 
 // Example: unsafe impl Sync for Demonstration {}
@@ -204,7 +208,7 @@ mod tests {
     fn after_string() {}
 
     /* This standalone block comment ends on the line below.
-    // This text belongs to the block comment. */
+    // This text belongs to the block comment. */ /**/
     #[test]
     #[ignore]
     fn after_block_comment() {}

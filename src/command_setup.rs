@@ -115,7 +115,7 @@ fn absolute_scan_targets(caller_root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> 
         .collect()
 }
 
-/// Resolve a directory target to its real path and keep explicitly named file aliases.
+/// Resolve a linked project root to its real path. In-project aliases retain the typed path for discovery.
 /// A directory whose typed or real path runs through a version-control internal directory keeps its typed path.
 ///
 /// For example, running `gruff-rs analyse vendor/link.rs` keeps the in-tree link path so it cannot escape the project or bypass `paths.ignore`.
@@ -123,17 +123,7 @@ fn absolute_scan_targets(caller_root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> 
 fn resolve_scan_target(caller_root: &Path, path: &Path) -> PathBuf {
     let normalized = lexical_normalize(&absolutize(caller_root, path));
     if normalized.is_dir() {
-        let resolved = normalized
-            .canonicalize()
-            .unwrap_or_else(|_| normalized.clone());
-        let crosses_vcs_internals = [&normalized, &resolved].iter().any(|target| {
-            discovery::vcs_internal_component(&display_path(Path::new(""), target)).is_some()
-        });
-        return if crosses_vcs_internals {
-            normalized
-        } else {
-            resolved
-        };
+        return resolve_directory_target(caller_root, normalized);
     }
     // A target inside the folder the user ran the command from is walked part by part, so a symlink anywhere on the way is found.
     if let Ok(relative) = normalized.strip_prefix(caller_root) {
@@ -160,6 +150,61 @@ fn resolve_scan_target(caller_root: &Path, path: &Path) -> PathBuf {
         return normalized;
     }
     normalized.canonicalize().unwrap_or(normalized)
+}
+
+/// Resolve a linked project for a scan from `caller_root`.
+/// Returns the typed `directory` when its spelling determines which paths are ignored, or the resolved project path otherwise.
+fn resolve_directory_target(caller_root: &Path, directory: PathBuf) -> PathBuf {
+    let resolved = directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.clone());
+    // An ordinary directory, or a path that cannot be resolved, keeps the name supplied to the CLI.
+    if resolved == directory {
+        return directory;
+    }
+    let vcs_internal = [&directory, &resolved].iter().any(|target| {
+        discovery::vcs_internal_component(&display_path(Path::new(""), target)).is_some()
+    });
+    let owned_alias = enclosing_alias_project(&directory).is_some_and(|(owner, link_parent)| {
+        // A caller inside this project inherits the exclusions that apply on the way to the link.
+        let caller_project = caller_root
+            .ancestors()
+            .find(|path| has_project_marker(path));
+        let relative = display_path(owner, &directory);
+        owner.starts_with(caller_root)
+            || !has_project_marker(&directory)
+            || (caller_project == Some(owner)
+                && (owner.join(".gruff-rs.yaml").is_file()
+                    || !discovery::should_apply_fallback_at(owner, link_parent)
+                    || discovery::third_party_component(&relative, true).is_some()
+                    || discovery::default_ignored_component(&relative).is_some()))
+    });
+    // Keep the typed alias so discovery can apply its owner’s exclusions and refuse paths into version-control metadata.
+    if vcs_internal || owned_alias {
+        directory
+    } else {
+        resolved
+    }
+}
+
+/// Return the project that owns the first link and the directory containing that link, or None when the link has no owner.
+fn enclosing_alias_project(directory: &Path) -> Option<(&Path, &Path)> {
+    let link = directory
+        .ancestors()
+        .filter(|part| part.is_symlink())
+        .last()?;
+    let parent = link.parent()?;
+    let owner = parent
+        .ancestors()
+        .find(|ancestor| has_project_marker(ancestor))?;
+    Some((owner, parent))
+}
+
+/// Return true when `directory` declares a Cargo package, Gruff config or Git worktree.
+fn has_project_marker(directory: &Path) -> bool {
+    directory.join("Cargo.toml").is_file()
+        || directory.join(".gruff-rs.yaml").is_file()
+        || directory.join(".git").symlink_metadata().is_ok()
 }
 
 /// Collapse lexical `.` and `..` components without consulting the filesystem or following symlinks.
@@ -194,11 +239,13 @@ fn project_root_from_targets(targets: &[PathBuf]) -> Result<PathBuf, String> {
     let shared_directory = common_target_directory(targets)?;
     // The nearest project marker makes `analyse src/lib.rs` use the config intended for that source tree,
     // and `.git` (directory or worktree/submodule gitfile) stops lookup from escaping into an unrelated parent repo.
-    for ancestor in shared_directory.ancestors() {
-        if ancestor.join("Cargo.toml").is_file()
-            || ancestor.join(".gruff-rs.yaml").is_file()
-            || ancestor.join(".git").symlink_metadata().is_ok()
-        {
+    let lookup_root = enclosing_alias_project(&shared_directory)
+        .map(|(owner, _)| owner)
+        .unwrap_or(&shared_directory);
+    // Look above the target so a scan launched from a subdirectory can find its owning project.
+    for ancestor in lookup_root.ancestors() {
+        // The nearest marker supplies the project root for paths and config.
+        if has_project_marker(ancestor) {
             return ancestor.canonicalize().map_err(|error| {
                 format!(
                     "unable to canonicalize project root {}: {error}",

@@ -31,16 +31,8 @@ can execute external commands or inspect alternate trees.
 
 ## Context
 
-The M24 matrix records convergent evidence from Clippy, rust-analyzer, Detekt,
-RuboCop, SwiftLint, Semgrep, and golangci-lint:
-
-- Clippy: local M24 study notes
-- rust-analyzer: local M24 study notes
-- Detekt: local M24 study notes
-- RuboCop: local M24 study notes
-- SwiftLint: local M24 study notes
-- Semgrep: local M24 study notes
-- golangci-lint: local M24 study notes
+The M24 review found convergent evidence from Clippy, rust-analyzer, Detekt,
+RuboCop, SwiftLint, Semgrep, and golangci-lint.
 
 M22 showed that count-like baselines can coexist with gruff's exact baseline
 only as an optional second layer. M23 showed that line-level diff filtering is

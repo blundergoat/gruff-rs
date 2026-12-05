@@ -1,4 +1,7 @@
-//! Public scan regressions for Rust documentation, panic operations and trait signatures.
+//! Check the findings developers see for Rust documentation, runtime panics and trait signatures.
+//!
+//! Small source examples distinguish code that can run at runtime from declarations or expressions checked at compile time.
+//! The assertions check the reported symbols and locations so a warning on the wrong method also fails the test.
 
 use super::*;
 
@@ -12,6 +15,27 @@ fn m37_locations(source: &str, rule: &str) -> Vec<(Option<String>, Option<usize>
         .filter(|f| f.rule_id == rule)
         .map(|f| (f.symbol, f.line))
         .collect()
+}
+
+/// Check that rustdoc guidance asks only about success values or errors the function can actually produce.
+#[test]
+fn unit_and_uninhabited_results_keep_accurate_documentation_requests() {
+    let _guard = analysis_lock();
+    let source = "/// Returns `()`.\npub fn documented_unit() {}\n/// Reports an error.\npub fn no_success() -> Result<!, u8> { Err(1) }\npub fn safe() -> Result<u8, std::convert::Infallible> { Ok(1) }";
+    let report = analyse_rustdoc_source(source);
+    assert!(!report
+        .findings
+        .iter()
+        .any(|finding| finding.rule_id == "docs.missing-return-doc"));
+    let undocumented = report
+        .findings
+        .iter()
+        .find(|finding| {
+            finding.rule_id == "docs.missing-public-doc"
+                && finding.symbol.as_deref() == Some("safe")
+        })
+        .expect("missing documentation");
+    assert!(!undocumented.message.contains("when it returns an error"));
 }
 
 #[test]
@@ -35,6 +59,17 @@ fn m37_const_and_static_unwraps_leave_runtime_calls_on_the_same_line_visible() {
     assert_eq!(
         m37_locations(source, "waste.unwrap-expect"),
         [(None, Some(9))]
+    );
+}
+
+/// An unwrap in an inline const is compile-time work. The two methods declared in a const initializer can still panic at runtime.
+#[test]
+fn panic_rules_distinguish_inline_const_from_nested_methods() {
+    let _guard = analysis_lock();
+    let source = "fn width() { let _ = const { Some(1).unwrap() }; }\nconst _: () = {\n struct S; impl S { fn run() { None::<u8>.unwrap(); } }\n trait T { fn run() { None::<u8>.unwrap(); } }\n};";
+    assert_eq!(
+        m37_locations(source, "waste.unwrap-expect"),
+        [(None, Some(3)), (None, Some(4))]
     );
 }
 

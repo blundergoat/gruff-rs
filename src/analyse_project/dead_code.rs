@@ -1,6 +1,6 @@
 //! Project-wide dead-code rule for private items that no analysed source refers to.
 //!
-//! It runs after the identifier index is built, because only whole-project counts show that an item is unused.
+//! A name found only at its declaration is a candidate for review. Macros and conditional compilation can hide genuine uses.
 //! A partial scan therefore gets a `partial-context-rule-suppressed` diagnostic instead of findings.
 
 use super::*;

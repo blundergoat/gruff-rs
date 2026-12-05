@@ -1,5 +1,7 @@
-//! Runtime panic checks share one byte-aligned view of the parsed file. Const and static initializers
-//! run at compile time, while a function, closure or future constructed there can still panic later.
+//! Find operations that can panic when the scanned program runs.
+//!
+//! Skip expressions evaluated at compile time, including inline const blocks inside ordinary functions.
+//! A method, closure or future declared in an initializer can still run later, so its body remains eligible.
 
 use super::*;
 use std::borrow::Cow;
@@ -66,6 +68,12 @@ impl<'ast> Visit<'ast> for EvaluationRegions {
             visitor.visit_expr(expr)
         });
     }
+    /// Exclude an inline const `expr` from runtime panic findings because Rust evaluates it at compile time. Returns unit.
+    fn visit_expr_const(&mut self, expr: &'ast syn::ExprConst) {
+        self.within(&expr.block, true, |visitor, block| {
+            visitor.visit_block(block)
+        });
+    }
     /// Mask the static `item` initializer evaluated before runtime. Returns unit.
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
         self.within(item.expr.as_ref(), true, |visitor, expr| {
@@ -93,6 +101,19 @@ impl<'ast> Visit<'ast> for EvaluationRegions {
         self.within(&future.block, false, |visitor, block| {
             visitor.visit_block(block)
         });
+    }
+    /// Check an impl `method` for runtime panics even when it is declared inside a const initializer. Returns unit.
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        self.within(&method.block, false, |visitor, block| {
+            visitor.visit_block(block)
+        });
+    }
+    /// Check a trait `method` for runtime panics in its default implementation. Returns unit.
+    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
+        // A required method has no default body where the scan could find a panic.
+        if let Some(body) = &method.default {
+            self.within(body, false, |visitor, block| visitor.visit_block(block));
+        }
     }
     /// Restore the body of a nested `function`, which may be called at runtime. Returns unit.
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {

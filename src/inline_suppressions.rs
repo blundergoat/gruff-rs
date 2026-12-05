@@ -28,13 +28,9 @@ pub(crate) fn unknown_gruff_suppressions(
     path: &str,
     config: &Config,
 ) -> Vec<RunDiagnostic> {
-    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
     static REASON: OnceLock<Regex> = OnceLock::new();
     static RULE_ID: OnceLock<Regex> = OnceLock::new();
-    let directive = DIRECTIVE.get_or_init(|| {
-        Regex::new(r"(?i)\bgruff\s*:\s*disable(?:-next|-file)?\s*=([^\r\n]*)")
-            .expect("literal directive pattern")
-    });
+    let directive = gruff_disable_directive();
     if !directive.is_match(source) {
         return Vec::new();
     }
@@ -48,32 +44,46 @@ pub(crate) fn unknown_gruff_suppressions(
     // Mask string literals first so a directive quoted inside a string is not read as a comment.
     let masked = crate::parser::strip_rust_string_literals(source);
     for comment in crate::parser::extract_rust_comments(&masked) {
-        let Some(parts) = directive.captures(&comment.text) else {
-            continue;
-        };
-        // Drop a trailing reason written after whitespace and `-`, `--` or `#`, leaving the comma-separated IDs.
-        let written_ids = reason.replace(&parts[1], "");
-        let ids = written_ids.split(',').map(str::trim);
-        // A list with an empty entry, such as a bare `=` or a trailing comma, is malformed, so the comment gets no warning at all.
-        if ids.clone().any(str::is_empty) {
-            continue;
-        }
-        for id in ids {
-            if rule_id.is_match(id)
-                && !builtin.contains(id)
-                && !config.custom_rules.iter().any(|rule| rule.id == id)
-            {
-                diagnostics.push(RunDiagnostic {
-                    diagnostic_type: "suppression-unknown-rule".to_string(),
-                    message: format!("Unknown gruff rule ID {id:?} in suppression comment."),
-                    file_path: Some(path.to_string()),
-                    line: Some(comment.line),
-                    invalidates_run: Some(false),
-                });
+        // Within a block comment, report a typo on the line containing that directive.
+        for (offset, line) in comment.lines(&masked).enumerate() {
+            let Some(parts) = directive.captures(line) else {
+                continue;
+            };
+            // Drop a trailing reason written after whitespace and `-`, `--` or `#`, leaving the comma-separated IDs.
+            let written_ids = reason.replace(&parts[1], "");
+            let ids = written_ids.split(',').map(str::trim);
+            // A list with an empty entry, such as a bare `=` or a trailing comma, is malformed, so skip this directive line.
+            if ids.clone().any(str::is_empty) {
+                continue;
+            }
+            // One directive can request several rules. Check each ID against the active rule catalogue.
+            for id in ids {
+                // A well-formed ID absent from the built-in and custom rules gets a warning at its source line.
+                if rule_id.is_match(id)
+                    && !builtin.contains(id)
+                    && !config.custom_rules.iter().any(|rule| rule.id == id)
+                {
+                    diagnostics.push(RunDiagnostic {
+                        diagnostic_type: "suppression-unknown-rule".to_string(),
+                        message: format!("Unknown gruff rule ID {id:?} in suppression comment."),
+                        file_path: Some(path.to_string()),
+                        line: Some(comment.line + offset),
+                        invalidates_run: Some(false),
+                    });
+                }
             }
         }
     }
     diagnostics
+}
+
+/// Return the pattern matching the rule list in a Gruff disable directive.
+fn gruff_disable_directive() -> &'static Regex {
+    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
+    DIRECTIVE.get_or_init(|| {
+        Regex::new(r"(?i)\bgruff\s*:\s*disable(?:-next|-file)?\s*=([^\r\n]*)")
+            .expect("literal directive pattern")
+    })
 }
 
 /// Reason on each inline audit row; every port publishes these exact words (FAMILY-CONTRACT.md section 13c).

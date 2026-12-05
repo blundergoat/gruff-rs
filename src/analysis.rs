@@ -618,7 +618,6 @@ fn collect_report_inputs(
     diff_filter: Option<&ResolvedDiffFilter>,
 ) -> Result<ReportInputs, String> {
     let analysed_paths = analysed_display_paths(&discovery.files);
-    // Decided before the coverage moves into analysis; a narrowed scan cannot prove a reviewed finding is gone.
     let whole_project = coverage.covers_whole_project(project_root, &options.paths);
     let (findings, function_blocks_by_file) =
         analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
@@ -838,7 +837,7 @@ type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
 /// `project_root` and `options` locate the baseline; applying it can drop entries from `findings` and sets `baseline_status` on the rest.
 /// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
 /// `diagnostics` gains one `baseline-collision` entry per collision.
-/// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
+/// Set `whole_project` for a full scan. Missing findings count as resolved only when diagnostics also confirm that the source checks completed.
 ///
 /// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
 /// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
@@ -858,7 +857,7 @@ fn resolve_run_baseline(
         findings,
         &position,
         excluded_identities,
-        whole_project,
+        whole_project && ProjectCoverage::sources_complete(diagnostics),
     )?;
     let (report, deltas, collisions) = baseline::split_baseline_resolution(resolution);
     diagnostics.extend(baseline::collision_diagnostics(&collisions));

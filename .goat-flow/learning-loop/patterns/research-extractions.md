@@ -6,7 +6,7 @@ last_reviewed: 2026-05-16
 ## Pattern: Convergent Finding Matrix
 
 **Context:** Use this when several peer studies need to become durable project direction rather than loose scratchpad notes.
-**Approach:** List every study finding exactly once, then group them into convergent themes with source projects, strength, compatibility flags, and route. The local M24 synthesis matrix was the example.
+**Approach:** List every study finding exactly once, then group them into convergent themes with source projects, strength, compatibility flags, and route.
 
 ## Pattern: Compatibility-First Adoption Routing
 

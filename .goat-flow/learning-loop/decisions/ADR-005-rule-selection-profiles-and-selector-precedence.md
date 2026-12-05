@@ -24,14 +24,8 @@ instead of named threshold bands.
 
 ## Context
 
-The M24 matrix records convergent rule-selection evidence from Ruff, Biome,
-Clippy, RuboCop, and SwiftLint:
-
-- Ruff: local M24 study notes
-- Biome: local M24 study notes
-- Clippy: local M24 study notes
-- RuboCop: local M24 study notes
-- SwiftLint: local M24 study notes
+The M24 review found convergent rule-selection evidence from Ruff, Biome,
+Clippy, RuboCop, and SwiftLint.
 
 Ruff provides the strongest precedent for selector specificity. Biome and
 SwiftLint provide the clearest one-shot `only`/`skip` and tier behavior.

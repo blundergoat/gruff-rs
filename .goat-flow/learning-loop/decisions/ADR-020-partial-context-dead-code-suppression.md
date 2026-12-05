@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-06-11
 **Author(s):** Codex, on user-delegated implementation
-**Ticket/Context:** 0.4.0 M01, scope-dependent dead-code false positives; audit evidence in the local 2026-06-10 sibling audit.
+**Ticket/Context:** 0.4.0 M01, scope-dependent dead-code false positives.
 
 ## Decision
 

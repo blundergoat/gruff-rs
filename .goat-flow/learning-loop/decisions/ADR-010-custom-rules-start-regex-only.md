@@ -23,12 +23,8 @@ would expose gruff's AST/source model as a public contract.
 
 ## Context
 
-The M24 matrix records convergent custom-rule evidence from SwiftLint, Semgrep,
-and PMD:
-
-- SwiftLint: local M24 study notes
-- Semgrep: local M24 study notes
-- PMD: local M24 study notes
+The M24 review found convergent custom-rule evidence from SwiftLint, Semgrep,
+and PMD.
 
 SwiftLint shows that regex custom rules are portable and useful. Semgrep shows
 that full semantic pattern matching is powerful but represents a much larger

@@ -1,6 +1,7 @@
 //! Safety-rationale helpers preserve nearby comments for unsafe-block rules.
-//! The line analyzer resolves case-insensitive markers through the contiguous comment
-//! prelude, then decides whether the combined rationale explains enough.
+//!
+//! An unsafe block can use a nearby SAFETY comment across attributes. Intervening executable code breaks that connection.
+//! Preserve the explanation across consecutive comment lines so the check can distinguish a bare marker from a reason.
 
 const SAFETY_MARKER: &[u8] = b"SAFETY:";
 /// Lines read inside an opened `unsafe {` block for a rationale written as its first comment.
@@ -17,20 +18,22 @@ const SAFETY_RATIONALE_LOOKAHEAD_LINES: usize = 2;
 /// Otherwise returns a nearby marker's text joined with its continuation comment lines in source order.
 /// A marker with no rationale text gives `Some` of an empty string, which `is_weak_safety_rationale` rates weak, unlike `None`.
 pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) -> Option<String> {
+    // Prefer an explanation attached directly to the unsafe code.
+    if let Some(rationale) = safety_rationale_in_comment(lines[line_index]) {
+        return Some(rationale);
+    }
     let mut prelude = SafetyPreludeScanner::default();
-
-    // Walk toward the marker so continuation comments can be restored to source order.
-    for candidate_index in (0..=line_index).rev() {
+    let mut candidates = (0..line_index).rev().peekable();
+    while let Some(candidate_index) = candidates.next() {
         let line = lines[candidate_index];
-
-        // The string masker keeps a same-line literal from posing as a rationale comment.
-        if candidate_index == line_index {
-            if let Some(rationale) = safety_rationale_in_comment(line) {
-                return Some(rationale);
+        // An outer attribute belongs to its item even when its token tree spans lines.
+        if line.trim_end().ends_with(']') && !is_rust_attribute_line(line) {
+            // Skip these lines only when they form one complete outer attribute.
+            if let Some(start) = multiline_attribute_start(lines, candidate_index) {
+                while candidates.next_if(|&index| index >= start).is_some() {}
+                continue;
             }
-            continue;
         }
-
         match prelude.scan_line(line) {
             SafetyPreludeStep::Found(rationale) => return Some(rationale),
             SafetyPreludeStep::Continue => {}
@@ -40,6 +43,19 @@ pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) ->
 
     // A rationale written as the first comment inside the opened block explains it just as well.
     forward_safety_rationale(lines, line_index)
+}
+
+/// Return the first line of a complete outer attribute in `lines` ending on `end`.
+fn multiline_attribute_start(lines: &[&str], end: usize) -> Option<usize> {
+    use syn::parse::Parser;
+    let start = (0..end)
+        .rev()
+        .take_while(|&i| !lines[i].trim_end().ends_with([';', '}']))
+        .find(|&i| lines[i].trim_start().starts_with("#["))?;
+    let attrs = syn::Attribute::parse_outer
+        .parse_str(&lines[start..=end].join("\n"))
+        .ok()?;
+    (attrs.len() == 1).then_some(start)
 }
 
 /// Read the first lines inside an `unsafe {` that the unsafe line opens, stopping at the first line not starting with `//` or `/*`.

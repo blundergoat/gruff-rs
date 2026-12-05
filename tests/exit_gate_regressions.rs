@@ -57,6 +57,7 @@ fn hook_checks_source_bytes_and_suppression_ids() {
         root.path().join("good.rs"),
         "//! Probe.\n// gruff: disable=complexity.npath, docs.missing-retun-doc, docs.missing-return-doc -- fixture\n\
          // gruff: disable=docs.malformed-list, -- invalid list fixture\n\
+         /*\n gruff: disable=docs.missing-return-doc\n gruff: disable=docs.block-typo */\n\
          pub const DECOY: &str = \"// gruff: disable=docs.decoy-rule\";\n",
     )
     .expect("source");
@@ -66,7 +67,11 @@ fn hook_checks_source_bytes_and_suppression_ids() {
         .into_iter()
         .filter(|note| note["type"] == "suppression-unknown-rule")
         .collect();
-    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings.len(), 3);
+    assert!(warnings.iter().any(|note| note["line"] == 6
+        && note["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("docs.block-typo"))));
     assert!(warnings
         .iter()
         .all(|note| note["severity"] == "warning" && note["file"] == "good.rs"));

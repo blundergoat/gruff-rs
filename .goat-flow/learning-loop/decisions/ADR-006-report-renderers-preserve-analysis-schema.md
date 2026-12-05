@@ -22,16 +22,8 @@ underlying data.
 
 ## Context
 
-The M24 matrix records convergent renderer evidence from Ruff, Biome, Detekt,
-PMD, RuboCop, Semgrep, and golangci-lint:
-
-- Ruff: local M24 study notes
-- Biome: local M24 study notes
-- Detekt: local M24 study notes
-- PMD: local M24 study notes
-- RuboCop: local M24 study notes
-- Semgrep: local M24 study notes
-- golangci-lint: local M24 study notes
+The M24 review found convergent renderer evidence from Ruff, Biome, Detekt,
+PMD, RuboCop, Semgrep, and golangci-lint.
 
 The projects consistently model SARIF and CI formats as reporter/emitter
 surfaces, not as the analyzer's native JSON output. M19 already sketched a SARIF

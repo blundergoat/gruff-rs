@@ -346,7 +346,8 @@ fn missing_doc_contract_request(block: &FunctionBlock) -> String {
     if gives_value {
         wanted.push("what it returns".to_string());
     }
-    if block.returns_result {
+    // Ask for an error explanation only when the result type admits an error.
+    if block.returns_result && !block.infallible_error {
         wanted.push("when it returns an error".to_string());
     }
     match wanted.split_last() {
@@ -471,6 +472,7 @@ fn return_doc_kind(
         returned
     };
     let kind = match output {
+        Some(syn::Type::Never(_)) if block.returns_result => return None,
         Some(syn::Type::Never(_)) => ReturnDocKind::Never,
         None => ReturnDocKind::Unit,
         Some(output) if is_empty_type(output) => ReturnDocKind::Unit,
@@ -484,7 +486,8 @@ fn return_doc_kind(
 /// `returns_result` marks a unit success value, which prose naming the `Ok` value, such as "Returns `Ok(())` once saved", also documents.
 /// Returns true when the prose explains that the function returns unit, returns `Ok` or never returns, as applicable.
 fn describes_no_return(text: &str, kind: ReturnDocKind, returns_result: bool) -> bool {
-    let normalized = normalized_contract_text(text);
+    // Preserve the unit literal before prose normalization drops punctuation.
+    let normalized = normalized_contract_text(&text.replace("()", " unit "));
     let phrases: &[&str] = match kind {
         ReturnDocKind::Never => &["never returns", "does not return"],
         ReturnDocKind::Unit | ReturnDocKind::Value => &[

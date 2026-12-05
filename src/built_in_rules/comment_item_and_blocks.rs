@@ -772,12 +772,20 @@ pub(crate) fn rust_function_blocks(ast: &syn::File, source: &str) -> Vec<Functio
         .any(|block| block.ignore_comment_line.is_some())
     {
         // A line that starts with // can still be inside a string or a block comment.
-        let comments = extract_rust_comments(&strip_rust_string_literals(source));
+        let masked = strip_rust_string_literals(source);
+        let masked_lines: Vec<_> = masked.lines().collect();
+        let reasons: std::collections::BTreeSet<_> = extract_rust_comments(&masked)
+            .into_iter()
+            .filter(|comment| {
+                let lexeme = &masked[comment.span.clone()];
+                lexeme.starts_with("//")
+                    && masked_lines[comment.line - 1].trim_start() == lexeme.trim_end_matches('\r')
+            })
+            .map(|comment| comment.line)
+            .collect();
         for block in &mut blocks {
             if let Some(line) = block.ignore_comment_line.take() {
-                block.ignore_without_reason = comments
-                    .binary_search_by_key(&line, |comment| comment.line)
-                    .is_err();
+                block.ignore_without_reason = !reasons.contains(&line);
             }
         }
     }

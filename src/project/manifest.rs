@@ -1,6 +1,7 @@
 //! Summarise the scanned project's `Cargo.toml` as part of the project evidence that project rules read.
 //!
-//! The summary keeps the manifest's package line, name, description and license, plus every dependency with its section and declaration line.
+//! The summary keeps the manifest's package line, name, description and license, plus every dependency with its section and approximate declaration line.
+//! A nested dependency table such as `[dependencies.foo]` can fall back to line 1.
 //! Dependencies come from the top-level dependency tables and from each target-specific table under `target`.
 //! A missing, unreadable or invalid manifest gives no summary, and a failed read or parse is recorded as a run diagnostic.
 

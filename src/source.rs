@@ -81,6 +81,17 @@ pub(crate) struct ProjectCoverage {
 }
 
 impl ProjectCoverage {
+    /// Return true when `diagnostics` contain no failures or skipped files that could still hold a reviewed finding.
+    pub(crate) fn sources_complete(diagnostics: &[RunDiagnostic]) -> bool {
+        !diagnostics.iter().any(|note| {
+            note.is_failure()
+                || matches!(
+                    note.diagnostic_type.as_str(),
+                    "read-error" | "bounded-deep-scan"
+                )
+        })
+    }
+
     /// Reports whether the scan saw only part of the project's Rust files or failed to parse a selected input.
     ///
     /// An incomplete parse always counts as partial; otherwise an empty analysed set does not.

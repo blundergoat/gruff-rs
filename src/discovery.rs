@@ -170,9 +170,53 @@ pub(crate) fn collect_directory_sources(
     session: &DiscoverySession<'_>,
     files: &mut Vec<SourceFile>,
 ) {
-    let include_ignored = session.options.include_ignored;
-    let builder = directory_walk_builder(absolute, session, include_ignored);
+    // A directory with no links in its path needs only the ordinary ignore checks.
+    if !absolute.ancestors().any(Path::is_symlink) {
+        walk_directory_sources(absolute, session, false, files);
+        return;
+    }
+    let (Ok(real), Ok(root)) = (absolute.canonicalize(), session.project_root.canonicalize())
+    else {
+        return;
+    };
+    let Ok(relative) = real.strip_prefix(root) else {
+        return;
+    };
+    let real = session.project_root.join(relative);
+    // Check the typed alias first. A file must pass Git and config exclusions under both its alias and its real path.
+    let mut aliases = Vec::new();
+    walk_directory_sources(absolute, session, true, &mut aliases);
+    let admitted: BTreeSet<PathBuf> = aliases
+        .iter()
+        .filter_map(|file| {
+            file.absolute_path
+                .strip_prefix(absolute)
+                .ok()
+                .map(|relative| real.join(relative))
+        })
+        .collect();
+    // When the alias admits no files, the scan can skip the real directory entirely.
+    if !admitted.is_empty() {
+        let mut resolved = Vec::new();
+        walk_directory_sources(&real, session, false, &mut resolved);
+        files.extend(
+            resolved
+                .into_iter()
+                .filter(|file| admitted.contains(&file.absolute_path)),
+        );
+    }
+}
 
+/// Append files under `absolute` admitted by the Git and config policy in `session` to `files`.
+/// Set `follow_target` to walk the links explicitly named in an alias operand. Returns unit.
+fn walk_directory_sources(
+    absolute: &Path,
+    session: &DiscoverySession<'_>,
+    follow_target: bool,
+    files: &mut Vec<SourceFile>,
+) {
+    let include_ignored = session.options.include_ignored;
+    let builder = directory_walk_builder(absolute, session, include_ignored, follow_target);
     let outer_filters = DiscoveryFilters {
         project_root: session.project_root,
         config: session.config,
@@ -200,11 +244,13 @@ pub(crate) fn collect_directory_sources(
 /// `absolute` is the requested directory, and `session` supplies the project root and config.
 /// `include_ignored` turns off `.ignore`, `.gitignore` and Git exclude files. Only in-project ignore files apply.
 ///
+/// With `follow_target`, follow directory links only on the route to the operand.
 /// Returns the configured builder, whose entry filter runs `should_descend` on each entry below the walk root that the ignore rules keep.
 fn directory_walk_builder(
     absolute: &Path,
     session: &DiscoverySession<'_>,
     include_ignored: bool,
+    follow_target: bool,
 ) -> WalkBuilder {
     let filter_root = session.project_root.to_path_buf();
     let filter_config = session.config.clone();
@@ -220,6 +266,7 @@ fn directory_walk_builder(
     let mut builder = WalkBuilder::new(walk_root);
     builder
         .hidden(false)
+        .follow_links(follow_target)
         .parents(false)
         .ignore(!include_ignored)
         .git_ignore(!include_ignored)
@@ -227,8 +274,12 @@ fn directory_walk_builder(
         .git_exclude(!include_ignored)
         .filter_entry(move |entry| {
             // Read ancestor ignore files on the route to a typed subdirectory without scanning that directory's siblings.
-            if !entry.path().starts_with(&requested) {
-                return requested.starts_with(entry.path());
+            if !entry.path().starts_with(&requested) && !requested.starts_with(entry.path()) {
+                return false;
+            }
+            // Follow only links explicitly present in the operand, never links found under the target.
+            if follow_target && !requested.starts_with(entry.path()) && entry.path().is_symlink() {
+                return false;
             }
             let filters = DiscoveryFilters {
                 project_root: &filter_root,
