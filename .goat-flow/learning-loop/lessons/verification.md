@@ -1,7 +1,18 @@
 ---
 category: verification
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 ---
+
+## Lesson: Check hidden flag names in visible option descriptions
+
+**Created:** 2026-12-06
+**Decision changed:** Check the rendered help for hidden flag names when documenting an option that depends on one.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**Prevention:** Describe the prerequisite in terms the CLI already uses. The visible `--diff` help can explain the unsafe-Git opt-in and direct users to `--diff-patch` for a supplied patch.
+
+Clap hid the opt-in's own option row, but its name appeared in the new description of `--diff`. The option-description check passed. The existing visibility assertion in `src/tests/scenarios/diff/cli.rs` (search: `diff_flags_accept_changed_region_forms`) caught it.
 
 ## Lesson: New Rules Need A Deep Scan Against An External Repo Before Shipping
 

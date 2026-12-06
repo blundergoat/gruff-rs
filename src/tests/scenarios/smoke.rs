@@ -133,7 +133,7 @@ pub(crate) fn block_findings_anchor_on_the_item_not_the_blank_line_above_it() {
     let dir = tempdir().expect("tempdir");
     let rust_file = dir.path().join("anchors.rs");
 
-    // Two items separated by a blank line, the layout every Rust file uses. Before M07's repair the prefix
+    // Two items separated by a blank line, the layout every Rust file uses. The old prefix
     // walk crossed that separator and reported the blank line, which belongs to the function above.
     let source = r#"pub fn first() -> usize {
     1

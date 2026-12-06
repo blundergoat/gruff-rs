@@ -186,7 +186,7 @@ fn hook_exit_code(payload: &str, args: &HookArgs) -> u8 {
         return 0;
     };
 
-    // A consumer may ask for any caveat to stop the edit, which is the only way a warning becomes blocking.
+    // The opt-in gate counts informational notices and warnings alike.
     if args.fail_on_diagnostics
         && parsed["diagnostics"]
             .as_array()
@@ -1005,16 +1005,25 @@ fn hook_suppressions(suppressions: &[SuppressionSummary]) -> Vec<Value> {
 /// Project the run's diagnostics into hook diagnostic rows, giving each an explicit severity.
 ///
 /// `diagnostics` are the run's diagnostics, consumed in order.
-/// Returns one row per diagnostic. The same classification that determines exit status selects `warning` or `fatal`.
+/// Returns one row per diagnostic, classifying failures as fatal and routine scope notices as informational.
 /// A row carries `invalidatesRun` only when the diagnostic sets it.
 fn hook_diagnostics(diagnostics: Vec<RunDiagnostic>) -> Vec<Value> {
     diagnostics
         .into_iter()
         .map(|diagnostic| {
+            let severity = if diagnostic.is_failure() {
+                "fatal"
+            } else if matches!(
+                diagnostic.diagnostic_type.as_str(),
+                "partial-context-rule-suppressed" | "patch-filter"
+            ) {
+                "info"
+            } else {
+                "warning"
+            };
             let mut value = json!({
                 "type": diagnostic.diagnostic_type,
-                // A budget note can accompany a valid scan. A fatal diagnostic means the scan cannot support a decision.
-                "severity": if diagnostic.is_failure() { "fatal" } else { "warning" },
+                "severity": severity,
                 "message": diagnostic.message,
                 "file": diagnostic.file_path,
                 "line": diagnostic.line,

@@ -8,6 +8,8 @@
 
 ### Changed
 
+- `hook` marks `partial-context-rule-suppressed` and `patch-filter` as `info`. Both still count toward `--fail-on-diagnostics`.
+- Every visible command-line option now has a description in `--help`.
 - `docs.missing-return-doc` checks unit and diverging returns and unit success values in `Result`; prose such as "Returns `Ok(())` once saved" documents a unit success value. The ripgrep scan went from 384 to 498 findings for this rule, an increase of 114. Set `rules.docs.missing-return-doc.options.everyCallable: false` to skip these checks and keep the narrower public value-return check.
   - Its messages name the kind of return left undocumented, and a `->` in a function body, such as a nested function's, no longer makes a unit function count as returning a value.
 - `docs.weak-safety-rationale` also reports short or vague SAFETY comments on `unsafe impl` blocks.

@@ -343,7 +343,7 @@ pub(crate) fn composite_score(pillars: &[PillarScore]) -> Option<f64> {
         .filter_map(|pillar| pillar.score)
         .collect();
     // No pillar had an opinion, so there is no composite. Returning 100.0 here is what let an empty
-    // directory grade A before the M06 break.
+    // directory grade A before the scoring change.
     if scored.is_empty() {
         None
     } else {

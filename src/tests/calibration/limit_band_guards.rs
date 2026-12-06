@@ -1,4 +1,4 @@
-//! Precision-floor M14: size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size
+//! Size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size
 //! and complexity findings in two bands`), complexity is counted on the syntax tree, trait default methods and
 //! closures assigned to `const` items are measured, and file length reads Rust source only.
 

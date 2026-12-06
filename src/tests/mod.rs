@@ -9,12 +9,12 @@ use tempfile::tempdir;
 
 mod calibration;
 mod config_and_selectors;
-mod m06_contract;
 mod parser;
 mod project_tests;
 mod renderers;
 mod rule_behaviours;
 mod scenarios;
+mod scoring_contract;
 
 pub(crate) use calibration::*;
 

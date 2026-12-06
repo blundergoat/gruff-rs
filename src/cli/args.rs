@@ -16,13 +16,16 @@ pub(crate) struct AnalyseArgs {
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
+    /// Load project settings from this configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// Use built-in settings without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
     /// Override paired deep Rust-analysis limits, or disable the budget.
     #[arg(long, value_name = "LINES:BYTES|off")]
     pub(crate) deep_scan_budget: Option<DeepScanBudgetOverride>,
+    /// Choose how to display the analysis results.
     #[arg(long, default_value = "text")]
     pub(crate) format: OutputFormat,
     /// Severity gate. Defaults to `advisory`. Falls back to
@@ -37,6 +40,8 @@ pub(crate) struct AnalyseArgs {
     /// Include paths ignored by Git ignore files or built-in default dirs; config `paths.ignore` and VCS internals remain blocked.
     #[arg(long)]
     pub(crate) include_ignored: bool,
+    /// Limit findings to changes in the working tree, staged or unstaged edits, or changes since a Git ref.
+    /// Requires the unsafe-Git opt-in. To supply a patch directly, use `--diff-patch`.
     #[arg(
         long,
         value_name = "MODE",
@@ -55,8 +60,10 @@ pub(crate) struct AnalyseArgs {
     /// Changed-region scope: symbol or hunk.
     #[arg(long, default_value = "symbol")]
     pub(crate) changed_scope: ChangedScope,
+    /// Limit findings to changes in a unified patch. Use `-` to read the patch from standard input.
     #[arg(long, value_name = "PATH", conflicts_with = "diff")]
     pub(crate) diff_patch: Option<PathBuf>,
+    /// Record this run's finding count and score in the JSON history file.
     #[arg(long)]
     pub(crate) history_file: Option<PathBuf>,
     /// Apply a baseline file, defaulting to gruff-baseline.json when no path is provided.
@@ -124,13 +131,16 @@ pub(crate) struct HookArgs {
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
+    /// Load project settings from this configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// Use built-in settings without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
     /// Override paired deep Rust-analysis limits, or disable the budget.
     #[arg(long, value_name = "LINES:BYTES|off")]
     pub(crate) deep_scan_budget: Option<DeepScanBudgetOverride>,
+    /// Emit the hook result as JSON.
     #[arg(long, default_value = "json")]
     pub(crate) format: HookFormat,
     /// Emit gruff.hook.v2 capability metadata and do not scan.
@@ -178,12 +188,16 @@ pub(crate) struct ReportArgs {
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
+    /// Choose the report format.
     #[arg(long, default_value = "html")]
     pub(crate) format: ReportFormat,
+    /// Write the report to this file. By default the report goes to standard output.
     #[arg(long)]
     pub(crate) output: Option<PathBuf>,
+    /// Load project settings from this configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// Use built-in settings without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
     /// Override paired deep Rust-analysis limits, or disable the budget.
@@ -204,10 +218,13 @@ pub(crate) struct ReportArgs {
 #[derive(Args, Debug)]
 #[command(help_template = SUBCOMMAND_HELP_TEMPLATE)]
 pub(crate) struct DashboardArgs {
+    /// Bind the dashboard server to this host.
     #[arg(long, default_value = "127.0.0.1")]
     pub(crate) host: String,
+    /// Listen for dashboard requests on this port.
     #[arg(long, default_value_t = 8766)]
     pub(crate) port: u16,
+    /// Set the directory the dashboard scans by default and the boundary for requested scans.
     #[arg(long, default_value = ".")]
     pub(crate) project_root: PathBuf,
     /// Default paired deep Rust-analysis limits for dashboard scans, or disable the budget.
@@ -223,13 +240,16 @@ pub(crate) struct ListRulesArgs {
     /// flat catalogue.
     #[arg(value_name = "rule_id")]
     pub(crate) rule_id: Option<String>,
+    /// Choose how to display the rule catalogue, selector matches or a single rule.
     #[arg(long, default_value = "text")]
     pub(crate) format: RuleListFormat,
     /// Preview the rules matched by one exact id, dotted prefix, or pillar selector.
     #[arg(long)]
     pub(crate) selector: Option<String>,
+    /// Load custom rules from this project configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// List rules without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
 }
@@ -240,13 +260,16 @@ pub(crate) struct SummaryArgs {
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
+    /// Load project settings from this configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// Use built-in settings without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
     /// Override paired deep Rust-analysis limits, or disable the budget.
     #[arg(long, value_name = "LINES:BYTES|off")]
     pub(crate) deep_scan_budget: Option<DeepScanBudgetOverride>,
+    /// Choose how to display the scan summary.
     #[arg(long, default_value = "text")]
     pub(crate) format: SummaryFormat,
     /// How many top rules and file offenders to list.
@@ -269,10 +292,13 @@ pub(crate) struct CheckIgnoreArgs {
     /// Paths to test against gruff's ignore policy. No analysis is run.
     #[arg(value_name = "paths", required = true)]
     pub(crate) paths: Vec<PathBuf>,
+    /// Choose how to display the ignore decision for each path.
     #[arg(long, default_value = "text")]
     pub(crate) format: CheckIgnoreFormat,
+    /// Load project settings from this configuration file.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
+    /// Use built-in settings without loading the project configuration file.
     #[arg(long, conflicts_with = "config")]
     pub(crate) no_config: bool,
 }

@@ -48,3 +48,15 @@ bash scripts/publish-crates.sh
 3. Replace the release notes. The workflow publishes the release with GitHub's generated notes (`--generate-notes`),
    so swap in the curated notes with `gh release edit vX.Y.Z --notes-file <notes.md>`.
 4. Confirm the published version with `cargo install gruff-rs --locked --version X.Y.Z` in a clean directory.
+
+## Verify the published archive before documenting the prebuilt install
+
+Use a fresh Rust project with a `src/main.rs`, a README and no Gruff config or baseline. With `cargo-binstall` installed, replace `X.Y.Z` with the published version and run these commands from the project root.
+
+```bash
+cargo binstall gruff-rs@X.Y.Z --strategies crate-meta-data --root ./.cargo-tools
+./.cargo-tools/bin/gruff-rs summary .
+./.cargo-tools/bin/gruff-rs --version
+```
+
+The `crate-meta-data` strategy uses the archive URL declared by the published crate. Check that the installer reports the matching `blundergoat/gruff-rs` release archive and that the installed binary prints the requested version. Restore the prebuilt Install example in the README only after the first summary exits 0, scans the sample, and leaves the project without a Gruff config or baseline.

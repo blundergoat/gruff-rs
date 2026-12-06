@@ -705,7 +705,7 @@ fn discover_paths(root: &Path, paths: &[&str], include_ignored: bool) -> Discove
     )
 }
 
-/// FAMILY-CONTRACT.md section 7 (precision-floor M04): copied, built and minified code is skipped at any depth and in any
+/// FAMILY-CONTRACT.md section 7: copied, built and minified code is skipped at any depth and in any
 /// ASCII case even under a governing .gitignore, and each skip is listed with its lowercase pattern.
 #[test]
 pub(crate) fn third_party_classes_skip_whatever_the_gitignore_says() {

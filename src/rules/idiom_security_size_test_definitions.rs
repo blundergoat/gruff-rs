@@ -148,7 +148,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
             "Flags GitHub event values interpolated directly into workflow or composite-action shell steps.",
         )
     },
-    // M02's blind repair measured 1/1 right, but fewer than ten findings; keep opt-in.
+    // Blind validation measured 1/1 right, but fewer than ten findings; keep opt-in.
     RuleDefinition {
         default_enabled: false,
         ..rule_definition!(
@@ -389,7 +389,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         }],
         related: &[],
     ),
-    // M02's blind repair measured 9/9 right, but fewer than ten findings; keep opt-in.
+    // Blind validation measured 9/9 right, but fewer than ten findings; keep opt-in.
     RuleDefinition {
         default_enabled: false,
         ..rule_definition!(

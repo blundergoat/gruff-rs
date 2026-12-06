@@ -180,13 +180,9 @@ fn hook_baseline_fail_on_new_blocks_a_sensitive_finding_no_baseline_can_review()
     assert_eq!(findings[0]["baselineStatus"], "notEligible");
 }
 
-/// A hook run publishes informational diagnostics as warnings, never as fatal, and still exits 0.
-///
-/// `.goat-flow/hooks/gruff/feedback.mjs` runs `hook --format json <file>` after each edit and reports any fatal row as
-/// `analyzer-failed`, dropping the findings. A one-file scan of a larger project always emits `partial-context-rule-suppressed`,
-/// and a `--changed-ranges` run always emits `patch-filter`; neither sets `invalidatesRun`.
+/// Returns unit after checking hook severity, retained findings and the opt-in diagnostic exit.
 #[test]
-fn hook_publishes_informational_diagnostics_as_warnings() {
+fn hook_reports_scope_notices_as_info_and_budget_limits_as_warnings() {
     let project = unwrap_project();
     let root = project.path();
     fs::write(root.join("src/other.rs"), "/// Other.\npub fn other() {}\n").expect("other");
@@ -194,25 +190,38 @@ fn hook_publishes_informational_diagnostics_as_warnings() {
         (
             "hook --format json src/lib.rs --no-config",
             "partial-context-rule-suppressed",
+            "info",
         ),
         (
             "hook src/lib.rs --no-config --changed-ranges 2-2 --changed-scope hunk",
             "patch-filter",
+            "info",
+        ),
+        (
+            "hook src/lib.rs --no-config --deep-scan-budget 1:10",
+            "bounded-deep-scan",
+            "warning",
         ),
     ];
-    for (command, informational) in cases {
+    for (command, kind, severity) in cases {
         let output = run(root, command);
         assert_eq!(output.status.code(), Some(0), "{command}");
-        assert!(!rows(&output, "findings").is_empty(), "{command}");
         let diagnostics = rows(&output, "diagnostics");
-        let severities: Vec<(&Value, &Value)> = diagnostics
-            .iter()
-            .map(|row| (&row["type"], &row["severity"]))
-            .collect();
-        let expected = (&Value::from(informational), &Value::from("warning"));
-        assert!(severities.contains(&expected), "{command}: {severities:?}");
-        let fatal = severities.iter().any(|(_, severity)| *severity == "fatal");
-        assert!(!fatal, "{command}: {severities:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|row| row["type"] == kind && row["severity"] == severity),
+            "{command}: {diagnostics:?}"
+        );
+        let findings = rows(&output, "findings");
+        if severity == "info" {
+            assert!(!findings.is_empty(), "{command}");
+        }
+
+        let gated = run(root, &format!("{command} --fail-on-diagnostics"));
+        assert_eq!(gated.status.code(), Some(1), "{command}");
+        assert_eq!(rows(&gated, "diagnostics"), diagnostics);
+        assert_eq!(rows(&gated, "findings"), findings);
     }
 }
 
