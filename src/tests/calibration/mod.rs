@@ -1,3 +1,9 @@
+//! Rule calibration tests: each case checks whether a rule fires on its positive sample and on its negative sample.
+//!
+//! The helpers build a skeleton crate (README, `Cargo.toml`, `Cargo.lock`, `src/lib.rs`) and a `.gruff-rs.yaml` that enables one rule.
+//! For rules with advice terms, each finding's remediation must name them and must not suggest `paths.ignore` or raising the limit.
+//! The file also checks that a JSON report carries its schema version.
+
 use super::*;
 
 #[test]
@@ -81,6 +87,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 /// Writes the calibration project skeleton into `root`: a `src/` directory, a README, and a Cargo manifest and lockfile naming `serde`.
 ///
 /// Replaces any of those files that already exist; panics when a directory or file cannot be written.
+/// Returns unit.
 pub(crate) fn calibration_baseline(root: &Path) {
     fs::create_dir_all(root.join("src")).expect("calibration src dir");
     fs::write(root.join("README.md"), "# Calibration\n").expect("calibration readme");
@@ -93,6 +100,7 @@ pub(crate) fn calibration_baseline(root: &Path) {
 /// Writes `content` as `src/lib.rs` under `root`, replacing any existing file.
 ///
 /// The `src/` directory must already exist, as `calibration_baseline` creates it; panics when the write fails.
+/// Returns unit.
 pub(crate) fn write_lib(root: &Path, content: &str) {
     fs::write(root.join("src/lib.rs"), content).expect("calibration lib");
 }
@@ -100,6 +108,7 @@ pub(crate) fn write_lib(root: &Path, content: &str) {
 /// Writes the calibration project skeleton into `root` and then `lib_content` as its `src/lib.rs`.
 ///
 /// Panics when any of those writes fails.
+/// Returns unit.
 pub(crate) fn baseline_with_lib(root: &Path, lib_content: &str) {
     calibration_baseline(root);
     write_lib(root, lib_content);
@@ -192,11 +201,12 @@ pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, bool) {
     (positive_fired, negative_fired)
 }
 
-/// Keep M02 advice actionable without changing the calibration detection controls.
+/// Check that a rule's findings in a calibration run carry actionable remediation advice.
 ///
 /// For a `rule_id` with a known advice term list, every finding of that rule in `report` must have remediation containing each term.
 /// That remediation must also avoid the text `paths.ignore` and the phrase raise the limit; a missing remediation counts as empty.
 /// Any violation panics, and a `rule_id` with no term list is not checked at all.
+/// Returns unit.
 fn assert_m02_advice(rule_id: &str, report: &AnalysisReport) {
     let advice_terms: &[&str] = match rule_id {
         "modernisation.manual-contains" => &["contains"],
@@ -232,6 +242,7 @@ fn assert_m02_advice(rule_id: &str, report: &AnalysisReport) {
 /// Writes a `.gruff-rs.yaml` into `root` that declares `SCHEMA_VERSION` and enables the rule `rule_id`.
 ///
 /// Replaces any existing config there; panics when the write fails.
+/// Returns unit.
 fn write_calibration_config(root: &Path, rule_id: &str) {
     fs::write(
         root.join(".gruff-rs.yaml"),

@@ -30,8 +30,8 @@ pub(crate) fn has_doc_attr(attrs: &[syn::Attribute]) -> bool {
 
 /// Detects an `ignore` attribute that gives no reason for skipping a test.
 ///
-/// `attrs` is the attribute list of the function being checked.
-/// Returns true when any `ignore` is bare, has empty parentheses, or sets a value other than a string literal with non-blank text.
+/// `attrs` are the function's parsed attributes.
+/// Returns true when an `ignore` is bare, has empty parentheses, or sets a value other than a non-blank string.
 /// Parentheses holding any tokens count as a reason, and false is returned when no `ignore` attribute is present.
 pub(crate) fn has_ignore_without_reason(attrs: &[syn::Attribute]) -> bool {
     attrs
@@ -48,6 +48,33 @@ pub(crate) fn has_ignore_without_reason(attrs: &[syn::Attribute]) -> bool {
                 _ => true,
             },
         })
+}
+
+/// Finds the plain `//` comment directly above an item's attributes that may give a reasonless `#[ignore]` its reason.
+/// The line is only a candidate: the caller confirms it against the file's lexed comments.
+///
+/// `attrs` are the item's parsed attributes, and `lines` holds the original file's lines.
+/// Returns the one-based line of the nearest nonempty comment in the unbroken run of plain `//` lines above the first attribute.
+/// Returns None when there are no attributes, code precedes the first attribute on its line, or no such comment exists.
+pub(crate) fn ignore_comment_candidate(attrs: &[syn::Attribute], lines: &[&str]) -> Option<usize> {
+    let start = attrs.first()?.span().start();
+    let (attribute_line, preceding) = lines.get(..start.line)?.split_last()?;
+    if !attribute_line
+        .chars()
+        .take(start.column)
+        .all(char::is_whitespace)
+    {
+        return None;
+    }
+    preceding
+        .iter()
+        .enumerate()
+        .rev()
+        .map_while(|(index, line)| {
+            let comment = line.trim_start().strip_prefix("//")?;
+            (!comment.starts_with(['/', '!'])).then_some((index + 1, comment))
+        })
+        .find_map(|(line, comment)| (!comment.trim().is_empty()).then_some(line))
 }
 
 /// Tells whether an identifier is one of the stock placeholder names `foo`, `bar`, `baz` or `qux`.

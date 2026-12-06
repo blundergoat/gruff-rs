@@ -1,3 +1,8 @@
+//! Advisory `modernisation.*` rules that suggest shorter Rust idioms for hand-written patterns.
+//!
+//! `analyse_modernisation_rules` masks string literals and comments in a file's source, then runs four rules over it.
+//! They suggest `.contains`, `strip_prefix`, `unwrap_or_default` and the `?` operator, and append advisory findings for the report.
+
 use super::*;
 
 pub(crate) static MANUAL_CONTAINS_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -7,11 +12,11 @@ pub(crate) static QUESTION_MARK_MATCH_OK_FIRST_REGEX: OnceLock<Regex> = OnceLock
 pub(crate) static QUESTION_MARK_MATCH_ERR_FIRST_REGEX: OnceLock<Regex> = OnceLock::new();
 pub(crate) static QUESTION_MARK_IF_LET_REGEX: OnceLock<Regex> = OnceLock::new();
 
-/// Entry point for the `modernisation.*` rules. Each rule scans the
-/// comment-stripped source to avoid matching inside string literals or
-/// doc comments.
+/// Entry point for the `modernisation.*` rules.
+/// Each rule scans the source with string literals and comments masked, so text inside them never matches.
 ///
 /// `file` is the file reported on, `source` its unmasked text, and each of the four rules appends what it finds to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_modernisation_rules(
     file: &SourceFile,
     source: &str,
@@ -30,6 +35,7 @@ pub(crate) fn analyse_modernisation_rules(
 ///
 /// `file` is the file reported on and `searchable` its text with string literals and comments masked.
 /// Each advisory finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_manual_contains(
     file: &SourceFile,
     searchable: &str,
@@ -66,6 +72,7 @@ fn manual_contains_match_is_valid(captures: &regex::Captures<'_>) -> bool {
 ///
 /// `file` is the file reported on and `searchable` its text with string literals and comments masked.
 /// Each advisory finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_manual_strip_prefix(
     file: &SourceFile,
     searchable: &str,
@@ -104,6 +111,7 @@ fn manual_strip_prefix_match_is_valid(captures: &regex::Captures<'_>) -> bool {
 ///
 /// `file` is the file reported on and `searchable` its text with string literals and comments masked.
 /// Each advisory finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_manual_unwrap_or_default(
     file: &SourceFile,
     searchable: &str,
@@ -140,6 +148,7 @@ fn manual_unwrap_or_default_match_is_valid(captures: &regex::Captures<'_>) -> bo
 ///
 /// `file` is the file reported on and `searchable` its text with string literals and comments masked.
 /// Each advisory finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_question_mark_candidate(
     file: &SourceFile,
     searchable: &str,
@@ -231,6 +240,7 @@ fn is_if_let_balanced(captures: &regex::Captures<'_>) -> bool {
 ///
 /// `check` pairs the shape's regex with its binding check, and `searchable` is the masked text it runs over.
 /// `file` is the file reported on, and each advisory finding, on the line where the match starts, is appended to `findings`.
+/// Returns unit.
 fn scan_question_mark(
     check: QuestionMarkCheck,
     searchable: &str,
@@ -269,6 +279,7 @@ struct ModernisationCheck {
 ///
 /// `check` carries the rule's regex, binding check, rule id, message and remediation, and `searchable` is the masked text it runs over.
 /// `file` is the file reported on, and each advisory finding, on the line where the match starts, is appended to `findings`.
+/// Returns unit.
 fn scan_modernisation_matches(
     check: &ModernisationCheck,
     searchable: &str,
@@ -307,6 +318,7 @@ fn capture_named<'a>(captures: &regex::Captures<'a>, name: &str) -> &'a str {
 ///
 /// `file` and the 1-based `line` locate the finding, and `rule_id`, `message` and `remediation` fill its text.
 /// The finding is advisory, in the modernisation pillar, and is appended to `findings`.
+/// Returns unit.
 fn push_modernisation_finding(
     file: &SourceFile,
     line: usize,

@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Gruff suppression comments in Rust files that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
+
+### Changed
+
+- `hook` marks `partial-context-rule-suppressed` and `patch-filter` as `info`. Both still count toward `--fail-on-diagnostics`.
+- Every visible command-line option now has a description in `--help`.
+- `docs.missing-return-doc` checks unit and diverging returns and unit success values in `Result`; prose such as "Returns `Ok(())` once saved" documents a unit success value. The ripgrep scan went from 384 to 498 findings for this rule, an increase of 114. Set `rules.docs.missing-return-doc.options.everyCallable: false` to skip these checks and keep the narrower public value-return check.
+  - Its messages name the kind of return left undocumented, and a `->` in a function body, such as a nested function's, no longer makes a unit function count as returning a value.
+- `docs.weak-safety-rationale` also reports short or vague SAFETY comments on `unsafe impl` blocks.
+
+### Fixed
+
+- `docs.missing-public-doc` accepts outer `#[doc = "..."]` attributes and suggests converting a plain comment directly above a public item into rustdoc. `docs.missing-errors-section` accepts `Result` with an `Infallible` or `!` error type.
+- `docs.missing-panics-section` names the operation that can panic, including `unwrap_err`, `expect_err`, `assert!`, `assert_eq!` and `assert_ne!`. This rule and `waste.unwrap-expect` skip compile-time initializers in `const` and `static` items. `size.parameter-count` reports a long trait method signature once at its declaration.
+- Across 158 ripgrep files, all five counts held steady: 1,409 public-doc findings, 43 errors-section findings, 11 panics-section findings, 112 unwrap-expect findings and zero parameter-count findings. All 11 panic messages now identify the operation.
+- Rust source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
+- Config errors show a runnable migration example and how to check the migrated YAML file.
+- Directory scans name binary certificate and key files and continue. A linked directory gives the same report paths as the real project. Ignored tests accept a reason in line comments above their attributes, and `security.unsafe-block` now checks unsafe trait implementations for a nearby SAFETY comment.
+- **A partial scan no longer reports unscanned baseline entries as resolved.** A scan of one file or folder used to count every reviewed finding in the files it did not read as resolved, so pruning the baseline after that scan dropped reviews that still applied. Only a whole-project scan, with no path or a path that resolves to the project root, now counts resolved findings; a scan such as `analyse src`, or a diff or patch scan that leaves out any Rust file, reports 0 resolved.
+- **A staged scan refuses a file that also has unstaged edits.** `analyse --diff staged --diff-git-unsafe` matched the staged line numbers against the file on disk, so after you edited other lines of a staged file without staging them, a finding on the staged lines could move out of range and the check came back clean. It now exits `2` with one `changed-region` diagnostic naming the file, as gruff-go does; stage or stash the other edits, or use `--diff working-tree`. An unstaged edit in a file you did not stage still blocks nothing.
+- **Deeply nested Rust files no longer abort the scan.** A Rust file nested a few thousand levels deep (fewer on Windows) used to crash gruff-rs with no report. Brackets nested more than 256 levels deep now give a `parse-error` diagnostic instead of a parse, so the run exits `2` and text rules still check that file; nesting without brackets, such as a 5,000-term `+` chain, analyses.
+
 ## v0.6.0 - 2026-11-29
 
 All five gruff ports now share one set of JSON (`gruff.analysis.v3`, `gruff.summary.v3`), baseline (`gruff.baseline.v3`), hook (`gruff.hook.v2`), scoring, discovery and config contracts. The catalogue goes from 85 to 71 rules (15 removed, 1 added; 61 on by default, 10 opt-in). `UPGRADING.md` has every migration command and the way back to 0.5.

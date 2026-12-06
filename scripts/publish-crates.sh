@@ -41,7 +41,9 @@ Usage: scripts/publish-crates.sh [options]
 
 Run without options for an interactive prompt. The script verifies the gruff-rs
 crate package, runs `cargo publish --dry-run --locked`, and can then upload the
-current Cargo.toml version to crates.io after confirmation.
+current Cargo.toml version to crates.io after confirmation. When publishing,
+it checks an explicit CARGO_REGISTRY_TOKEN before preflight. Cargo handles
+authentication through any configured credential provider at upload.
 
 Options:
   --publish            Upload to crates.io after verification.
@@ -156,6 +158,64 @@ interactive_setup() {
   fi
 }
 
+# Print the steps to replace a rejected environment token, then exit.
+token_failed() {
+  local reason=$1
+  local crate=$2
+
+  {
+    printf '\n'
+    warn "$reason"
+    info "1. Create a token at https://crates.io/settings/tokens/new"
+    info "   (scope: publish-update, crate: $crate)"
+    info "2. Replace CARGO_REGISTRY_TOKEN, or unset it and configure Cargo credentials."
+    info "3. Re-run scripts/publish-crates.sh"
+    printf '\n'
+  } >&2
+  die "crates.io token check failed"
+}
+
+# Ask crates.io whether it still accepts the explicit environment token, before slow
+# verification runs. /api/v1/me accepts only browser sessions, but crates.io
+# looks up a sent token first: an expired, revoked or unknown token gets
+# "authentication failed", and a live one gets "can only be performed on the
+# crates.io website" (crates.io src/auth.rs: authenticate_via_token and
+# AuthRejection::CookieRequired). Token scopes are checked only at upload.
+check_registry_token() {
+  local crate=$1
+  local token=${CARGO_REGISTRY_TOKEN:-}
+  local response
+
+  # Cargo alone knows which credential provider or keychain is configured.
+  [[ -n "$token" ]] || return 0
+  # Without curl, the maintainer gets the credential result from Cargo at upload time.
+  if ! command -v curl >/dev/null; then
+    warn "curl unavailable; cargo publish will check credentials at upload"
+    return 0
+  fi
+
+  # Send the token on stdin to keep it out of process listings. If crates.io is unreachable, Cargo checks it during upload.
+  if ! response=$(printf 'Authorization: %s\n' "$token" \
+    | curl --disable --silent --proto '=https' --max-time 20 \
+        --user-agent 'gruff-rs publish-crates.sh' \
+        --header @- https://crates.io/api/v1/me); then
+    warn "could not reach crates.io; cargo publish will check credentials at upload"
+    return 0
+  fi
+
+  case "$response" in
+    *'can only be performed on the crates.io website'*)
+      ok "crates.io accepted the saved token"
+      ;;
+    *'authentication failed'*)
+      token_failed "crates.io rejected the saved token: it is expired, revoked, or unknown" "$crate"
+      ;;
+    *)
+      warn "could not check the crates.io token; cargo publish will check it at upload"
+      ;;
+  esac
+}
+
 confirm_publish() {
   local crate=$1
   local version=$2
@@ -229,6 +289,10 @@ main() {
 
   if ((INTERACTIVE)); then
     interactive_setup "$crate" "$version"
+  fi
+
+  if ((PUBLISH)); then
+    check_registry_token "$crate"
   fi
 
   if git_is_dirty && ((ALLOW_DIRTY == 0)); then

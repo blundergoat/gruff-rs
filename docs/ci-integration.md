@@ -4,6 +4,8 @@ gruff-rs is designed to run as a deterministic CI quality gate.
 
 ## GitHub Actions
 
+The action downloads a platform archive. Version 0.6.0 has no published archives, so use the [Cargo install](../README.md#install) in CI for that version. The example below shows the inputs for a release with archives.
+
 ```yaml
 name: gruff-rs
 

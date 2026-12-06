@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "upstream_rule_guards.rs"]
+mod upstream_rule_guards;
+
 /// Analyse one source file without project config so built-in rustdoc defaults remain visible.
 ///
 /// `source` is written as the library file of a fresh temporary project, which is analysed with no config and no baseline.
@@ -118,7 +121,7 @@ pub unsafe fn read_byte(pointer: *const u8) -> u8 {
     }
 }
 
-/// Keeps outer block and line rustdoc distinct from inner, ordinary, detached, and explicit forms.
+/// Accepts attached literal doc attributes and keeps inner, ordinary and detached comments separate.
 #[test]
 pub(crate) fn function_docs_accept_only_supported_outer_rustdoc() {
     let _guard = analysis_lock();
@@ -139,7 +142,7 @@ pub struct DocumentedItem;
 
 pub fn docs_attached_to_another_item() {}
 
-#[doc = "Explicit doc attributes remain outside this milestone."]
+#[doc = "Describes the exported function."]
 pub fn explicit_doc_attribute() {}
 
 /// Existing line rustdoc remains accepted.
@@ -173,7 +176,6 @@ pub mod nested {
         missing_symbols,
         BTreeSet::from([
             "docs_attached_to_another_item",
-            "explicit_doc_attribute",
             "inner_docs_are_not_function_docs",
             "ordinary_block_comment",
             "ordinary_line_comment",
@@ -649,11 +651,10 @@ fn every_callable_off() -> String {
     EVERY_CALLABLE_ON.replace("true", "false")
 }
 
-/// Analyse one undocumented and one under-documented function at each visibility under `config`, and list
-/// the missing-public, missing-param and missing-return findings as sorted (rule id, symbol, severity,
-/// message) rows. `Combines both inputs.` names neither parameter nor the return value, so the param and
-/// return rules fire wherever they are in scope.
+/// Analyse one undocumented and one under-documented function at each visibility under `config`.
+/// The doc `Combines both inputs.` names neither parameter nor the return value, so the param and return rules fire wherever they are in scope.
 ///
+/// Lists the missing-public, missing-param and missing-return findings as sorted (rule id, symbol, severity, message) rows.
 /// Returns one row per finding, empty when none of the three rules fires.
 /// Panics if creating or writing the temporary project fails, or the analysis under `config` returns an error.
 fn every_callable_rows(config: &str) -> Vec<(String, String, String, String)> {
@@ -758,9 +759,10 @@ pub(crate) fn every_callable_off_keeps_documentation_rules_public_only() {
     );
 }
 
-/// With `everyCallable` on, private and crate-visible functions join the public ones in all three
-/// documentation rules, at the severity each rule gives its public finding. A config that leaves the
-/// switch unset gets the same rows, because it is on by default.
+/// With `everyCallable` on, private and crate-visible functions join the public ones in all three documentation rules.
+///
+/// Each finding takes the severity its rule gives a public function.
+/// A config that leaves the switch unset gets the same rows, because it is on by default.
 #[test]
 pub(crate) fn every_callable_brings_private_and_crate_functions_in_at_public_severity() {
     let _guard = analysis_lock();
@@ -917,22 +919,22 @@ pub(crate) fn every_callable_brings_bridge_functions_in_at_public_severity() {
     }
 }
 
-/// Analyse public functions returning a count, unit, never, a `Result` with a success value and a unit
-/// `Result` under `config`, each documented without describing a return value, and list the missing-return
-/// messages.
+/// Analyse public functions returning a count, explicit and implicit unit, never, a `Result` with a success value and a unit `Result`.
+///
+/// `config` is the config the analysis runs under; each fixture function is documented without describing its return value.
+/// Returns the `docs.missing-return-doc` messages.
 fn messages_for_return_shapes(config: &str) -> Vec<String> {
     documentation_rule_rows(
         r#"//! Return shapes for the missing-return rule.
 
 /// Counts `items`.
-pub fn count_items(items: &[u32]) -> usize {
-    items.len()
-}
+pub fn count_items(items: &[u32]) -> usize { items.len() }
 
 /// Runs the job `count` times.
-pub fn unit_return(count: u32) -> () {
-    let _ = count;
-}
+pub fn unit_return(count: u32) -> () { let _ = count; }
+
+/// Runs the job once.
+pub fn implicit_unit_return() {}
 
 /// Stops the process with exit `code`.
 pub fn never_return(code: i32) -> ! {
@@ -968,21 +970,22 @@ pub fn save_text(text: &str) -> Result<(), std::io::Error> {
 const COUNT_ITEMS_RETURN: &str =
     "Public function `count_items` returns a value; its rustdoc does not describe what the return value represents.";
 
-/// On by default: a fn declared `-> ()` or `-> !` hands back nothing, so the return rule leaves it alone.
+/// Require clear return prose for implicit and explicit unit returns and for diverging functions.
+/// Returns unit after checking the required findings.
 #[test]
-pub(crate) fn unit_and_never_returns_need_no_return_doc() {
+pub(crate) fn unit_and_never_returns_require_return_doc() {
     let _guard = analysis_lock();
     let messages = messages_for_return_shapes("");
     assert!(
         messages.iter().any(|message| message == COUNT_ITEMS_RETURN),
         "{messages:?}"
     );
-    assert!(
-        !messages
-            .iter()
-            .any(|message| message.contains("`unit_return`") || message.contains("`never_return`")),
-        "{messages:?}"
-    );
+    for symbol in ["`unit_return`", "`implicit_unit_return`", "`never_return`"] {
+        assert!(
+            messages.iter().any(|message| message.contains(symbol)),
+            "{messages:?}"
+        );
+    }
 }
 
 /// Control: with `everyCallable` set to false, a function returning `Result` is still outside the return rule.
@@ -995,8 +998,8 @@ pub(crate) fn every_callable_off_still_skips_result_returns() {
     );
 }
 
-/// With `everyCallable` on, a `Result` with a non-unit success type is asked for its success value, and a
-/// `Result<(), E>` still returns nothing to describe.
+/// With `everyCallable` on, a Result needs a success description for both value and unit returns.
+/// Returns unit.
 #[test]
 pub(crate) fn every_callable_asks_for_result_success_value() {
     let _guard = analysis_lock();
@@ -1004,30 +1007,35 @@ pub(crate) fn every_callable_asks_for_result_success_value() {
         messages_for_return_shapes(EVERY_CALLABLE_ON),
         vec![
             COUNT_ITEMS_RETURN.to_string(),
+            "Public function `implicit_unit_return` returns no value; its rustdoc does not describe the return.".to_string(),
             "Public function `load_text` returns a value; its rustdoc does not describe what the success value represents."
                 .to_string(),
+            "Public function `never_return` never returns; its rustdoc does not say so.".to_string(),
+            "Public function `save_text` returns no value on success; its rustdoc does not describe the return.".to_string(),
+            "Public function `unit_return` returns no value; its rustdoc does not describe the return.".to_string(),
         ]
     );
 }
 
-/// Analyse two one-parameter public functions whose rustdoc uses a contract keyword ("path", "name") without
-/// naming the parameter, plus a keyword-free control, under `config`, and list their (rule id, symbol,
-/// severity) rows. None returns a value, so only the parameter rule can fire.
+/// Analyse two one-parameter public functions whose rustdoc uses a contract keyword ("path", "name") without naming the parameter.
+///
+/// A keyword-free control runs beside them under `config`; every fixture documents its unit return to isolate the parameter rule.
+/// Returns their (rule id, symbol, severity) rows.
 fn keyword_escape_rows(config: &str) -> Vec<(String, String, String)> {
     documentation_rule_rows(
         r#"//! Single-parameter keyword cases for the everyCallable switch.
 
-/// Opens the file at the given path.
+/// Opens the file at the given path and returns unit.
 pub fn open_keyword(file_name: &str) {
     let _ = file_name;
 }
 
-/// Takes the name.
+/// Takes the name and returns unit.
 pub fn name_keyword(label_text: &str) {
     let _ = label_text;
 }
 
-/// Opens the file.
+/// Opens the file and returns unit.
 pub fn open_control(file_name: &str) {
     let _ = file_name;
 }
@@ -1134,7 +1142,7 @@ fn closure_item_rows(config: &str) -> Vec<(String, String, String, String)> {
 /// Applies the factor.
 const DOUBLE: fn(u32) -> u32 = |count| count * 2;
 
-/// Writes it out.
+/// Writes it out and returns unit.
 static LOG: &(dyn Fn(&str) + Sync) = &|line| {
     let _ = line;
 };
@@ -1143,7 +1151,7 @@ const UNDOCUMENTED: fn() = || {};
 
 pub const PUBLIC_HOOK: fn() = || {};
 
-/// Opens the file.
+/// Opens the file and returns unit.
 pub fn open_control(file_name: &str) {
     let _ = file_name;
 }

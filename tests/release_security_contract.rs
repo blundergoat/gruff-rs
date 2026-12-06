@@ -126,6 +126,7 @@ fn required_job<'a>(workflow: &'a Value, job_name: &str) -> Result<&'a Mapping, 
 /// `permissions_owner` is a workflow root or job mapping whose `permissions` mapping is checked, and `owner_name` names it in errors.
 /// Passes only when that mapping has a single `contents` entry whose access text equals `expected_access`, such as `read` or `write`.
 /// Returns an Err when `permissions` is absent or not a mapping, or holds any other scope or access.
+/// Returns unit on success.
 fn require_contents_permission(
     permissions_owner: &Mapping,
     owner_name: &str,
@@ -146,6 +147,7 @@ fn require_contents_permission(
 }
 
 /// Keep contributor CI on its single read-only workflow permission.
+/// Returns unit on success.
 fn validate_ci_workflow_permissions() -> Result<(), String> {
     let ci_workflow = read_workflow_yaml(".github/workflows/ci.yml");
     let ci_mapping = required_mapping(&ci_workflow, "CI workflow")?;
@@ -163,6 +165,7 @@ fn validate_ci_workflow_permissions() -> Result<(), String> {
 /// `release_workflow` is the parsed release workflow, whose root permissions must be exactly `contents: read`.
 /// Each of the `source_verify`, `build`, `asset_verify` and `publish_crate` jobs must grant only `contents: read`.
 /// The `publish_github` job must grant only `contents: write`; other jobs are not checked. Returns the first failing check's Err.
+/// Returns unit on success.
 fn validate_release_job_permissions(release_workflow: &Value) -> Result<(), String> {
     let release_mapping = required_mapping(release_workflow, "release workflow")?;
     require_contents_permission(release_mapping, "release workflow", "read")?;
@@ -194,6 +197,7 @@ fn validate_release_job_permissions(release_workflow: &Value) -> Result<(), Stri
 /// `release_text` is the raw release workflow text, which must mention `secrets.CARGO_REGISTRY_TOKEN` exactly once.
 /// `release_workflow` is the same workflow parsed, and its serialized `publish_crate` job must hold that one reference.
 /// The raw text must also contain neither `write-all` nor `read-all`. Returns an Err for the first broken rule or a missing `publish_crate` job.
+/// Returns unit on success.
 fn validate_release_secret_scope(
     release_workflow: &Value,
     release_text: &str,
@@ -220,6 +224,7 @@ fn validate_release_secret_scope(
 }
 
 /// Validate workflow defaults, job scopes, and the one secret-bearing publish step.
+/// Returns unit on success.
 fn validate_workflow_permissions() -> Result<(), String> {
     validate_ci_workflow_permissions()?;
     let release_workflow = read_workflow_yaml(".github/workflows/release.yml");
@@ -286,6 +291,7 @@ fn parsed_external_action<'a>(
 /// Looks up `action_name` in `EXPECTED_ACTION_PINS` and requires `action_ref` and `version_comment` to equal its reviewed SHA and comment.
 /// `workflow_name` and `line_number` locate the `uses:` line in error messages.
 /// Returns an Err when the action is not in the inventory or either value differs from it.
+/// Returns unit on success.
 fn require_reviewed_action_pin(
     workflow_name: &str,
     line_number: usize,
@@ -316,6 +322,7 @@ fn require_reviewed_action_pin(
 /// `workflow_files` pairs each file name with its text; a list-item line such as `- uses:` does not match and is skipped.
 /// Each such reference must be a local `./` action or match its reviewed pin, and every `EXPECTED_ACTION_PINS` action must appear at least once.
 /// Returns the first parse or pin Err, or an Err naming a reviewed action that no file uses.
+/// Returns unit on success.
 fn validate_action_references(workflow_files: &[(&str, &str)]) -> Result<(), String> {
     let mut seen_action_names = BTreeSet::new();
 
@@ -404,6 +411,7 @@ fn logical_shell_commands(script_text: &str) -> Vec<String> {
 /// `executable_files` pairs each file name with its text, which is split into logical shell commands by `logical_shell_commands`.
 /// Every command containing the text `cargo install` followed by a space must also contain `--version` and `--locked` as substrings.
 /// The version value is not checked. Returns an Err naming the file and the first command that lacks either marker.
+/// Returns unit on success.
 fn validate_direct_cargo_installs(executable_files: &[(&str, &str)]) -> Result<(), String> {
     // Every executable workflow/script is checked because either can install release tools.
     for (file_name, file_text) in executable_files {
@@ -428,6 +436,7 @@ fn validate_direct_cargo_installs(executable_files: &[(&str, &str)]) -> Result<(
 ///
 /// Passes when `file_text` contains `required_text` as a substring, and `file_name` names that file in the error.
 /// Returns an Err saying `file_name` is missing the reviewed pin `required_text` otherwise.
+/// Returns unit on success.
 fn require_contract_text(
     file_name: &str,
     file_text: &str,
@@ -444,6 +453,7 @@ fn require_contract_text(
 /// `ci_workflow` is the CI workflow text, which must contain the reviewed `CI_RUST_TOOLCHAIN` pin as a substring.
 /// `release_workflow` is the release workflow text, which must contain the reviewed `RELEASE_RUST_TOOLCHAIN` pin as a substring.
 /// It must also contain the reviewed locked `cross` install text as a substring. Returns an Err for the first missing pin.
+/// Returns unit on success.
 fn validate_workflow_tool_versions(
     ci_workflow: &str,
     release_workflow: &str,
@@ -470,6 +480,7 @@ fn validate_workflow_tool_versions(
 /// `dependency_installer` is the `scripts/dependency-install.sh` text and `preflight` is the `scripts/preflight-checks.sh` text.
 /// The installer must contain the reviewed cargo-audit, action-validator and actionlint version assignments as substrings.
 /// Preflight must contain the same cargo-audit and actionlint assignments. Returns an Err for the first missing pin.
+/// Returns unit on success.
 fn validate_local_checker_versions(
     dependency_installer: &str,
     preflight: &str,
@@ -505,6 +516,7 @@ fn validate_local_checker_versions(
 ///
 /// `dependency_installer` is the `scripts/dependency-install.sh` text.
 /// Each `EXPECTED_ACTIONLINT_CHECKSUMS` digest must occur in it as a substring. Returns an Err naming the first missing digest.
+/// Returns unit on success.
 fn validate_actionlint_checksums(dependency_installer: &str) -> Result<(), String> {
     // Each platform checksum prevents a downloaded actionlint binary changing unnoticed.
     for expected_checksum in EXPECTED_ACTIONLINT_CHECKSUMS {
@@ -522,6 +534,7 @@ fn validate_actionlint_checksums(dependency_installer: &str) -> Result<(), Strin
 /// `dependency_installer` is the `scripts/dependency-install.sh` text, read as logical commands joined across backslash continuations.
 /// The first logical command starting with `verify_download_checksum` and a space must begin with the reviewed call followed by `|| fail_install`.
 /// Returns an Err when no such command exists or it does not begin with that guarded call.
+/// Returns unit on success.
 fn validate_actionlint_checksum_is_fail_closed(dependency_installer: &str) -> Result<(), String> {
     let checksum_command = logical_shell_commands(dependency_installer)
         .into_iter()
@@ -542,6 +555,7 @@ fn validate_actionlint_checksum_is_fail_closed(dependency_installer: &str) -> Re
 ///
 /// `release_targets` is the `scripts/release-targets.sh` text, which must contain every triple in `EXPECTED_RELEASE_TARGETS` as a substring.
 /// Other targets in the script are not checked. Returns an Err naming the first missing target.
+/// Returns unit on success.
 fn validate_release_target_pins(release_targets: &str) -> Result<(), String> {
     // Each target binds one downloadable archive row to a user-visible platform.
     for expected_target in EXPECTED_RELEASE_TARGETS {
@@ -555,6 +569,7 @@ fn validate_release_target_pins(release_targets: &str) -> Result<(), String> {
 }
 
 /// Validate exact Rust, Cargo-tool, actionlint, and release-target identities.
+/// Returns unit on success.
 fn validate_tool_and_target_pins() -> Result<(), String> {
     let ci_workflow = read_workspace_text(".github/workflows/ci.yml");
     let release_workflow = read_workspace_text(".github/workflows/release.yml");

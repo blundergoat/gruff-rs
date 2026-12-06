@@ -24,14 +24,8 @@ instead of named threshold bands.
 
 ## Context
 
-The M24 matrix records convergent rule-selection evidence from Ruff, Biome,
-Clippy, RuboCop, and SwiftLint:
-
-- `.goat-flow/scratchpad/related-projects/ruff/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/biome/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-clippy/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rubocop/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/swiftlint/STUDY.md`
+The M24 review found convergent rule-selection evidence from Ruff, Biome,
+Clippy, RuboCop, and SwiftLint.
 
 Ruff provides the strongest precedent for selector specificity. Biome and
 SwiftLint provide the clearest one-shot `only`/`skip` and tier behavior.

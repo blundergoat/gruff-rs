@@ -58,13 +58,41 @@ pub(crate) fn read_and_parse_sources_with_options(
 ///
 /// `source_file` supplies the absolute path to read and the display path that diagnostics name.
 /// Returns the file text, or Err with a `read-error` diagnostic when the file cannot be read or is not valid UTF-8.
+///
+/// A certificate or key found by a directory scan gives a nonfatal `read-error` when it is not valid UTF-8.
 /// A file that `invalid_utf8_can_be_skipped` accepts gets a `read-skip-non-utf8` diagnostic instead of the UTF-8 error.
+/// A Rust source file containing a NUL byte gives a fatal `parse-error` at the first NUL.
 fn read_source_text(source_file: &SourceFile) -> Result<String, RunDiagnostic> {
     let bytes = fs::read(&source_file.absolute_path).map_err(|error| {
         read_error_diagnostic(source_file, format!("Unable to read file: {error}"))
     })?;
+    if source_file.is_rust {
+        if let Some(offset) = bytes.iter().position(|byte| *byte == 0) {
+            return Err(RunDiagnostic {
+                diagnostic_type: "parse-error".to_string(),
+                message: "Rust source contains a NUL byte.".to_string(),
+                file_path: Some(source_file.display_path.clone()),
+                line: Some(
+                    bytes[..offset]
+                        .iter()
+                        .filter(|byte| **byte == b'\n')
+                        .count()
+                        + 1,
+                ),
+                invalidates_run: None,
+            });
+        }
+    }
     match String::from_utf8(bytes) {
         Ok(source) => Ok(source),
+        // A binary `.crt`, `.key` or `.pem` found by a directory walk lands here, and its `read-error` does not invalidate the run.
+        Err(_) if is_directory_certificate(source_file) => Err(RunDiagnostic {
+            invalidates_run: Some(false),
+            ..read_error_diagnostic(
+                source_file,
+                "Skipped certificate or key file because it is not valid UTF-8.".to_string(),
+            )
+        }),
         Err(_) if invalid_utf8_can_be_skipped(source_file) => Err(RunDiagnostic {
             diagnostic_type: "read-skip-non-utf8".to_string(),
             message: "Skipped supported text file because it is not valid UTF-8.".to_string(),
@@ -77,6 +105,23 @@ fn read_source_text(source_file: &SourceFile) -> Result<String, RunDiagnostic> {
             "Unable to read supported text as UTF-8; explicit inputs and security-relevant text must be valid UTF-8.".to_string(),
         )),
     }
+}
+
+/// Decide whether an invalid UTF-8 file is a directory-walk certificate or key, skipped with a `read-error` that does not invalidate the run.
+///
+/// `source_file` is the file whose bytes failed to decode.
+/// Returns true for a `SourceOrigin::Directory` file whose extension is `crt`, `key` or `pem` in any letter case.
+fn is_directory_certificate(source_file: &SourceFile) -> bool {
+    source_file.origin == SourceOrigin::Directory
+        && source_file
+            .absolute_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["crt", "key", "pem"]
+                    .iter()
+                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+            })
 }
 
 /// Decide whether a file that is not valid UTF-8 is skipped with a `read-skip-non-utf8` diagnostic rather than reported as a read error.
@@ -149,7 +194,7 @@ pub(crate) fn parse_source_file(
 /// `file` is the Rust source file, and `source` is its full text.
 /// Returns the parsed source with its syntax tree, or with none and a `parse-error` diagnostic at the failing line when parsing fails.
 fn parse_rust_source(file: SourceFile, source: String) -> ParsedSource {
-    match syn::parse_file(&source) {
+    match parse_rust_file(&source) {
         Ok(ast) => parsed_source(file, source, Some(ast), false, Vec::new()),
         Err(error) => {
             let display_path = file.display_path.clone();
@@ -168,6 +213,83 @@ fn parse_rust_source(file: SourceFile, source: String) -> ParsedSource {
             )
         }
     }
+}
+
+/// Deepest bracket nesting handed to `syn`, whose parser recurses once per level.
+/// A fixed limit makes a deeper file a parse error instead of leaving the outcome to the stack size the platform gives.
+const MAX_RUST_BRACKET_NESTING: usize = 256;
+
+/// Parse Rust text as `syn::parse_file` does, after refusing text whose brackets nest deeper than `MAX_RUST_BRACKET_NESTING`.
+///
+/// `source` is a file's full text; a byte-order mark and a leading shebang line are handled exactly as `syn::parse_file` handles them.
+/// Returns the syntax tree, or Err at the first bracket past the limit, or syn's own lex or parse error.
+pub(crate) fn parse_rust_file(source: &str) -> syn::Result<syn::File> {
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if text.starts_with("#!") && !text.starts_with("#![") {
+        // syn reads this first line as a shebang or as an inner attribute, so both readings are measured before syn chooses.
+        check_text_bracket_nesting(text)?;
+        if let Some(newline) = text.find('\n') {
+            check_text_bracket_nesting(&text[newline..])?;
+        }
+        return syn::parse_file(source);
+    }
+    // Text that does not lex never reaches syn's recursive parser, because syn stops at the same lex error.
+    let Ok(tokens) = text.parse::<proc_macro2::TokenStream>() else {
+        return syn::parse_file(source);
+    };
+    check_bracket_nesting(&tokens)?;
+    syn::parse2(tokens)
+}
+
+/// Parse Rust text that a rule built from part of a file, as `syn::parse_str` does, after the same nesting check.
+///
+/// `text` was never measured with its file: removing a line from a block comment can expose brackets the comment hid.
+/// Returns the parsed `T`, or Err at the first bracket past the limit, or syn's own lex or parse error.
+pub(crate) fn parse_rust_fragment<T: syn::parse::Parse>(text: &str) -> syn::Result<T> {
+    let tokens = text.parse::<proc_macro2::TokenStream>()?;
+    check_bracket_nesting(&tokens)?;
+    syn::parse2(tokens)
+}
+
+/// Lex `text` the way `syn` does and check its bracket nesting.
+///
+/// Returns Ok when the text does not lex, since syn then stops at the lex error, or when every bracket is within the limit.
+/// Returns Err at the first bracket nested deeper than `MAX_RUST_BRACKET_NESTING`.
+/// Returns unit on success.
+fn check_text_bracket_nesting(text: &str) -> syn::Result<()> {
+    match text.parse::<proc_macro2::TokenStream>() {
+        Ok(tokens) => check_bracket_nesting(&tokens),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Walk `tokens` with an explicit stack, so this check cannot overflow on the nesting it guards against.
+///
+/// Brackets inside string literals and comments are not tokens, so they never count.
+/// Returns Ok when no group nests deeper than `MAX_RUST_BRACKET_NESTING`, otherwise Err at the first such group's opening bracket.
+fn check_bracket_nesting(tokens: &proc_macro2::TokenStream) -> syn::Result<()> {
+    let mut open_groups = vec![tokens.clone().into_iter()];
+    while let Some(innermost) = open_groups.last_mut() {
+        match innermost.next() {
+            Some(proc_macro2::TokenTree::Group(group)) => {
+                // `open_groups.len()` is this group's own depth: a top-level group sits at depth 1.
+                if open_groups.len() > MAX_RUST_BRACKET_NESTING {
+                    return Err(syn::Error::new(
+                        group.span_open(),
+                        format!(
+                            "brackets nest more than {MAX_RUST_BRACKET_NESTING} levels deep, so gruff-rs does not parse this file"
+                        ),
+                    ));
+                }
+                open_groups.push(group.stream().into_iter());
+            }
+            Some(_) => {}
+            None => {
+                open_groups.pop();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Assemble a parsed source from its file, text, optional syntax tree, budget flag and diagnostics.
@@ -329,6 +451,7 @@ pub(crate) fn project_index(sources: &[ParsedSource]) -> ProjectIndex {
 ///
 /// `index` is sorted in place: modules and items by their full summary keys, and Rust sources by file path.
 /// Call names are sorted by file, name and line, then repeated entries are removed.
+/// Returns unit.
 pub(crate) fn sort_project_index(index: &mut ProjectIndex) {
     sort_project_modules(&mut index.modules);
     sort_project_items(&mut index.items);
@@ -349,6 +472,7 @@ pub(crate) fn sort_project_index(index: &mut ProjectIndex) {
 ///
 /// `source` is the text to scan, and `counts` maps each word to its count and is increased in place.
 /// Keywords count too, since any ASCII word starting with a letter or underscore matches.
+/// Returns unit.
 pub(crate) fn count_rust_identifiers(source: &str, counts: &mut BTreeMap<String, usize>) {
     static IDENTIFIER_REGEX: OnceLock<Regex> = OnceLock::new();
     let identifier_regex = static_regex(&IDENTIFIER_REGEX, r"\b[A-Za-z_][A-Za-z0-9_]*\b");
@@ -360,6 +484,7 @@ pub(crate) fn count_rust_identifiers(source: &str, counts: &mut BTreeMap<String,
 /// Sort module summaries into a stable order by file, module path, line, inline flag and cfg gate.
 ///
 /// `modules` holds the module summaries and is sorted in place.
+/// Returns unit.
 pub(crate) fn sort_project_modules(modules: &mut [ModuleSummary]) {
     modules.sort_by(|left, right| {
         (
@@ -382,6 +507,7 @@ pub(crate) fn sort_project_modules(modules: &mut [ModuleSummary]) {
 /// Sort item summaries into a stable order by file, module path, name, kind, container, line and their flag fields.
 ///
 /// `items` holds the item summaries and is sorted in place; an item without a container sorts as an empty one.
+/// Returns unit.
 pub(crate) fn sort_project_items(items: &mut [ItemSummary]) {
     items.sort_by(|left, right| {
         (
@@ -554,6 +680,7 @@ pub(crate) fn is_test_module(item_mod: &syn::ItemMod) -> bool {
 ///
 /// `file` supplies the display path recorded with each name, `source` is the text to scan, and `call_names` gets the matches appended.
 /// Comments and strings are not excluded here; the regex runs over whatever text `source` holds.
+/// Returns unit.
 pub(crate) fn collect_call_names(
     file: &SourceFile,
     source: &str,
@@ -588,6 +715,7 @@ pub(crate) fn is_call_name_candidate(name: &str) -> bool {
 ///
 /// `file` supplies the display path, and `source_len` caps the match's byte offset before the line lookup.
 /// `line_starts` holds each line's starting byte offset, `name` is the regex match, and `call_names` receives the new entry.
+/// Returns unit.
 pub(crate) fn push_call_name(
     file: &SourceFile,
     source_len: usize,

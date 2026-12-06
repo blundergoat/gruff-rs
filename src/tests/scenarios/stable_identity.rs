@@ -830,6 +830,156 @@ pub(crate) fn project_root_stops_at_git_boundary_for_nested_repos() {
     assert_eq!(wt_paths, vec![PathBuf::from("sub")]);
 }
 
+/// A linked directory gives callers the same relative paths and finding identities as the real project.
+#[cfg(unix)]
+#[test]
+pub(crate) fn linked_project_target_keeps_relative_report_paths_and_identities() {
+    let _guard = analysis_lock();
+    let sandbox = tempdir().expect("temporary caller");
+    let caller = sandbox.path().canonicalize().expect("canonical caller");
+    let project = caller.join("project");
+    fs::create_dir_all(project.join(".git")).expect("Git marker");
+    fs::write(project.join("lib.rs"), "pub fn calculate() {}\n").expect("fixture source");
+    std::os::unix::fs::symlink(&project, caller.join("linked")).expect("project link");
+
+    let scan = |target: &str| {
+        let (root, paths) = command_setup::resolve_scan_context(&caller, &[PathBuf::from(target)])
+            .expect("resolve project targets");
+        assert_eq!(root, project);
+        let report = analyse_project_paths(&root, paths);
+        assert_eq!(report.paths.analysed_files, 1);
+        serde_json::to_value(report).expect("serialize relative report")
+    };
+    let direct = scan("project");
+    let linked = scan("linked");
+    assert_eq!(linked["run"]["inputs"], serde_json::json!(["."]));
+    assert_eq!(linked["findings"], direct["findings"]);
+    assert_eq!(linked["paths"], direct["paths"]);
+}
+
+/// The directory walker applies the owning project's policy to named directory links.
+#[cfg(unix)]
+#[test]
+pub(crate) fn ignored_directory_link_keeps_its_typed_path() {
+    let _guard = analysis_lock();
+    let sandbox = tempdir().expect("tempdir");
+    let root = sandbox.path().canonicalize().expect("root");
+    fs::create_dir(root.join("src")).expect("source directory");
+    fs::create_dir(root.join("vendor")).expect("vendor directory");
+    fs::write(root.join("src/lib.rs"), "pub fn calculate() {}").expect("source");
+    fs::create_dir(root.join(".git")).expect("Git marker");
+    fs::write(
+        root.join(".gitignore"),
+        "allowed/git-skipped.rs\nsrc/real-skipped.rs\n",
+    )
+    .expect("Git ignores");
+    // Check Git and config exclusions under both spellings of an explicitly named directory link.
+    for file in ["git-skipped.rs", "real-skipped.rs", "config-skipped.rs"] {
+        fs::write(root.join("src").join(file), "pub fn ignored() {}").expect("ignored source");
+    }
+    write_config(
+        &root,
+        "paths:\n  ignore: ['vendor/**', 'allowed/config-skipped.rs']\n",
+    );
+    std::os::unix::fs::symlink(root.join("src"), root.join("vendor/link")).expect("source link");
+    let (project, paths) =
+        command_setup::resolve_scan_context(&root, &[PathBuf::from("vendor/link")])
+            .expect("resolve target");
+    assert_eq!(project, root);
+    assert_eq!(paths, [PathBuf::from("vendor/link")]);
+    let report = run_project_analysis(
+        &project,
+        AnalysisOptions {
+            paths,
+            no_config: false,
+            ..default_test_options()
+        },
+    )
+    .expect("scan");
+    assert_eq!(report.paths.analysed_files, 0);
+    std::os::unix::fs::symlink(root.join("src"), root.join("allowed")).expect("allowed link");
+    let (_, allowed) = command_setup::resolve_scan_context(&root, &[PathBuf::from("allowed")])
+        .expect("resolve allowed");
+    let allowed = run_project_analysis(
+        &root,
+        AnalysisOptions {
+            paths: allowed,
+            no_config: false,
+            ..default_test_options()
+        },
+    )
+    .expect("allowed scan");
+    assert_eq!(allowed.paths.analysed_files, 1);
+    assert!(allowed
+        .findings
+        .iter()
+        .any(|finding| finding.file_path == "src/lib.rs"));
+
+    // A launch inside the owning project must still exclude the alias when a nested crate has its own manifest.
+    fs::write(
+        root.join("src/Cargo.toml"),
+        "[package]\nname = 'nested'\nversion = '0.1.0'\n",
+    )
+    .expect("nested crate");
+    let (project, paths) =
+        command_setup::resolve_scan_context(&root.join("vendor"), &[PathBuf::from("link")])
+            .expect("resolve from within the owning project");
+    assert_eq!(project, root);
+    assert_eq!(paths, [PathBuf::from("vendor/link")]);
+    // A sibling project can still scan the external crate through the same link under the enclosing project's config.
+    let sibling = root.join("sibling");
+    fs::create_dir_all(sibling.join(".git")).expect("independent caller");
+    let (project, paths) =
+        command_setup::resolve_scan_context(&sibling, &[PathBuf::from("../vendor/link")])
+            .expect("resolve from an independent project");
+    assert_eq!(project, root.join("src"));
+    assert_eq!(paths, [PathBuf::from(".")]);
+}
+
+/// Directory links keep their default and nested Git exclusions when the caller moves within the same repository.
+#[cfg(unix)]
+#[test]
+pub(crate) fn linked_crate_exclusions_are_independent_of_launch_directory() {
+    let _guard = analysis_lock();
+    let sandbox = tempdir().expect("temporary repository");
+    let root = sandbox.path().canonicalize().expect("repository root");
+    let project = root.join("crate");
+    for folder in [".git", "crate", "work", "target", "vendor", "links"] {
+        fs::create_dir(root.join(folder)).expect("fixture directory");
+    }
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = 'linked'\nversion = '0.1.0'\n",
+    )
+    .expect("manifest");
+    fs::write(project.join("lib.rs"), "pub fn calculate() {}\n").expect("source");
+    fs::write(project.join(".gitignore"), "/generated/\n").expect("crate ignore file");
+    fs::write(root.join("links/.gitignore"), "/private/\n").expect("nested ignore file");
+    for (alias, expected_files) in [
+        ("target/tool", 0),
+        ("vendor/tool", 0),
+        ("links/private", 0),
+        ("links/public", 2),
+    ] {
+        std::os::unix::fs::symlink(&project, root.join(alias)).expect("crate link");
+        for (caller, target) in [
+            (&root, PathBuf::from(alias)),
+            (&root.join("work"), Path::new("..").join(alias)),
+        ] {
+            let (scan_root, paths) =
+                command_setup::resolve_scan_context(caller, &[target]).expect("resolve crate link");
+            assert_eq!(
+                analyse_project_paths(&scan_root, paths)
+                    .paths
+                    .analysed_files,
+                expected_files,
+                "{alias} from {}",
+                caller.display()
+            );
+        }
+    }
+}
+
 /// Restore the caller's working directory after exercising a CLI path lookup in a test.
 ///
 /// The guard runs during ordinary cleanup and if the assertion panics.
@@ -838,7 +988,160 @@ struct RestoreCurrentDir(PathBuf);
 
 impl Drop for RestoreCurrentDir {
     /// Switch the process back to the working directory this guard saved, ignoring any error so cleanup never panics.
+    /// Returns unit.
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.0);
     }
+}
+
+/// Write two files with the same reviewed findings and a baseline from a whole-project scan of both.
+///
+/// `dir` is the project root that receives `a.rs`, `b.rs`, a README and `baseline.json`.
+/// Returns the number of findings the whole-project scan reviewed.
+fn write_two_file_baseline_project(dir: &Path) -> usize {
+    fs::write(dir.join("README.md"), "# Fixture\n").expect("readme write");
+    for name in ["a.rs", "b.rs"] {
+        fs::write(dir.join(name), "pub fn one() {}\npub fn two() {}\n").expect("fixture write");
+    }
+    let generated = run_project_analysis(
+        dir,
+        AnalysisOptions {
+            generate_baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            ..default_test_options()
+        },
+    )
+    .expect("baseline generation succeeds");
+    generated.findings.len()
+}
+
+/// A scan narrowed to some files, by path or by a diff, never reports the skipped files' reviewed baseline rows as resolved.
+#[test]
+pub(crate) fn partial_scan_reports_no_reviewed_row_resolved() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    let reviewed = write_two_file_baseline_project(dir.path());
+    assert!(
+        reviewed >= 2,
+        "each file must add a reviewed finding, got {reviewed}"
+    );
+
+    // With the two cross-crate rules off, the run never lists the files it skipped, so only the requested paths show the scan is partial.
+    let rules_off = format!(
+        "schemaVersion: {SCHEMA_VERSION}\nrules:\n  dead-code.unused-private-item-candidate:\n    enabled: false\n  waste.unwrap-expect:\n    enabled: false\n"
+    );
+    for config in [None, Some(rules_off)] {
+        if let Some(text) = &config {
+            fs::write(dir.path().join(".gruff-rs.yaml"), text).expect("config write");
+        }
+        let partial = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                paths: vec![PathBuf::from("a.rs")],
+                baseline: Some(PathBuf::from("baseline.json")),
+                no_config: config.is_none(),
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("analysis succeeds");
+        let baseline = partial.baseline.as_ref().expect("baseline present");
+        // b.rs was never read, so its reviewed rows are unknown rather than resolved.
+        assert_eq!(baseline.absent_count, 0, "config {config:?}");
+        assert!(baseline.unchanged_count > 0, "a.rs findings stay reviewed");
+    }
+
+    // A diff narrows the scan too: one naming only a.rs (cross-crate rules off), and one naming no Rust file (default rules).
+    let a_patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -2,1 +2,1 @@\n-pub fn two() {}\n+pub fn two() {}\n";
+    let readme_patch = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,1 +1,1 @@\n-# Old\n+# Fixture\n";
+    for (patch, no_config) in [(a_patch, false), (readme_patch, true)] {
+        fs::write(dir.path().join("scope.patch"), patch).expect("patch write");
+        let diff_scan = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                paths: vec![PathBuf::from(".")],
+                baseline: Some(PathBuf::from("baseline.json")),
+                diff: Some(DiffSelection::Patch {
+                    path: dir.path().join("scope.patch"),
+                    scope: ChangedScope::Symbol,
+                }),
+                no_config,
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("diff analysis succeeds");
+        let baseline = diff_scan.baseline.as_ref().expect("baseline present");
+        assert_eq!(baseline.absent_count, 0, "patch {patch:?}");
+    }
+}
+
+/// A root scan cannot resolve reviewed rows when a selected Rust source no longer parses.
+#[test]
+pub(crate) fn incomplete_root_scan_preserves_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    fs::write(dir.path().join("b.rs"), "pub fn broken(").expect("fixture write");
+    let report = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("scan report");
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|note| note.diagnostic_type == "parse-error"));
+    assert_eq!(report.baseline.expect("reviewed baseline").absent_count, 0);
+    fs::write(dir.path().join("b.rs"), "pub fn restored() {}").expect("restored source");
+    write_config(
+        dir.path(),
+        "deepScanBudget:\n  maxLines: 1\n  maxBytes: 1\n",
+    );
+    let bounded = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: false,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("bounded scan");
+    assert!(bounded
+        .diagnostics
+        .iter()
+        .any(|note| note.diagnostic_type == "bounded-deep-scan"));
+    assert_eq!(bounded.baseline.expect("baseline").absent_count, 0);
+}
+
+/// A whole-project scan spelled `./` still counts as complete, so baseline rows for a deleted file are reported resolved.
+#[test]
+pub(crate) fn root_spelling_scan_still_reports_removed_rows_resolved() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    fs::remove_file(dir.path().join("b.rs")).expect("b.rs removed");
+
+    let full = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from("./")],
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("analysis succeeds");
+    let baseline = full.baseline.as_ref().expect("baseline present");
+    assert!(
+        baseline.absent_count > 0,
+        "the deleted file's rows are resolved"
+    );
 }

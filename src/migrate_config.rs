@@ -33,8 +33,7 @@ pub(crate) const RETIRED_0_5_RULES: &[&str] = &[
 ];
 
 /// Guidance appended to config load errors caused by legacy 0.5 keys or retired rule IDs.
-pub(crate) const MIGRATE_CONFIG_HINT: &str =
-    "Run `gruff-rs migrate-config --config <old> --output <new>` to upgrade.";
+pub(crate) const MIGRATE_CONFIG_HINT: &str = "Run `gruff-rs migrate-config --config '.gruff-rs.yaml' --output 'gruff-rs.migrated.yaml'`. Use your config path for the input and retry analysis with `--config 'gruff-rs.migrated.yaml'`.";
 
 /// Explain why the migrated config drops `allowlists.secretPreviews`.
 const REMOVED_KEY_CHANGE: &str =
@@ -131,6 +130,7 @@ pub(crate) fn migrate_config_text(original: &str) -> Result<ConfigMigration, Str
 
 /// Move a legacy gate map or drop an empty `minimumSeverity:` placeholder in `mapping`, recording each edit in `changes`.
 /// Returns success when `minimumSeverity` is absent, scalar, removed as null, or renamed to `failOn` without conflict.
+/// Returns unit on success.
 fn rename_legacy_gate(mapping: &mut Mapping, changes: &mut Vec<String>) -> Result<(), String> {
     // 0.5 `init` emitted a bare `minimumSeverity:` with only comments under it, which YAML reads as null.
     if mapping.get("minimumSeverity").is_some_and(Value::is_null) {
@@ -273,6 +273,7 @@ fn drop_retired_selector_list(
 ///
 /// `section` is `"exclude"` or `"sensitiveExclusions"`; `trim_rule` trims selector whitespace (matching `exclude` loader semantics).
 /// If dropping retired entries empties `section`, the now-empty section key is removed from `mapping`.
+/// Returns unit.
 fn drop_retired_exclusion_list(
     mapping: &mut Mapping,
     section: &str,
@@ -456,6 +457,7 @@ fn block_has_active_child(lines: &[&str], index: usize, indent: usize) -> bool {
 ///
 /// `migrated` is the output built so far, whose last line is the candidate header.
 /// `lines` are the original file's lines and `index` is the first line after the removed block.
+/// Returns unit.
 fn drop_emptied_parent(migrated: &mut Vec<String>, lines: &[&str], index: usize) {
     // If the removed setting came first, there is no preceding header to consider.
     let Some(header) = migrated.last() else {

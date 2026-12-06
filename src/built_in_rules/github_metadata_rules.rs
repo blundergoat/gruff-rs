@@ -11,6 +11,7 @@ mod event_guards;
 ///
 /// `unit` supplies the file and its text; only a workflow path or an explicit composite-action file is scanned.
 /// Each line of a step's `run` value that contains `github.event.` appends one high-confidence warning to `findings`.
+/// Returns unit.
 pub(super) fn analyse_ci_github_event_shell_interpolation(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -35,8 +36,8 @@ pub(super) fn analyse_ci_github_event_shell_interpolation(
 }
 
 /// Continuation state for event interpolation inside YAML `run` blocks.
-/// Inline values are checked immediately; block scalars keep their indentation
-/// until the next peer key closes the shell step the user supplied.
+///
+/// Inline values are checked immediately; block scalars keep their indentation until the next peer key closes the shell step.
 #[derive(Default)]
 struct RunBlockState {
     in_run_block: bool,
@@ -62,6 +63,7 @@ impl RunBlockState {
     /// Close a block when the next non-empty YAML key returns to its indentation.
     ///
     /// `indent` is the line's leading-space width and `trimmed` its trimmed text; a blank `trimmed` never closes the block.
+    /// Returns unit.
     fn close_completed_block(&mut self, indent: usize, trimmed: &str) {
         // Blank lines remain part of a block; a peer key ends it for the CLI scan.
         if self.in_run_block && indent <= self.run_indent && !trimmed.is_empty() {
@@ -90,6 +92,7 @@ impl RunBlockState {
 ///
 /// Appends one high-confidence `ci.github-event-shell-interpolation` warning to `findings` for the file in `unit` at 1-based `line`.
 /// `metadata_kind` selects workflow or composite-action wording for the message.
+/// Returns unit.
 fn push_github_event_shell_finding(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -120,8 +123,9 @@ fn push_github_event_shell_finding(
 }
 
 /// GitHub metadata kinds supported by the lightweight text-rule model.
-/// Workflows are recognised by their repository path; composite actions are
-/// recognised only when a user supplies an exact action metadata file.
+///
+/// Workflows are recognised by their repository path.
+/// Composite actions are recognised only when a user supplies an exact action metadata file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GithubMetadataKind {
     Workflow,
@@ -194,9 +198,9 @@ fn step_property_value<'a>(trimmed: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Recognise YAML block-scalar markers whose following lines belong to `run`.
-/// A header may carry an explicit indentation digit and a chomping indicator in either
-/// order (`|2`, `>-`, `|2-`, `|-2`), and YAML also allows a trailing comment after it.
-/// All of those keep the following lines in the block.
+///
+/// A header may carry an explicit indentation digit and a chomping indicator in either order (`|2`, `>-`, `|2-`, `|-2`).
+/// YAML also allows a trailing comment after the header; all of those forms keep the following lines in the block.
 ///
 /// `value` is the trimmed text after a `run:` key.
 /// Returns true when `value`, minus any comment, is `|` or `>` followed by at most one digit 1-9 and one `-` or `+`, else false.
@@ -225,6 +229,7 @@ fn is_yaml_block_scalar(value: &str) -> bool {
 ///
 /// `unit` supplies the file and its text; files that are neither a workflow nor an explicit composite action are skipped.
 /// Step findings are appended to `findings` line by line, and a workflow then gets its trigger and secret findings.
+/// Returns unit.
 pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut Vec<Finding>) {
     // Ordinary YAML and directory-discovered actions receive no GitHub metadata rules.
     let Some(metadata_kind) = github_metadata_kind(unit.file) else {
@@ -281,8 +286,8 @@ fn workflow_has_one_concrete_job(source: &str) -> bool {
 }
 
 /// Mutable state shared while one GitHub metadata file is scanned.
-/// Step tracking applies to workflows and actions; permission and event state
-/// is populated only for workflows before findings enter the user report.
+///
+/// Step tracking applies to workflows and actions; permission and event state is populated only for workflows.
 #[derive(Default)]
 struct GithubMetadataScanState {
     run: WorkflowRunState,
@@ -292,8 +297,9 @@ struct GithubMetadataScanState {
 }
 
 /// Workflow trigger and secret evidence accumulated across one YAML file.
-/// Optional lines mean the corresponding event was absent; secret lines matter
-/// only after a pull-request event makes that context reachable to user code.
+///
+/// An absent `pull_request_target_line` means the workflow has no `pull_request_target` trigger.
+/// Secret lines matter only after a pull-request event makes that context reachable to user code.
 #[derive(Default)]
 struct WorkflowSecuritySummary {
     triggers: WorkflowTriggerState,
@@ -306,6 +312,7 @@ impl WorkflowSecuritySummary {
     ///
     /// `line` is the raw line, whose indentation places entries in the `on:` mapping, and `trimmed` is its trimmed text.
     /// `line_number` becomes the first `pull_request_target` line and joins the secret lines when a repository secret is referenced.
+    /// Returns unit.
     fn observe_line(&mut self, line: &str, trimmed: &str, line_number: usize) {
         // Target events take precedence because they also satisfy pull-request gating.
         match self.triggers.event_on_line(line, trimmed) {
@@ -327,6 +334,7 @@ impl WorkflowSecuritySummary {
 /// `line` is the raw source line at 1-based `line_number`, and `metadata_kind` gates the workflow-only permission and trigger checks.
 /// `scan_state` carries step, run-block, permission and trigger state between lines and is updated for this line.
 /// Unpinned-action, broad-permission and remote-shell findings for the file in `unit` are appended to `findings`.
+/// Returns unit.
 fn analyse_github_actions_line(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -376,6 +384,7 @@ fn analyse_github_actions_line(
 ///
 /// Appends one `security.github-actions-remote-shell` warning to `findings` for the file in `unit` at 1-based `line`.
 /// `metadata_kind` selects workflow or composite-action wording.
+/// Returns unit.
 fn push_remote_shell_finding(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -401,6 +410,7 @@ fn push_remote_shell_finding(
 /// `summary` holds the trigger and secret evidence from every line of the workflow in `unit`; findings are appended to `findings`.
 /// A `pull_request_target` trigger adds one finding at its line, plus one secrets-in-PR finding per secret line.
 /// Secret lines that `event_guards::unreachable_secret_lines` reports as unreachable are skipped.
+/// Returns unit.
 fn push_github_actions_summary_findings(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -438,8 +448,8 @@ fn push_github_actions_summary_findings(
 }
 
 /// Continuation state for remote-download patterns inside YAML `run` blocks.
-/// Inline values are checked immediately; block scalars remain active until a
-/// peer key closes the command supplied by the workflow or action author.
+///
+/// Inline values are checked immediately; block scalars remain active until a peer key closes the command.
 #[derive(Default)]
 struct WorkflowRunState {
     in_run_block: bool,
@@ -483,6 +493,7 @@ impl WorkflowRunState {
     /// Close a block when the next non-empty YAML key returns to its indentation.
     ///
     /// `indent` is the line's leading-space width and `trimmed` its trimmed text; closing also drops any pending pipeline text.
+    /// Returns unit.
     fn close_completed_block(&mut self, indent: usize, trimmed: &str) {
         // Blank lines do not end a shell block visible to the metadata scan.
         if self.in_run_block && indent <= self.run_indent && !trimmed.is_empty() {
@@ -562,6 +573,7 @@ impl GithubStepState {
     /// The event-interpolation scan uses this to reach the same step awareness as `uses:`.
     ///
     /// `line` and `metadata_kind` are passed to `action_dependency`, and its result is discarded.
+    /// Returns unit.
     fn track_line(&mut self, line: &str, metadata_kind: GithubMetadataKind) {
         let _ = self.action_dependency(line, metadata_kind);
     }
@@ -608,6 +620,7 @@ impl GithubStepState {
     /// Close every mapping whose key ended before this line's indentation.
     ///
     /// `indent` is the current line's indentation; scopes opened at that column or deeper are popped.
+    /// Returns unit.
     fn close_mapping_scopes(&mut self, indent: usize) {
         // Returning to a peer key closes that key's mapping before the new line is classified.
         while self
@@ -646,6 +659,7 @@ impl GithubStepState {
     ///
     /// `trimmed` is pushed as a scope at `indent` only when it is a plain mapping key with an empty value.
     /// An empty `steps:` key under the parent that `metadata_kind` requires also opens a steps sequence at `indent`.
+    /// Returns unit.
     fn open_mapping_scope(
         &mut self,
         indent: usize,
@@ -728,6 +742,7 @@ fn strip_inline_comment(value: &str) -> &str {
 /// `action` is the normalised `uses:` value at 1-based `line`; local `./` paths and `actions/` or `github/` owners are skipped.
 /// A `docker://` image is reported unless it names a sha256 digest, and any finding for the file in `unit` goes to `findings`.
 /// Refs on names containing `/` need a 40-hex commit SHA, and `metadata_kind` selects workflow or composite-action wording.
+/// Returns unit.
 fn maybe_push_unpinned_action(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -788,6 +803,7 @@ fn is_digest_pinned_image(image: &str) -> bool {
 ///
 /// Appends one `security.github-actions-unpinned-action` warning to `findings` for the file in `unit` at 1-based `line`.
 /// `action` is the full `docker://` reference stored in the metadata with a null reference, and `metadata_kind` selects the wording.
+/// Returns unit.
 fn push_unpinned_image(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -814,6 +830,7 @@ fn push_unpinned_image(
 /// Appends one `security.github-actions-unpinned-action` warning to `findings` for the file in `unit` at 1-based `line`.
 /// `action` is the dependency name and `reference` its ref after `@`, or None when there is none; both are stored in the metadata.
 /// `metadata_kind` selects workflow or composite-action wording.
+/// Returns unit.
 fn push_unpinned_action(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -837,6 +854,7 @@ fn push_unpinned_action(
 }
 
 /// State for one workflow `permissions:` mapping while lines are streamed.
+///
 /// Workflow-level scoped writes are broad unless confined to one concrete job.
 /// Job mappings stay bounded; `write-all` remains broad at any indentation.
 #[derive(Default)]
@@ -901,10 +919,9 @@ fn normalize_yaml_scalar(value: &str) -> &str {
         .trim_matches('\'')
 }
 
-/// Whether a line inside a `permissions:` mapping grants write to a known scope,
-/// e.g. `contents: write`. The value is normalised first, so quoted
-/// (`contents: "write"`) and commented (`contents: write  # release`) forms —
-/// all valid YAML granting the same access — are detected too.
+/// Whether a line inside a `permissions:` mapping grants write to a known scope, e.g. `contents: write`.
+///
+/// The value is normalised first, so quoted (`contents: "write"`) and commented (`contents: write  # release`) forms are detected too.
 ///
 /// `trimmed` is one trimmed line from the mapping, split at its first colon.
 /// Returns true when the key is a known permission scope and the normalised value is `write`, and false for a line without a colon.
@@ -1085,8 +1102,9 @@ enum WorkflowEvent {
 }
 
 /// Tracks the top-level `on:` mapping so only a real trigger declaration counts as an event.
-/// A step input, matrix entry, or `with:` value named `pull_request` lives outside that mapping
-/// and must not make an unrelated push-only workflow look like it runs on pull requests.
+///
+/// A step input, matrix entry, or `with:` value named `pull_request` lives outside that mapping.
+/// Such a value must not make an unrelated push-only workflow look like it runs on pull requests.
 #[derive(Default)]
 struct WorkflowTriggerState {
     in_on_mapping: bool,
@@ -1225,6 +1243,7 @@ fn line_has_secret_expression(trimmed: &str) -> bool {
 ///
 /// Appends a medium-confidence security warning to `findings` for the file in `unit` at 1-based `line`.
 /// `rule_id`, `message` and `metadata` are copied into the finding, which always carries the shared workflow remediation text.
+/// Returns unit.
 fn push_workflow_finding(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,
@@ -1265,6 +1284,7 @@ struct GithubStepFinding<'a> {
 ///
 /// `finding` supplies the rule, both message variants, the 1-based line and metadata; `metadata_kind` picks the variant.
 /// A medium-confidence warning for the file in `unit` is appended to `findings`; remote-shell findings get download-verification advice.
+/// Returns unit.
 fn push_shared_github_metadata_finding(
     unit: &SourceUnit<'_>,
     findings: &mut Vec<Finding>,

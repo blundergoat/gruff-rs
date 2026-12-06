@@ -1,3 +1,10 @@
+//! Summarise the scanned project's `Cargo.toml` as part of the project evidence that project rules read.
+//!
+//! The summary keeps the manifest's package line, name, description and license, plus every dependency with its section and approximate declaration line.
+//! A nested dependency table such as `[dependencies.foo]` can fall back to line 1.
+//! Dependencies come from the top-level dependency tables and from each target-specific table under `target`.
+//! A missing, unreadable or invalid manifest gives no summary, and a failed read or parse is recorded as a run diagnostic.
+
 use super::*;
 
 /// Summarise the project's `Cargo.toml` for project rules: package line, name, description, license and dependencies.
@@ -109,6 +116,7 @@ pub(crate) fn manifest_dependencies(value: &toml::Value, raw: &str) -> Vec<Depen
 /// `value` is the parsed manifest, and `dependency_lines` maps a section and dependency name to its declaration line.
 /// `dependencies` gets one entry per dependency, with a section name joining `target`, the target key and the table name with dots.
 /// A missing or non-table `target`, or a non-table target entry, adds nothing.
+/// Returns unit.
 pub(crate) fn collect_target_manifest_dependencies(
     value: &toml::Value,
     dependency_lines: &HashMap<(String, String), usize>,
@@ -135,6 +143,7 @@ pub(crate) fn collect_target_manifest_dependencies(
 ///
 /// `value` is the parsed manifest, `section` is the table name such as `dev-dependencies`, and `dependency_lines` gives declaration lines.
 /// `dependencies` gets one entry per dependency in the table; a missing or non-table section adds nothing.
+/// Returns unit.
 pub(crate) fn collect_manifest_dependencies(
     value: &toml::Value,
     section: &str,
@@ -151,6 +160,7 @@ pub(crate) fn collect_manifest_dependencies(
 ///
 /// `table` is the dependency table, and `section` is the section name recorded on each entry and used to look up its line.
 /// `dependency_lines` maps a section and name to a declaration line, and `dependencies` gets the new entries appended.
+/// Returns unit.
 pub(crate) fn collect_manifest_dependency_table(
     table: &toml::value::Table,
     section: &str,

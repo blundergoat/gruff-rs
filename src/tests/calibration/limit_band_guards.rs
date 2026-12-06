@@ -1,4 +1,4 @@
-//! Precision-floor M14: size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size
+//! Size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size
 //! and complexity findings in two bands`), complexity is counted on the syntax tree, trait default methods and
 //! closures assigned to `const` items are measured, and file length reads Rust source only.
 
@@ -106,6 +106,7 @@ fn file_of_lines(count: usize) -> String {
 }
 
 /// Assert one finding's band, severity and advice.
+/// Returns unit.
 fn assert_band(finding: &Finding, band: &str, severity: Severity, advice: &str) {
     assert_eq!(finding.metadata[LIMIT_BAND_KEY], json!(band), "{finding:?}");
     assert_eq!(finding.severity, severity, "{finding:?}");

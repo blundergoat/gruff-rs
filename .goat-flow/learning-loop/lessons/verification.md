@@ -1,7 +1,18 @@
 ---
 category: verification
-last_reviewed: 2026-11-22
+last_reviewed: 2026-12-06
 ---
+
+## Lesson: Check hidden flag names in visible option descriptions
+
+**Created:** 2026-12-06
+**Decision changed:** Check the rendered help for hidden flag names when documenting an option that depends on one.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**Prevention:** Describe the prerequisite in terms the CLI already uses. The visible `--diff` help can explain the unsafe-Git opt-in and direct users to `--diff-patch` for a supplied patch.
+
+Clap hid the opt-in's own option row, but its name appeared in the new description of `--diff`. The option-description check passed. The existing visibility assertion in `src/tests/scenarios/diff/cli.rs` (search: `diff_flags_accept_changed_region_forms`) caught it.
 
 ## Lesson: New Rules Need A Deep Scan Against An External Repo Before Shipping
 
@@ -9,7 +20,7 @@ last_reviewed: 2026-11-22
 
 Calibration fixtures prove a rule fires on the shape it was designed for and stays silent on a controlled negative. They cannot reveal what shapes the rule *also* fires on in real codebases — code idioms the rule author never considered. Before declaring a new default-on rule ready, run it against at least one repository outside the gruff-rs source tree and classify every finding TP/FP by reading the source.
 
-**Concrete example (this repo, 2026-05-24):** Ten new rules landed with passing calibration and a clean dogfood scan on gruff-rs itself (14 total findings, all reviewable). A second scan against a sibling Tauri project (`/home/devgoat/projects/devgoat`) surfaced 130 findings from the same rules, including:
+**Concrete example (this repo, 2026-05-24):** Ten new rules landed with passing calibration and a clean dogfood scan on gruff-rs itself (14 total findings, all reviewable). A second scan against a sibling Tauri project (devgoat) surfaced 130 findings from the same rules, including:
 
 - 30 `security.path-traversal-candidate` findings, ~30% false positives from idioms gruff-rs's own code didn't exercise (hardcoded loop iterators over `["a", "b", "c"]`, sanitised filenames named `safe`, internal `&Path` utility helpers).
 - 66 `docs.missing-param-doc` findings on `#[tauri::command]` functions whose rustdoc described the *action* (user-facing summary) without enumerating params by identifier.
@@ -249,8 +260,8 @@ the full Rust suite does not exercise the analyzer's own source-shape rubric.
 **Created:** 2026-05-23
 **Decision changed:** Run the focused dogfood scan after a rule helper gains branching state, before full preflight.
 **Trigger phase:** VERIFY
-**Incident count:** 2
-**Latest occurrence:** 2026-08-12
+**Incident count:** 3
+**Latest occurrence:** 2026-12-04
 
 Focused behavior tests do not exercise dogfood shape gates. In M55 they missed
 `size.parameter-count` in `src/built_in_rules/behavior_rules.rs` (search:
@@ -259,6 +270,8 @@ Focused behavior tests do not exercise dogfood shape gates. In M55 they missed
 Run `bin/gruff-rs analyse . --format text --no-baseline` after changing a
 stateful rule helper. Prefer a small context or scanner struct, then repeat the
 dogfood gate before closing verification.
+
+**Recurrence 2026-12-04:** M28's unsafe-impl tests passed before the dogfood scan reported 54 code lines against a limit of 50 in `src/built_in_rules/behavior_rules.rs` (search: "fn analyse_safety_line"). The rule now selects the site label and remediation in `unsafe_site`.
 
 ## Lesson: Cargo Test Accepts One Name Filter Before Harness Args
 

@@ -1,3 +1,9 @@
+//! Render a finished analysis report as plain text for the terminal.
+//!
+//! The view opens with the masthead and composite score block, then the scan card; diagnostics and findings follow when there are any.
+//! Suppression and applied-baseline lines follow when they apply, and a long finding list ends with a `gruff-rs summary --top 20` hint.
+//! `render_text_suppressions` is shared with `summary`, so both surfaces print the same suppression line.
+
 use super::*;
 use std::fmt::Write as _;
 
@@ -20,10 +26,11 @@ pub(super) fn render_text(report: &AnalysisReport, duration_ms: Option<u128>) ->
 
 /// Appends the `Baseline:` line when the run applied a baseline that is not marked `generated`.
 ///
-/// Name an applied baseline and how it was chosen, so a run that hid accepted findings never reads as a clean scan,
-/// e.g. `Baseline: default gruff-baseline.json; suppressed 6 findings` (ADR-006).
+/// Naming the baseline and how it was chosen keeps a run that hid accepted findings from reading as a clean scan (ADR-006).
+/// Example: `Baseline: default gruff-baseline.json; suppressed 6 findings`.
 ///
 /// `report` supplies the baseline's source, path and suppressed count, and the line is appended to `output`; nothing is written without a baseline.
+/// Returns unit.
 fn render_text_applied_baseline(output: &mut String, report: &AnalysisReport) {
     let Some(baseline) = report
         .baseline
@@ -39,16 +46,17 @@ fn render_text_applied_baseline(output: &mut String, report: &AnalysisReport) {
     );
 }
 
-// ADR-014 per-rule delta blocks. Rendered BEFORE the composite-score line
-// when `per_rule_deltas` is present. Two ranked blocks (improved, regressed)
-// capped at five entries each, omitting zero-net rules. Order: by absolute
-// net delta DESC then rule_id ASC for deterministic output.
+// ADR-014 rule-delta blocks: improved and regressed, each capped at this many rules, with zero-net rules left out.
+//
+// The blocks are written only when `per_rule_deltas` is present.
+// Each block orders rules by absolute net delta, largest first, then by `rule_id`, so the output is deterministic.
 const RULE_DELTA_BLOCK_LIMIT: usize = 5;
 
 /// Writes the ADR-014 improved and regressed lines that rank rules by the size of their net delta.
 ///
 /// `report` supplies `per_rule_deltas`; a negative net counts as improved, a positive net as regressed, and each line is appended to `output`.
 /// A block with no entries is left out, and nothing is written when `per_rule_deltas` is absent.
+/// Returns unit.
 fn render_rule_delta_blocks(output: &mut String, report: &AnalysisReport) {
     let Some(deltas) = report.per_rule_deltas.as_ref() else {
         return;
@@ -96,6 +104,7 @@ fn render_rule_delta_entries(
 /// Suggests `gruff-rs summary --top 20` when a report holds at least `OUTPUT_VOLUME_HINT_THRESHOLD` findings, since a long flat list is hard to read.
 ///
 /// `report` supplies the finding count, and the hint is appended to `output`; nothing is written below the threshold.
+/// Returns unit.
 fn render_output_volume_hint(output: &mut String, report: &AnalysisReport) {
     if report.findings.len() < OUTPUT_VOLUME_HINT_THRESHOLD {
         return;
@@ -111,11 +120,10 @@ fn render_output_volume_hint(output: &mut String, report: &AnalysisReport) {
 ///
 /// `report` supplies the version, score, project root, file counts, rule deltas and ignored paths, and every line is appended to `output`.
 /// `duration_ms` is the scan time in milliseconds; the `Duration:` line is left out when it is None.
+/// Returns unit.
 fn render_text_header(output: &mut String, report: &AnalysisReport, duration_ms: Option<u128>) {
-    // FAMILY-CONTRACT section 1: the masthead and the two-line composite block are the first three
-    // lines of the view, in that order, and every port-local extension sits below them. The scan card
-    // (project root, file count, duration) used to sit between the masthead and the composite, which
-    // put a reader three lines further from the number they came for than the contract allows.
+    // FAMILY-CONTRACT section 1: the masthead and the two-line composite block are the first three lines, in that order.
+    // The scan card (project root, file count, duration) and every other port-local line sit below them.
     let _ = writeln!(output, "gruff-rs {} analyse", report.tool.version);
     crate::render_composite_block(output, report);
     let _ = writeln!(
@@ -152,6 +160,7 @@ fn ignored_count_label(report: &AnalysisReport) -> String {
 /// Tells the reader that ignored paths were skipped and that `--include-ignored` scans them.
 ///
 /// `report` supplies the ignored paths; the line is appended to `output` only when at least one path was ignored.
+/// Returns unit.
 fn render_ignored_guidance(output: &mut String, report: &AnalysisReport) {
     if report.paths.ignored_paths.is_empty() {
         return;
@@ -203,6 +212,7 @@ fn display_project_root(project_root: &str) -> String {
 /// Writes the `Diagnostics:` section after a blank line, one line per run diagnostic.
 ///
 /// `report` supplies the diagnostics and the section is appended to `output`; nothing is written when there are none.
+/// Returns unit.
 fn render_text_diagnostics(output: &mut String, report: &AnalysisReport) {
     if report.diagnostics.is_empty() {
         return;
@@ -233,6 +243,7 @@ fn format_text_diagnostic_line(diagnostic: &RunDiagnostic) -> String {
 ///
 /// `report` supplies the findings and the section is appended to `output`; nothing is written when there are no findings.
 /// A finding without a line number is shown at line 1.
+/// Returns unit.
 fn render_text_findings(output: &mut String, report: &AnalysisReport) {
     if report.findings.is_empty() {
         return;
@@ -250,14 +261,13 @@ fn render_text_findings(output: &mut String, report: &AnalysisReport) {
     }
 }
 
-// FAMILY-CONTRACT.md section 13a: a surface that applies a suppression must
-// report its count on that same surface. `summary` filters too, so it renders
-// this exact line through this function rather than restating the wording.
 /// Writes the `Suppressed findings:` line that FAMILY-CONTRACT section 13a requires wherever a suppression was applied.
+/// `summary` filters findings too, so it prints this same line through this function instead of restating the wording.
 ///
 /// `report` supplies the suppression summaries, and the line is appended to `output`; nothing is written when no finding was suppressed.
 /// Each summary that hid findings is listed with its `config_key` label, scope, rule, count and reason.
 /// Its scope is the first covered path when the summary has a `source`, as built-in and inline rows do, and the configured entry index otherwise.
+/// Returns unit.
 pub(crate) fn render_text_suppressions(output: &mut String, report: &AnalysisReport) {
     let suppressed = total_suppressed_findings(&report.suppressions);
     if suppressed == 0 {

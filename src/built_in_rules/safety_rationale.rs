@@ -1,6 +1,7 @@
 //! Safety-rationale helpers preserve nearby comments for unsafe-block rules.
-//! The line analyzer resolves case-insensitive markers through the contiguous comment
-//! prelude, then decides whether the combined rationale explains enough.
+//!
+//! An unsafe block can use a nearby SAFETY comment across attributes. Intervening executable code breaks that connection.
+//! Preserve the explanation across consecutive comment lines so the check can distinguish a bare marker from a reason.
 
 const SAFETY_MARKER: &[u8] = b"SAFETY:";
 /// Lines read inside an opened `unsafe {` block for a rationale written as its first comment.
@@ -17,20 +18,22 @@ const SAFETY_RATIONALE_LOOKAHEAD_LINES: usize = 2;
 /// Otherwise returns a nearby marker's text joined with its continuation comment lines in source order.
 /// A marker with no rationale text gives `Some` of an empty string, which `is_weak_safety_rationale` rates weak, unlike `None`.
 pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) -> Option<String> {
+    // Prefer an explanation attached directly to the unsafe code.
+    if let Some(rationale) = safety_rationale_in_comment(lines[line_index]) {
+        return Some(rationale);
+    }
     let mut prelude = SafetyPreludeScanner::default();
-
-    // Walk toward the marker so continuation comments can be restored to source order.
-    for candidate_index in (0..=line_index).rev() {
+    let mut candidates = (0..line_index).rev().peekable();
+    while let Some(candidate_index) = candidates.next() {
         let line = lines[candidate_index];
-
-        // The string masker keeps a same-line literal from posing as a rationale comment.
-        if candidate_index == line_index {
-            if let Some(rationale) = safety_rationale_in_comment(line) {
-                return Some(rationale);
+        // An outer attribute belongs to its item even when its token tree spans lines.
+        if line.trim_end().ends_with(']') && !is_rust_attribute_line(line) {
+            // Skip these lines only when they form one complete outer attribute.
+            if let Some(start) = multiline_attribute_start(lines, candidate_index) {
+                while candidates.next_if(|&index| index >= start).is_some() {}
+                continue;
             }
-            continue;
         }
-
         match prelude.scan_line(line) {
             SafetyPreludeStep::Found(rationale) => return Some(rationale),
             SafetyPreludeStep::Continue => {}
@@ -40,6 +43,19 @@ pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) ->
 
     // A rationale written as the first comment inside the opened block explains it just as well.
     forward_safety_rationale(lines, line_index)
+}
+
+/// Return the first line of a complete outer attribute in `lines` ending on `end`.
+fn multiline_attribute_start(lines: &[&str], end: usize) -> Option<usize> {
+    use syn::parse::Parser;
+    let start = (0..end)
+        .rev()
+        .take_while(|&i| !lines[i].trim_end().ends_with([';', '}']))
+        .find(|&i| lines[i].trim_start().starts_with("#["))?;
+    let attrs = syn::Attribute::parse_outer
+        .parse_str(&lines[start..=end].join("\n"))
+        .ok()?;
+    (attrs.len() == 1).then_some(start)
 }
 
 /// Read the first lines inside an `unsafe {` that the unsafe line opens, stopping at the first line not starting with `//` or `/*`.
@@ -154,6 +170,7 @@ impl<'a> SafetyPreludeScanner<'a> {
     ///
     /// `line` is the scanned line and `marker_end` is the byte offset where its marker ends, or `None` when it has none.
     /// Only the first marker found inside a block comment is kept, with the count of continuation lines read before it.
+    /// Returns unit.
     fn remember_pending_marker(&mut self, line: &'a str, marker_end: Option<usize>) {
         if !self.inside_block_comment || self.pending_block_marker.is_some() {
             return;
@@ -239,11 +256,13 @@ fn join_safety_rationale<'a>(
     rationale_parts.join(" ")
 }
 
-/// Find where a safety marker ends, so the caller reads the rationale from there: `SAFETY:` in any case
-/// anywhere in the comment, or a comment that is only an uppercase `SAFETY` or a `# Safety` heading, whose
-/// rationale is the comment lines around it. Prose that only mentions safety, such as `thread safety is
-/// handled by the lock`, `TODO: safety review`, `SAFETY is not guaranteed here` or `SAFETY Cannot be
-/// guaranteed`, carries no marker: without its colon, text after `SAFETY` may as well be a warning.
+/// Find where a safety marker ends, so the caller reads the rationale from there.
+///
+/// A marker is `SAFETY:` in any case anywhere in the comment, or a comment that is only an uppercase `SAFETY` or a `# Safety` heading.
+/// For either of those standalone forms, the rationale is the comment lines around it.
+///
+/// Prose that only mentions safety carries no marker, such as `thread safety is handled by the lock` or `TODO: safety review`.
+/// `SAFETY is not guaranteed here` and `SAFETY Cannot be guaranteed` carry none either: without the colon, text after `SAFETY` may be a warning.
 ///
 /// `line` is the comment line or comment text to search.
 /// Returns the byte offset just past the marker, the length of `line` for a heading, or `None` when `line` holds no marker.
@@ -284,11 +303,11 @@ fn comment_content_start(line: &str) -> usize {
     line.len() - rest.trim_start().len()
 }
 
-/// Report whether a code line leads into the unsafe expression below it rather than completing a
-/// statement: `let value =`, an open call or list, a match arm opening a block, or a control-flow header
-/// such as `match tag {`. A line ending in `,` completes a sibling arm, argument or field, a line opening
-/// with `}` (such as `} else {`) closes the previous branch, and a line with its own `unsafe` belongs to that
-/// block, so none of them carries a rationale past it.
+/// Report whether a code line leads into the unsafe expression below it rather than completing a statement.
+///
+/// Lead-in lines are `let value =`, an open call or list, a match arm opening a block, or a control-flow header such as `match tag {`.
+/// A line ending in `,` completes a sibling arm, argument or field, and a line opening with `}` (such as `} else {`) closes the previous branch.
+/// A line with its own `unsafe` belongs to that block, so a `,` line, a `}` line or an `unsafe` line never carries a rationale past it.
 ///
 /// `line` is one source line, judged by its trimmed text after `without_trailing_comment` drops a trailing `//` comment.
 /// Returns `true` when `line` leads into the unsafe expression below it, and `false` for any other line.

@@ -25,14 +25,8 @@ default behavior would otherwise shift.
 
 ## Context
 
-The M24 matrix records convergent semantic-boundary evidence from Biome, Clippy,
-rust-analyzer, Detekt, and PMD:
-
-- `.goat-flow/scratchpad/related-projects/biome/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-clippy/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/rust-analyzer/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/detekt/STUDY.md`
-- `.goat-flow/scratchpad/related-projects/pmd/STUDY.md`
+The M24 review found convergent semantic-boundary evidence from Biome, Clippy,
+rust-analyzer, Detekt, and PMD.
 
 rust-analyzer shows the clearest unlock path for type and path resolution, but
 also shows dependency and workspace-loading costs that conflict with gruff's

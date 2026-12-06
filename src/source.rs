@@ -81,6 +81,17 @@ pub(crate) struct ProjectCoverage {
 }
 
 impl ProjectCoverage {
+    /// Return true when `diagnostics` contain no failures or skipped files that could still hold a reviewed finding.
+    pub(crate) fn sources_complete(diagnostics: &[RunDiagnostic]) -> bool {
+        !diagnostics.iter().any(|note| {
+            note.is_failure()
+                || matches!(
+                    note.diagnostic_type.as_str(),
+                    "read-error" | "bounded-deep-scan"
+                )
+        })
+    }
+
     /// Reports whether the scan saw only part of the project's Rust files or failed to parse a selected input.
     ///
     /// An incomplete parse always counts as partial; otherwise an empty analysed set does not.
@@ -101,6 +112,29 @@ impl ProjectCoverage {
             || !self
                 .discoverable_rust_files
                 .is_subset(&self.analysed_rust_files)
+    }
+
+    /// Decide whether this run read enough of the project to count a missing reviewed finding as resolved, as gruff-py decides it.
+    ///
+    /// `paths` are the requested inputs, each joined to `project_root` as discovery joins it; `.`, `./` and `src/..` all name the root.
+    /// Returns true when the coverage is not partial, no diff dropped a Rust file, and `paths` is empty or one resolves to the project root.
+    /// Returns false otherwise, including when the project root cannot be canonicalized.
+    pub(crate) fn covers_whole_project(&self, project_root: &Path, paths: &[PathBuf]) -> bool {
+        // A diff that left out Rust files is partial even when it kept none, which `is_partial` treats as an empty, complete scan.
+        if self.is_partial() || self.diff_selection_narrowed {
+            return false;
+        }
+        if paths.is_empty() {
+            return true;
+        }
+        let Ok(root) = std::fs::canonicalize(project_root) else {
+            return false;
+        };
+        // A path that cannot be resolved, such as one that does not exist, never counts as naming the project root.
+        paths.iter().any(|path| {
+            std::fs::canonicalize(crate::absolutize(project_root, path))
+                .is_ok_and(|resolved| resolved == root)
+        })
     }
 }
 

@@ -1,6 +1,7 @@
 //! Configuration loading and behavior contracts for user-authored project settings.
-//! These tests keep strict schema validation, documented selectors, allowlists,
-//! and command defaults aligned with the analysis path that consumes them.
+//!
+//! These tests keep strict schema validation, documented selectors, allowlists and command defaults aligned with the analysis that reads them.
+//! A failing test here points at a config error, migration hint or default that users would now see differently.
 
 use super::*;
 
@@ -708,7 +709,8 @@ pub(crate) fn every_callable_option_rejects_a_non_boolean_value() {
     );
 }
 
-/// Migrating a 0.5 config drops all 15 retired rule IDs across sections and removes empty `minimumSeverity:` placeholders while preserving scalar display floors.
+/// Migrating a 0.5 config drops all 15 retired rule IDs across sections.
+/// It also removes empty `minimumSeverity:` placeholders while keeping scalar display floors.
 #[test]
 pub(crate) fn migrate_config_drops_retired_rules_and_empty_minimum_severity() {
     let original = concat!(
@@ -840,7 +842,11 @@ pub(crate) fn migrate_config_refuses_emptied_select_and_preserves_unknown_typos(
     assert!(!error.contains("migrate-config"), "{error}");
 }
 
-/// Config load errors point to `gruff-rs migrate-config` for legacy keys and retired 0.5 rules across all four loader sites, while keeping non-retired typos and CLI `rules --selector` free of config hints.
+/// Config load errors point to `gruff-rs migrate-config` for legacy keys and retired 0.5 rules across all four loader sites.
+///
+/// The hint is the full command for the loaded `.gruff-rs.yaml`, writing `gruff-rs.migrated.yaml`.
+/// It also names `--config 'gruff-rs.migrated.yaml'` for the next run.
+/// Non-retired typos and CLI `rules --selector` stay free of config hints.
 #[test]
 pub(crate) fn config_errors_include_migrate_hint_only_for_legacy_and_retired_config() {
     let dir = tempdir().expect("tempdir");
@@ -873,7 +879,11 @@ pub(crate) fn config_errors_include_migrate_hint_only_for_legacy_and_retired_con
         write_config(dir.path(), yaml);
         let error = load_config(dir.path(), &options).expect_err(case_name);
         assert!(
-            error.contains("gruff-rs migrate-config --config <old> --output <new>"),
+            error.contains("gruff-rs migrate-config --config '.gruff-rs.yaml' --output 'gruff-rs.migrated.yaml'"),
+            "case={case_name}: {error}"
+        );
+        assert!(
+            error.contains("--config 'gruff-rs.migrated.yaml'"),
             "case={case_name}: {error}"
         );
     }

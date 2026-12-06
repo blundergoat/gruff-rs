@@ -22,7 +22,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 | Field | Value |
 | --- | --- |
 | Release line | Published `0.6.0` package line |
-| Runtime | Prebuilt binary, or Rust `1.90+` when building from source |
+| Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
 | Rule catalogue | 71 rules across 11 pillars |
@@ -36,8 +36,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 ## Requirements
 
-- A prebuilt binary, from a GitHub release archive or `cargo binstall`, needs no Rust compiler.
-- Building from source needs Rust `1.90` or newer.
+- Installing the crate requires Cargo and Rust `1.90` or newer.
 - Git runs only when you pass a Git-backed diff mode such as `--diff` or `--since`.
 
 ## Install
@@ -48,19 +47,10 @@ Install into a repository-local tool directory:
 
 ```bash
 cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools
-./.cargo-tools/bin/gruff-rs init
 ./.cargo-tools/bin/gruff-rs summary .
 ```
 
 <!-- gruff-docs:end install-version -->
-
-Prebuilt binary, also into a repository-local tool directory:
-
-```bash
-cargo binstall gruff-rs --root ./.cargo-tools
-./.cargo-tools/bin/gruff-rs init
-./.cargo-tools/bin/gruff-rs summary .
-```
 
 From a source checkout:
 
@@ -73,11 +63,9 @@ Upgrading from 0.5? A config written by 0.5 `init` and a 0.5 baseline stop the r
 
 ## Quick Start
 
-```bash
-# Create a starter config.
-./.cargo-tools/bin/gruff-rs init
+Run the first scan from your project root. Gruff uses its built-in defaults when the project has no configuration.
 
-# Review the current finding mix.
+```bash
 ./.cargo-tools/bin/gruff-rs summary .
 
 # Explore without failing because of findings.
@@ -143,7 +131,7 @@ Generic CI command:
 ./.cargo-tools/bin/gruff-rs analyse . --format github --fail-on warning --no-baseline
 ```
 
-The repo ships a composite GitHub Action:
+The composite GitHub Action requires a release with platform archives. The 0.6.0 release has none. For that version, use the Cargo command under [Install](#install) in your workflow.
 
 <!-- gruff-docs:begin action-version -->
 
@@ -176,6 +164,13 @@ Pin the action to a full 40-character commit SHA and set the matching `version:`
 [CI Integration](docs/ci-integration.md) covers SARIF upload, Windows paths, and baselines in CI, and [`action.yml`](action.yml) lists every input.
 
 ## Configuration
+
+To share rule thresholds, optionally create `.gruff-rs.yaml` in the project root.
+
+```bash
+./.cargo-tools/bin/gruff-rs init
+./.cargo-tools/bin/gruff-rs summary .
+```
 
 `gruff-rs` reads `.gruff-rs.yaml` from the project root. Use `--config <path>` for another YAML file, or `--no-config` to ignore project config. Every config must declare `schemaVersion: gruff-rs.config.v1`, which `init` writes as the first key. Unknown keys, unknown rule IDs, unknown selectors, and invalid threshold shapes fail closed.
 

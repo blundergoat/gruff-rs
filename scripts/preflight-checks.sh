@@ -1420,7 +1420,7 @@ release_docs_drift_check() {
     return 1
   fi
 
-  # Decision namespace (M09 task 16): every ADR the documentation cites must exist in this
+  # Decision namespace: every ADR the documentation cites must exist in this
   # port's decisions directory, so a reader is never sent to a record another port carries. A
   # citation that carries a slug must name that exact record, so a number borrowed from another
   # port or from the family cannot pass against an unrelated local record with the same number.
@@ -1675,7 +1675,7 @@ docs_drift_fixture_harness() {
   expect_docs_drift_failure phantom-marked-rule 'marked rule ID' \
     "$phantom_rule_root" "$catalogue_file" "$package_version" || return $?
 
-  # A decision this port does not carry cannot be cited (M09 task 16, decision-namespace).
+  # A decision this port does not carry cannot be cited.
   local stale_decision_root="$harness_root/stale-decision"
   copy_docs_drift_fixture "$valid_root" "$stale_decision_root"
   printf '\nSee ADR-999 for the rationale.\n' >>"$stale_decision_root/README.md"

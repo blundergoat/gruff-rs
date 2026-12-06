@@ -5,12 +5,16 @@
 use super::*;
 
 /// One parsed Rust function and the source facts used by block-level rules.
-/// Users reach this internal boundary whenever a scan evaluates documentation,
-/// size, complexity, test, security, or reliability findings for a function.
+///
+/// A scan uses it whenever it evaluates documentation, size, complexity, test, security or reliability findings for a function.
 #[derive(Clone)]
 pub(crate) struct FunctionBlock {
     pub(crate) name: String,
     pub(crate) param_count: usize,
+    /// Trait implementations inherit their signatures from the trait declaration.
+    pub(crate) is_trait_impl: bool,
+    /// Byte range of the parsed body for matching runtime panic sites in the same source snapshot.
+    pub(crate) body_range: std::ops::Range<usize>,
     /// First line of the block, its attached docs and attributes included; body offsets count from here.
     pub(crate) start_line: usize,
     /// Line of the function's name, where a block finding is reported, so the report names the signature a
@@ -25,7 +29,11 @@ pub(crate) struct FunctionBlock {
     pub(crate) test_context: bool,
     pub(crate) is_async: bool,
     pub(crate) returns_result: bool,
+    pub(crate) infallible_error: bool,
     pub(crate) ignore_without_reason: bool,
+    /// One-based line of the `//` comment directly above a test's attributes that may give its reasonless `#[ignore]` a reason.
+    /// It is only a candidate until checked against the file's lexed comments; None for other functions or when no such comment exists.
+    pub(crate) ignore_comment_line: Option<usize>,
     pub(crate) unpinned_should_panic: bool,
     pub(crate) body_is_declarative_literal: bool,
     /// Cyclomatic, nesting and cognitive complexity counted on the parsed body.
@@ -46,6 +54,7 @@ impl FunctionBlock {
 /// `item_mod` is the parsed module and `lines` its source lines; a function-name span past the end of `lines` can panic while a block is built.
 /// `test_context` is true inside test code, and it is turned on for this module's items when `is_test_module` accepts `item_mod`.
 /// Each block found in the module's items is appended to `blocks`.
+/// Returns unit.
 pub(crate) fn collect_module_function_blocks(
     item_mod: &syn::ItemMod,
     lines: &[&str],
@@ -71,7 +80,7 @@ pub(crate) struct FunctionBlockParts<'a> {
     pub(crate) attrs: &'a [syn::Attribute],
     pub(crate) test_context: bool,
     pub(crate) is_async: bool,
-    pub(crate) returns_result: bool,
+    pub(crate) output: &'a ReturnType,
     pub(crate) name_start: LineColumn,
     pub(crate) block_end: LineColumn,
     pub(crate) block: &'a syn::Block,
@@ -93,10 +102,13 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
     let body = line_slice(parts.lines, start, end);
     let is_test = has_test_attr(parts.attrs);
     let test_context = parts.test_context || has_cfg_test_attr(parts.attrs);
+    let ignore_without_reason = has_ignore_without_reason(parts.attrs);
 
     FunctionBlock {
         name: parts.name,
         param_count: parts.param_count,
+        is_trait_impl: false,
+        body_range: parts.block.span().byte_range(),
         start_line: start + 1,
         declaration_line: function_index + 1,
         line_count: end.saturating_sub(start) + 1,
@@ -110,8 +122,14 @@ pub(crate) fn function_block_from_parts(parts: FunctionBlockParts<'_>) -> Functi
         is_test,
         test_context,
         is_async: parts.is_async,
-        returns_result: parts.returns_result,
-        ignore_without_reason: has_ignore_without_reason(parts.attrs),
+        returns_result: is_result_return_type(parts.output),
+        infallible_error: has_infallible_error(parts.output),
+        ignore_without_reason,
+        ignore_comment_line: if is_test && ignore_without_reason {
+            ignore_comment_candidate(parts.attrs, parts.lines)
+        } else {
+            None
+        },
         unpinned_should_panic: has_unpinned_should_panic_attrs(parts.attrs),
         body_is_declarative_literal: is_declarative_literal_body(parts.block),
         complexity: syntax_complexity(parts.block),
@@ -131,14 +149,12 @@ fn declaration_code_line_count(body: &str, declaration_offset: usize) -> usize {
         .count()
 }
 
-/// True iff the block is exactly one trailing expression whose shape is a
-/// "data declaration": array literal, `vec!` macro, struct/enum literal,
-/// or a `match` whose every arm body is a pure expression (no statements
-/// inside any arm block). Used by `size.function-length` to avoid flagging
-/// functions whose length is entirely table data, not logic. Anything with
-/// preceding statements, control flow outside the trailing expression, or
-/// match arms with embedded statement blocks is NOT declarative.
+/// True when the block is exactly one trailing "data declaration" expression, so `size.function-length` skips table-only functions.
 ///
+/// A data declaration is an array literal, a `vec!` macro, a struct or enum literal, or a `match` whose every arm body is a pure expression.
+/// Any preceding statement, control flow outside the trailing expression, or match arm with a statement block makes it not declarative.
+///
+/// `block` is the parsed body of the function being measured.
 /// Returns true when `block` holds only such a trailing expression, and false otherwise.
 pub(crate) fn is_declarative_literal_body(block: &syn::Block) -> bool {
     if block.stmts.len() != 1 {
@@ -223,6 +239,44 @@ pub(crate) fn is_result_return_type(output: &ReturnType) -> bool {
         .unwrap_or(false)
 }
 
+/// Check the written error argument of a Result for Rust's never type or the standard Infallible spelling.
+///
+/// `output` is the parsed signature return. Returns false for single-argument aliases and other error types.
+fn has_infallible_error(output: &ReturnType) -> bool {
+    let ReturnType::Type(_, return_type) = output else {
+        return false;
+    };
+    let Type::Path(path) = return_type.as_ref() else {
+        return false;
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return false;
+    };
+    if segment.ident != "Result" {
+        return false;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return false;
+    };
+    let Some(syn::GenericArgument::Type(error)) = args.args.get(1) else {
+        return false;
+    };
+    match error {
+        Type::Never(_) => true,
+        Type::Path(path) => {
+            let mut names = path.path.segments.iter().map(|part| &part.ident);
+            match (names.next(), names.next(), names.next(), names.next()) {
+                (Some(name), None, None, None) => name == "Infallible",
+                (Some(root), Some(module), Some(name), None) => {
+                    (root == "core" || root == "std") && module == "convert" && name == "Infallible"
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Counts occurrences of `pattern` that appear inside a loop body in
 /// `source`. `count_line` selects the source lines eligible for the caller's pattern.
 ///
@@ -303,6 +357,7 @@ impl LoopPatternState {
     /// Consume any matches still left after the line's last character, counting each one while a tracked loop scope is open.
     ///
     /// `matches` holds the line's match start offsets in order and `next_match` is the index of the first one not yet counted.
+    /// Returns unit.
     fn count_remaining_matches(&mut self, matches: &[usize], mut next_match: usize) {
         while next_match < matches.len() {
             self.count_match_inside_loop();
@@ -311,6 +366,8 @@ impl LoopPatternState {
     }
 
     /// Count one pattern match when a tracked loop scope is open at the current position, and ignore it otherwise.
+    ///
+    /// Returns unit.
     fn count_match_inside_loop(&mut self) {
         if !self.loop_depths.is_empty() {
             self.occurrences += 1;
@@ -320,6 +377,7 @@ impl LoopPatternState {
     /// Track brace depth for one source character, ignoring every character but braces.
     ///
     /// `character` is the line's next character: `{` enters a scope and `}` leaves one.
+    /// Returns unit.
     fn apply_source_char(&mut self, character: char) {
         match character {
             '{' => self.enter_scope(),
@@ -329,6 +387,8 @@ impl LoopPatternState {
     }
 
     /// Open one brace scope, track it as a loop scope when a pending loop marker is not static bounded, and clear that marker.
+    ///
+    /// Returns unit.
     fn enter_scope(&mut self) {
         self.depth += 1;
         if let Some(ignored) = self.pending_loop_ignored.take() {
@@ -339,6 +399,8 @@ impl LoopPatternState {
     }
 
     /// Close one brace scope, dropping every loop body opened at or inside the current depth.
+    ///
+    /// Returns unit.
     fn leave_scope(&mut self) {
         self.loop_depths
             .retain(|loop_depth| *loop_depth < self.depth);

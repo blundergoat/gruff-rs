@@ -1,21 +1,19 @@
+//! Project-wide dead-code rule for private items that no analysed source refers to.
+//!
+//! A name found only at its declaration is a candidate for review. Macros and conditional compilation can hide genuine uses.
+//! A partial scan therefore gets a `partial-context-rule-suppressed` diagnostic instead of findings.
+
 use super::*;
 
-/// Emits `dead-code.unused-private-item-candidate` for private items that appear
-/// unreferenced across the whole project.
+/// Emits `dead-code.unused-private-item-candidate` for private items that appear unreferenced across the whole project.
 ///
-/// Usage: invoked by `analyse_project` after the identifier index is built.
-///
-/// Contract: emits only when the rule is enabled AND project coverage is
-/// complete; a private item flags when its identifier appears at most once
-/// (its definition) across all analysed sources.
-///
-/// Failure behaviour: on partial coverage it emits no findings and instead
-/// appends a `partial-context-rule-suppressed` diagnostic pointing at a full
-/// `analyse .`, because cross-file reference counts are not authoritative then.
+/// `analyse_project` calls it after the identifier index is built; an item is flagged when its identifier appears at most once (its definition).
+/// On partial coverage the counts are incomplete, so it emits only a `partial-context-rule-suppressed` diagnostic pointing at a full `analyse .`.
 ///
 /// `context` supplies the project's item summaries, identifier counts and coverage, and `config` decides whether the rule is enabled.
 /// `diagnostics` receives the suppression diagnostic on partial coverage, and `findings` gains one finding per flagged item.
 /// Nothing is appended to either when the rule is disabled.
+/// Returns unit.
 pub(crate) fn analyse_project_dead_code_rules(
     context: &ProjectContext,
     config: &Config,

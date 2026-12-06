@@ -6,6 +6,10 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "runtime_panic.rs"]
+mod runtime_panic;
+pub(crate) use runtime_panic::runtime_panic_source;
+
 #[path = "safety_rationale.rs"]
 mod safety_rationale;
 #[path = "behavior_rules/tls_sql.rs"]
@@ -25,21 +29,22 @@ static PROCESS_LITERAL_PROGRAM_REGEX: OnceLock<Regex> = OnceLock::new();
 static INSECURE_RNG_FOR_SECRETS_REGEX: OnceLock<Regex> = OnceLock::new();
 static WEAK_CRYPTO_IMPORT_REGEX: OnceLock<Regex> = OnceLock::new();
 static WEAK_CRYPTO_CONSTRUCTOR_REGEX: OnceLock<Regex> = OnceLock::new();
+static UNSAFE_IMPL_REGEX: OnceLock<Regex> = OnceLock::new();
 
 /// Check each source line for unsafe and waste patterns in the user's scan.
 /// A proved external test module affects only `waste.unwrap-expect`.
 ///
-/// `file` is the file each finding names, and `source` is its full text, which the rules also read through string- and comment-masked copies.
+/// `unit` supplies the file, its source and its external test ownership. Each entry of `runtime_lines` pairs
+/// the runtime source, which preserves literal arguments, with the same line stripped of comments and strings.
 /// `blocks` are the parsed functions whose test-context line ranges silence both waste rules, and new findings are appended to `findings`.
-/// `external_test_module` is true when another selected file proved this file is a test module.
+/// Returns unit.
 pub(crate) fn analyse_line_rules(
-    file: &SourceFile,
-    source: &str,
+    unit: &SourceUnit<'_>,
     blocks: &[FunctionBlock],
-    external_test_module: bool,
+    runtime_lines: Vec<(&str, &str)>,
     findings: &mut Vec<Finding>,
 ) {
-    let source_lines: Vec<&str> = source.lines().collect();
+    let source = unit.source;
     let searchable_source = strip_rust_string_literals(source);
     let raw_lines: Vec<&str> = searchable_source.lines().collect();
     let code_only_source = strip_rust_comments_after_string_mask(&searchable_source);
@@ -50,12 +55,12 @@ pub(crate) fn analyse_line_rules(
         .map(|block| (block.start_line, block.start_line + block.line_count))
         .collect();
     let context = LineRuleContext {
-        file,
-        source_lines: &source_lines,
+        file: unit.file,
         raw_lines: &raw_lines,
         code_only_lines: &code_only_lines,
         test_context_ranges: &test_context_ranges,
-        external_test_module,
+        external_test_module: unit.external_test_module,
+        runtime_lines,
     };
 
     for line_index in 0..raw_lines.len() {
@@ -68,8 +73,8 @@ pub(crate) fn analyse_line_rules(
 /// The external-module fact comes from another selected parsed file.
 /// A developer scanning only this file receives no parent-module exception.
 pub(crate) struct LineRuleContext<'a> {
+    runtime_lines: Vec<(&'a str, &'a str)>,
     file: &'a SourceFile,
-    source_lines: &'a [&'a str],
     raw_lines: &'a [&'a str],
     code_only_lines: &'a [&'a str],
     test_context_ranges: &'a [(usize, usize)],
@@ -80,12 +85,12 @@ impl LineRuleContext<'_> {
     /// Run the safety and waste line rules on one source line.
     ///
     /// `line_index` is the zero-based position of the line, and new findings are appended to `findings`.
+    /// Returns unit.
     fn analyse_line(&self, line_index: usize, findings: &mut Vec<Finding>) {
         let line_number = line_index + 1;
-        let source_line = self.source_lines[line_index];
         let code_only_line = self.code_only_lines[line_index];
         self.analyse_safety_line(code_only_line, line_index, line_number, findings);
-        self.analyse_waste_line(code_only_line, source_line, line_number, findings);
+        self.analyse_waste_line(code_only_line, line_number, findings);
     }
 
     /// Decide whether a line belongs to test code that the waste rules leave silent.
@@ -121,11 +126,12 @@ fn file_path_is_test_code(display_path: &str) -> bool {
 }
 
 impl LineRuleContext<'_> {
-    /// Flag an `unsafe` block on one line whose nearby SAFETY rationale is missing or too weak.
+    /// Flag an unsafe block or impl whose nearby SAFETY rationale is missing or too weak.
     ///
     /// `code_only_line` is the line with strings and comments masked; `line_index` is its zero-based position for the rationale search.
     /// `line_number` is the one-based line each finding reports.
     /// A missing rationale appends `security.unsafe-block` to `findings`, and a weak one appends `docs.weak-safety-rationale`.
+    /// Returns unit.
     fn analyse_safety_line(
         &self,
         code_only_line: &str,
@@ -133,29 +139,27 @@ impl LineRuleContext<'_> {
         line_number: usize,
         findings: &mut Vec<Finding>,
     ) {
-        let has_unsafe =
-            static_regex(&UNSAFE_BLOCK_REGEX, r"\bunsafe\s*\{").is_match(code_only_line);
-        if !has_unsafe {
+        let Some((site, remediation)) = unsafe_site(code_only_line) else {
             return;
-        }
+        };
         match find_nearby_safety_rationale(self.raw_lines, line_index) {
             None => {
                 let mut result = finding(SimpleFindingDescriptor {
                     rule_id: "security.unsafe-block",
-                    message: "Unsafe block lacks a nearby SAFETY rationale.".into(),
+                    message: format!("{site} lacks a nearby SAFETY rationale."),
                     file: self.file,
                     line: Some(line_number),
                     severity: Severity::Warning,
                     pillar: Pillar::Security,
                 });
-                result.remediation = Some("Keep the unsafe block as small as possible and add a `// SAFETY:` comment stating the invariant that makes it sound.".to_string());
+                result.remediation = Some(remediation.to_string());
                 findings.push(result);
             }
             Some(rationale) if is_weak_safety_rationale(&rationale) => {
                 findings.push(Finding::new(FindingDescriptor {
                         rule_id: "docs.weak-safety-rationale".to_string(),
                         message: format!(
-                            "Unsafe block's SAFETY rationale is too short or vague: `{}`.",
+                            "{site}'s SAFETY rationale is too short or vague: `{}`.",
                             rationale.trim()
                         ),
                         file_path: self.file.display_path.clone(),
@@ -177,19 +181,19 @@ impl LineRuleContext<'_> {
 
     /// Flag `unwrap`/`expect` calls and possibly avoidable `clone()` calls on one line, skipping test-context lines.
     ///
-    /// `line` is the code-only text the patterns match; `raw_line` is the original text used to recognise accepted unwrap shapes.
+    /// `line` is the code-only text from the original source used to check clone calls and test attributes.
     /// `line_number` is the one-based line reported, and new findings are appended to `findings`.
     /// The unwrap check also stays silent when the file is a proved external test module.
-    fn analyse_waste_line(
-        &self,
-        line: &str,
-        raw_line: &str,
-        line_number: usize,
-        findings: &mut Vec<Finding>,
-    ) {
-        // A proved external test module is test code; other unwrap calls remain in the user's report.
-        if static_regex(&UNWRAP_EXPECT_CALL_REGEX, r"\.(unwrap|expect)\s*\(").is_match(line)
-            && !is_accepted_unwrap_line(raw_line, &self.file.display_path)
+    /// Returns unit.
+    fn analyse_waste_line(&self, line: &str, line_number: usize, findings: &mut Vec<Finding>) {
+        // A file containing only a shebang or byte-order mark has no corresponding runtime line.
+        let (runtime_source, runtime_code) = self
+            .runtime_lines
+            .get(line_number - 1)
+            .copied()
+            .unwrap_or_default();
+        if static_regex(&UNWRAP_EXPECT_CALL_REGEX, r"\.(unwrap|expect)\s*\(").is_match(runtime_code)
+            && !is_accepted_unwrap_line(runtime_source, &self.file.display_path)
             && !line.contains("#[test]")
             && !self.line_is_in_test_context(line_number)
             && !self.external_test_module
@@ -225,11 +229,32 @@ impl LineRuleContext<'_> {
     }
 }
 
+/// Name the unsafe site on one source line, so the finding message and remediation fit a block or an impl.
+///
+/// `line` is the source line with strings and comments masked.
+/// Returns the message label and remediation for an `unsafe {` block, else for an `unsafe impl`, or `None` when the line has neither.
+fn unsafe_site(line: &str) -> Option<(&'static str, &'static str)> {
+    if static_regex(&UNSAFE_BLOCK_REGEX, r"\bunsafe\s*\{").is_match(line) {
+        Some((
+            "Unsafe block",
+            "Keep the unsafe block as small as possible and add a `// SAFETY:` comment stating the invariant that makes it sound.",
+        ))
+    } else if static_regex(&UNSAFE_IMPL_REGEX, r"\bunsafe\s+impl\b").is_match(line) {
+        Some((
+            "Unsafe impl",
+            "Add a `// SAFETY:` comment stating why this trait implementation satisfies the safety contract.",
+        ))
+    } else {
+        None
+    }
+}
+
 /// Report risky standard-library process builders after resolving their constructor imports.
 ///
 /// `file` is the file each finding names, `source` is its text, and `ast` is its parsed tree for resolving `Command` imports by scope.
 /// Each line constructing a standard-library `Command` with a risk signal appends one `security.process-command` finding to `findings`.
 /// Lines matching the command-factory or fixed `taskkill` cleanup patterns are skipped before signals are read.
+/// Returns unit.
 pub(crate) fn analyse_process_commands(
     file: &SourceFile,
     source: &str,
@@ -347,6 +372,7 @@ impl ProcessImportProvenance {
     ///
     /// `new_provenance` is the origin of one more binding: an `Unbound` `self` adopts it, while an `Unbound` or equal value changes nothing.
     /// Any other pair sets `self` to `Conflicting`.
+    /// Returns unit.
     fn record(&mut self, new_provenance: Self) {
         *self = match (*self, new_provenance) {
             (Self::Unbound, provenance) => provenance,
@@ -401,6 +427,7 @@ impl ProcessCommandImports {
     /// `source_path` is the imported path, ending in the imported item, and `local_name` is the name the `use` binds in this scope.
     /// Only a `Command` or `process` name whose path also ends in that name is recorded on `self`.
     /// It counts as standard-library only for exactly `std::process::Command` or `std::process`, and as another origin otherwise.
+    /// Returns unit.
     fn record_binding(&mut self, source_path: &[String], local_name: &str) {
         // Only a local `Command` binding can resolve the bare constructor spelling.
         if local_name == "Command"
@@ -496,6 +523,7 @@ impl ProcessCommandScopeCollector {
     ///
     /// `span` gives the scope's first and last source lines, and `imports` are the bindings in effect there.
     /// The entry is appended to the collector's nested scopes at the current depth.
+    /// Returns unit.
     fn push_scope(&mut self, span: proc_macro2::Span, imports: ProcessCommandImports) {
         self.nested_scopes.push(ScopedProcessCommandImports {
             start_line: span.start().line,
@@ -508,6 +536,9 @@ impl ProcessCommandScopeCollector {
 
 impl<'ast> Visit<'ast> for ProcessCommandScopeCollector {
     /// Apply block-local imports to functions, closures, and nested expression blocks.
+    ///
+    /// `block` is the visited block; its `use` statements shadow the enclosing imports until its walk ends.
+    /// Returns unit.
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let local_imports = process_command_imports_from_statements(&block.stmts);
         let enclosing_imports = self.active_imports;
@@ -523,6 +554,7 @@ impl<'ast> Visit<'ast> for ProcessCommandScopeCollector {
     ///
     /// `item_mod` is the module item; a module declared without an inline body is skipped.
     /// An inline module is recorded one level deeper with only its own imports, and the enclosing imports return after its items are visited.
+    /// Returns unit.
     fn visit_item_mod(&mut self, item_mod: &'ast syn::ItemMod) {
         let Some((_, module_items)) = &item_mod.content else {
             return;
@@ -585,6 +617,7 @@ fn process_command_imports_from_trees<'a>(
 ///
 /// `tree` is the subtree to walk, and `path_prefix` holds the path segments above it; segments pushed while recursing are popped again.
 /// Bindings found are recorded in `imports`, and a `std::process::*` glob marks the bare `Command` as standard-library.
+/// Returns unit.
 fn collect_process_command_bindings(
     tree: &syn::UseTree,
     path_prefix: &mut Vec<String>,
@@ -649,6 +682,7 @@ fn is_import_path(path: &[String], expected: &[&str]) -> bool {
 /// `block` is the function; the check runs only when a name segment is a word such as token, secret, key, password, nonce or salt.
 /// `searchable_body` is its body text, searched after comments are masked, and `file` is the file the finding names.
 /// Only the first matching call is reported, as one `security.insecure-rng-for-secrets` finding appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_insecure_rng_for_secrets(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -747,6 +781,7 @@ fn is_secret_like_rng_function_name(name: &str) -> bool {
 ///
 /// `source` is the file text, searched with string literals and comments masked, and `file` is the file each finding names.
 /// Each primitive is reported once, at its first `use` or else its first constructor, as a `security.weak-crypto` finding in `findings`.
+/// Returns unit.
 pub(crate) fn analyse_weak_crypto(file: &SourceFile, source: &str, findings: &mut Vec<Finding>) {
     let searchable = strip_rust_comments_after_string_mask(&strip_rust_string_literals(source));
     let starts = line_starts(source);
@@ -792,6 +827,7 @@ impl WeakCryptoReporter<'_, '_> {
     ///
     /// `primitive` is the matched spelling; variants such as `md5`, `md_5` and `Md5` normalise to one name and are reported once.
     /// `byte_index` is the match's byte offset, which picks the reported line.
+    /// Returns unit.
     fn push(&mut self, primitive: &str, byte_index: usize) {
         let normalized = normalize_weak_crypto_primitive(primitive);
         if !self.emitted.insert(normalized.to_string()) {
@@ -1169,6 +1205,7 @@ fn process_command_has_execution_sink(raw_window: &str) -> bool {
 ///
 /// `file` and `line` locate the constructor, and `risk_signals` are the signal names stored in the finding's metadata.
 /// The high-confidence finding is appended to `findings`.
+/// Returns unit.
 fn push_process_command_finding(
     file: &SourceFile,
     line: usize,
