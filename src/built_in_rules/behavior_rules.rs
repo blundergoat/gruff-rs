@@ -10,12 +10,23 @@ use std::collections::HashSet;
 mod runtime_panic;
 pub(crate) use runtime_panic::runtime_panic_source;
 
+#[path = "behavior_rules/jwt_verification.rs"]
+mod jwt_verification;
+#[path = "behavior_rules/plaintext_transport.rs"]
+mod plaintext_transport;
 #[path = "safety_rationale.rs"]
 mod safety_rationale;
+#[path = "behavior_rules/security_scopes.rs"]
+mod security_scopes;
+#[path = "behavior_rules/timing_comparison.rs"]
+mod timing_comparison;
 #[path = "behavior_rules/tls_sql.rs"]
 mod tls_sql;
 
+pub(crate) use jwt_verification::analyse_jwt_verify_bypass;
+pub(crate) use plaintext_transport::analyse_plaintext_transport_literal;
 pub(crate) use safety_rationale::{find_nearby_safety_rationale, is_weak_safety_rationale};
+pub(crate) use timing_comparison::analyse_timing_safe_comparison;
 pub(crate) use tls_sql::{analyse_sql_dynamic_query, analyse_tls_verification_disabled};
 
 static PROCESS_SHELL_INTERPRETER_REGEX: OnceLock<Regex> = OnceLock::new();

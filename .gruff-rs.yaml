@@ -279,7 +279,7 @@ rules:
     enabled: true
   # Flags workflow-level scoped writes and permissions: write-all grants.
   security.github-actions-broad-permissions:
-    enabled: false
+    enabled: true
   # Flags pull_request_target workflows for manual secret and checkout review.
   security.github-actions-pull-request-target:
     enabled: true
@@ -294,9 +294,15 @@ rules:
     enabled: true
   # Flags all-interface listener literals in executable Rust, including tests and CI helpers.
   security.hardcoded-bind-all-interfaces:
-    enabled: false
+    enabled: true
   # Flags non-cryptographic rand calls inside secret-like generation functions.
   security.insecure-rng-for-secrets:
+    enabled: true
+  # Flags JWT signature checks turned off, and claims decoded without one and used beyond logging in the same function.
+  security.jwt-verify-bypass:
+    enabled: true
+  # Flags http:// URLs naming a remote host in an HTTP request the same function sends.
+  security.plaintext-transport-literal:
     enabled: true
   # Flags process command construction for manual argument validation.
   security.process-command:
@@ -309,6 +315,9 @@ rules:
     enabled: false
   # Flags HTML/template output that includes request-derived values without local escaping evidence.
   security.template-injection-xss:
+    enabled: true
+  # Flags a computed MAC, or a computed hash beside a secret name, compared with == or !=.
+  security.timing-safe-comparison:
     enabled: true
   # Flags explicit TLS certificate or hostname verification bypasses.
   security.tls-verification-disabled:

@@ -12,6 +12,50 @@ pub(crate) struct ProjectIndexBuilders<'a> {
     pub(crate) call_names: &'a mut Vec<CallNameSummary>,
 }
 
+/// One Rust file's share of the project index, ready to merge on the calling thread.
+///
+/// Project rules use these owned summaries to check references across the selected files.
+/// The worker keeps its syntax tree for per-file analysis.
+pub(crate) struct ProjectIndexPart {
+    pub(super) file_path: String,
+    pub(super) identifier_counts: BTreeMap<String, usize>,
+    pub(super) modules: Vec<ModuleSummary>,
+    pub(super) items: Vec<ItemSummary>,
+    pub(super) call_names: Vec<CallNameSummary>,
+}
+
+/// Index one parsed Rust file into its identifier counts, modules, items and call names.
+///
+/// `source` is a parsed file; only a file with a Rust syntax tree contributes to the index.
+///
+/// Returns the file's part, or None for a file without a syntax tree.
+/// Identifier counts come from the file's `rust_code_reference_source` text rather than its raw text.
+pub(crate) fn project_index_part(source: &ParsedSource) -> Option<ProjectIndexPart> {
+    let ast = source.rust_ast.as_ref()?;
+    let mut part = ProjectIndexPart {
+        file_path: source.file.display_path.clone(),
+        identifier_counts: BTreeMap::new(),
+        modules: Vec::new(),
+        items: Vec::new(),
+        call_names: Vec::new(),
+    };
+    let reference_source = rust_code_reference_source(&source.source);
+    count_rust_identifiers(&reference_source, &mut part.identifier_counts);
+    let module_path = inferred_file_module_path(&source.file);
+    collect_project_rust_index(
+        &source.file,
+        &source.source,
+        ast,
+        &module_path,
+        ProjectIndexBuilders {
+            modules: &mut part.modules,
+            items: &mut part.items,
+            call_names: &mut part.call_names,
+        },
+    );
+    Some(part)
+}
+
 /// Index one parsed Rust file for project-wide analysis by recording its modules, items and call names.
 ///
 /// `file` is the scanned file the summaries point back to, and `source` is its text, which the call-name scan reads.

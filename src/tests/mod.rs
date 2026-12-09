@@ -338,5 +338,9 @@ fn project_context_for_test(project_root: &Path) -> ProjectContext {
     let discovery = discover_sources(project_root, &options, &Config::default());
     let (parsed_sources, read_diagnostics) = read_and_parse_sources(&discovery.files);
     assert!(read_diagnostics.is_empty(), "{read_diagnostics:?}");
-    build_project_context(project_root, &parsed_sources, ProjectCoverage::default())
+    let parts = parsed_sources
+        .iter()
+        .filter_map(crate::project::project_index_part)
+        .collect();
+    build_project_context(project_root, parts, ProjectCoverage::default())
 }

@@ -81,13 +81,15 @@ pub(crate) struct ProjectCoverage {
 }
 
 impl ProjectCoverage {
-    /// Return true when `diagnostics` contain no failures or skipped files that could still hold a reviewed finding.
+    /// Return whether `diagnostics` allow a whole-project scan to mark missing baseline findings as resolved.
+    ///
+    /// A nonfatal skip, such as invalid UTF-8 in a text file, still leaves open whether that file holds a reviewed finding.
     pub(crate) fn sources_complete(diagnostics: &[RunDiagnostic]) -> bool {
-        !diagnostics.iter().any(|note| {
-            note.is_failure()
+        !diagnostics.iter().any(|diagnostic| {
+            diagnostic.is_failure()
                 || matches!(
-                    note.diagnostic_type.as_str(),
-                    "read-error" | "bounded-deep-scan"
+                    diagnostic.diagnostic_type.as_str(),
+                    "read-error" | "read-skip-non-utf8" | "bounded-deep-scan"
                 )
         })
     }

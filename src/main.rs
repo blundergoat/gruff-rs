@@ -29,6 +29,7 @@ use syn::{FnArg, ImplItem, Item, ReturnType, Type, Visibility};
 
 mod analyse_project;
 mod analysis;
+mod analysis_workers;
 mod baseline;
 mod baseline_file;
 mod baseline_identity;

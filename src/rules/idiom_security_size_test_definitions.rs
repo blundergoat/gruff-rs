@@ -148,10 +148,8 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
             "Flags GitHub event values interpolated directly into workflow or composite-action shell steps.",
         )
     },
-    // Blind validation measured 1/1 right, but fewer than ten findings; keep opt-in.
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
+    // On by default under workspace ADR-012: blind validation measured 1/1 right, and few findings never keep a rule off.
+    rule_definition!(
         "security.github-actions-broad-permissions",
         "GitHub Actions broad permissions",
         Pillar::Security,
@@ -167,8 +165,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
             },
         ],
         related: &[],
-        )
-    },
+    ),
     rule_definition!(
         "security.github-actions-pull-request-target",
         "GitHub Actions pull_request_target",
@@ -307,6 +304,51 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         )
     },
     rule_definition!(
+        "security.jwt-verify-bypass",
+        "JWT signature not verified",
+        Pillar::Security,
+        RuleKind::Rust,
+        Severity::Warning,
+        Confidence::Medium,
+        None,
+        "Flags JWT signature checks turned off, and claims decoded without one and used beyond logging in the same function.",
+        false_positives: &[FalsePositiveShape {
+            shape: "A token decoded without verification in one function and verified in another, such as a helper whose caller checks the signature.",
+            mitigation: "The rule reads one function at a time, so verify the token in the function that decodes it, or add an `exclude:` entry limited to that path and message.",
+        }],
+        related: &[],
+    ),
+    rule_definition!(
+        "security.plaintext-transport-literal",
+        "Plaintext HTTP endpoint",
+        Pillar::Security,
+        RuleKind::Rust,
+        Severity::Warning,
+        Confidence::Medium,
+        None,
+        "Flags http:// URLs naming a remote host in an HTTP request the same function sends.",
+        false_positives: &[FalsePositiveShape {
+            shape: "An http:// address on a private network the project controls, such as a service name inside a container network.",
+            mitigation: "The rule cannot see the network path, so confirm the link is private and trusted, then add an `exclude:` entry limited to that path and message.",
+        }],
+        related: &[],
+    ),
+    rule_definition!(
+        "security.timing-safe-comparison",
+        "Digest compared without constant time",
+        Pillar::Security,
+        RuleKind::Rust,
+        Severity::Warning,
+        Confidence::Medium,
+        None,
+        "Flags a computed MAC, or a computed hash beside a secret name, compared with == or !=.",
+        false_positives: &[FalsePositiveShape {
+            shape: "A hash of public content compared beside a name that carries a secret word, such as a session cache entry's checksum, reports even though no secret can leak through its timing.",
+            mitigation: "Rename the value so it no longer names a secret, or compare with `subtle::ConstantTimeEq`, which costs nothing for public content.",
+        }],
+        related: &[],
+    ),
+    rule_definition!(
         "security.tls-verification-disabled",
         "TLS verification disabled",
         Pillar::Security,
@@ -389,10 +431,8 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         }],
         related: &[],
     ),
-    // Blind validation measured 9/9 right, but fewer than ten findings; keep opt-in.
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
+    // On by default under workspace ADR-012: blind validation measured 9/9 right, and few findings never keep a rule off.
+    rule_definition!(
         "security.hardcoded-bind-all-interfaces",
         "Hardcoded bind to all interfaces",
         Pillar::Security,
@@ -406,8 +446,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
             mitigation: "Prefer loopback for same-host tests; otherwise add a documented `exclude:` entry limited to the harness path and bind-all message.",
         }],
         related: &[],
-        )
-    },
+    ),
     RuleDefinition {
         default_enabled: false,
         ..rule_definition!(

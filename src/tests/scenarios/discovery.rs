@@ -267,6 +267,60 @@ pub(crate) fn explicit_files_bypass_git_and_fallback_but_not_vcs_internals() {
     .is_none());
 }
 
+/// A text file skipped for invalid UTF-8 was never read, so a root scan keeps its reviewed rows rather than resolving them.
+#[test]
+pub(crate) fn root_scan_with_a_skipped_non_utf8_file_preserves_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    // Sensitive-data findings are never baselined, so a config text rule supplies the reviewed finding.
+    write_config(
+        dir.path(),
+        "custom_rules:\n  - id: custom.todo-marker\n    pillar: Documentation\n    severity: advisory\n    message: TODO marker\n    scope: text\n    pattern: TODO\n",
+    );
+    fs::write(dir.path().join("README.md"), "# Fixture\n").expect("readme write");
+    fs::write(
+        dir.path().join("notes.txt"),
+        "TODO: rotate the staging token\n",
+    )
+    .expect("notes write");
+    let options = |baseline: AnalysisOptions| AnalysisOptions {
+        no_config: false,
+        ..baseline
+    };
+    let generated = run_project_analysis(
+        dir.path(),
+        options(AnalysisOptions {
+            generate_baseline: Some(PathBuf::from("baseline.json")),
+            ..default_test_options()
+        }),
+    )
+    .expect("baseline generation succeeds");
+    assert!(generated
+        .findings
+        .iter()
+        .any(|finding| finding.file_path == "notes.txt"));
+
+    fs::write(
+        dir.path().join("notes.txt"),
+        b"TODO: rotate the staging token\n\x80\n",
+    )
+    .expect("invalid notes write");
+    let report = run_project_analysis(
+        dir.path(),
+        options(AnalysisOptions {
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_baseline: false,
+            ..default_test_options()
+        }),
+    )
+    .expect("scan report");
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|note| note.diagnostic_type == "read-skip-non-utf8"));
+    assert_eq!(report.baseline.expect("reviewed baseline").absent_count, 0);
+}
+
 #[test]
 pub(crate) fn broad_scan_skips_invalid_utf8_low_risk_text_non_fatally() {
     let _guard = analysis_lock();

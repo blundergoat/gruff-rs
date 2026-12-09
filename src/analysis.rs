@@ -4,6 +4,8 @@
 //! External test-module ownership is proved only from the selected, parsed directory scan.
 
 use super::*;
+use crate::analysis_workers::{analyse_discovered_sources_with_artifacts, AnalysisArtifacts};
+use crate::inline_suppressions::apply_all_suppressions;
 
 /// Turn each requested input path that does not exist into a `missing-path` diagnostic for the report.
 ///
@@ -230,7 +232,7 @@ const BUILT_IN_TEST_PATH_DIRECTORIES: &[&str] = &[
 ];
 
 /// Matches a whole base name that marks a test file in any family language, e.g. `keys_test.go` or `login.spec.ts`.
-const BUILT_IN_TEST_FILE_NAME_PATTERN: &str = r"^(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs))$";
+const BUILT_IN_TEST_FILE_NAME_PATTERN: &str = r"^(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts))$";
 
 static BUILT_IN_TEST_FILE_NAME_REGEX: OnceLock<Regex> = OnceLock::new();
 
@@ -319,7 +321,7 @@ fn split_test_path_findings(
 ///
 /// `file_path` is the finding's path, with backslashes read as separators; any listed directory name, in any letter case, marks test code.
 /// Returns true for such a directory on the path or a base name matching the family test-file pattern, and false otherwise.
-fn is_built_in_test_path(file_path: &str) -> bool {
+pub(crate) fn is_built_in_test_path(file_path: &str) -> bool {
     let normalized = file_path.replace('\\', "/");
     let mut segments: Vec<&str> = normalized.split('/').collect();
     let file_name = segments.pop().unwrap_or_default();
@@ -509,6 +511,11 @@ fn sensitive_exclusion_matches_finding(
         .is_none_or(|symbol| finding.symbol.as_deref() == Some(symbol))
 }
 
+/// Stack size given to each thread that parses or analyses Rust.
+/// syn's parser and the rule visitors recurse once per nesting level.
+/// A main thread has 8 MiB on Linux and 1 MiB on Windows by default, and syn overflows 1 MiB at about 150 nested generics.
+pub(crate) const ANALYSIS_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Analyse the selected sources under a project root and assemble the report, recording history when the options ask for it.
 /// Analysis runs on a thread with a 64 MiB stack, room for deeply nested Rust; a panic there is re-raised on the calling thread.
 /// When that thread cannot start, analysis runs on the calling thread instead.
@@ -524,9 +531,7 @@ pub(crate) fn run_analysis_in_project(
     std::thread::scope(|scope| {
         let analysis = std::thread::Builder::new()
             .name("gruff-analysis".to_string())
-            // syn's parser and the rule visitors recurse once per nesting level.
-            // A main thread has 8 MiB on Linux and 1 MiB on Windows by default, and syn overflows 1 MiB at about 150 nested generics.
-            .stack_size(64 * 1024 * 1024)
+            .stack_size(ANALYSIS_STACK_BYTES)
             .spawn_scoped(scope, || analyse_in_project(project_root, options, config));
         match analysis {
             Ok(handle) => handle
@@ -619,19 +624,19 @@ fn collect_report_inputs(
 ) -> Result<ReportInputs, String> {
     let analysed_paths = analysed_display_paths(&discovery.files);
     let whole_project = coverage.covers_whole_project(project_root, &options.paths);
-    let (findings, function_blocks_by_file) =
-        analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
+    let scan = analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
+    let lint_scopes = &scan.lint_scopes_by_file;
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
     // This keeps explicit exclusions ahead of baseline states and out of newly generated baselines (`baseline.v3.json`).
     let (mut findings, summaries, suppressed_findings) =
-        crate::inline_suppressions::apply_all_suppressions(findings, config, project_root);
+        apply_all_suppressions(scan.findings, config, project_root, lint_scopes);
     let all_findings = findings.clone();
     let excluded_identities = baseline::excluded_baseline_identities(&suppressed_findings);
     let (baseline_report, per_rule_deltas, all_findings_summary) = resolve_run_baseline(
         project_root,
         options,
         &mut findings,
-        &function_blocks_by_file,
+        &scan.function_blocks_by_file,
         &excluded_identities,
         &mut diagnostics,
         whole_project,
@@ -655,26 +660,23 @@ fn collect_report_inputs(
         inputs,
         diff_filter,
         &analysed_paths,
-        &function_blocks_by_file,
+        &scan.function_blocks_by_file,
     ))
 }
 
-/// Run the rules over the discovered sources and hand back the named findings and the parsed functions.
+/// Run the rules over the discovered sources and hand back the named findings, the parsed functions and the lint scopes.
 ///
 /// `project_root`, `config` and `discovery` give the root, rule settings and selected files; `coverage` says which Rust files the scan covered.
 /// `diagnostics` gains every source-read, parse and project-context diagnostic.
-/// Returns the sorted, deduplicated and named findings and the parsed functions keyed by display path.
+/// Returns the sorted, deduplicated and named findings, with the parsed functions and the lint scopes keyed by display path.
 fn analysed_findings(
     project_root: &Path,
     config: &Config,
     discovery: &DiscoveryResult,
     coverage: ProjectCoverage,
     diagnostics: &mut Vec<RunDiagnostic>,
-) -> (Vec<Finding>, BTreeMap<String, Vec<FunctionBlock>>) {
-    let AnalysisArtifacts {
-        mut findings,
-        function_blocks_by_file,
-    } = analyse_discovered_sources_with_artifacts(
+) -> AnalysisArtifacts {
+    let mut artifacts = analyse_discovered_sources_with_artifacts(
         project_root,
         &discovery.files,
         config,
@@ -684,11 +686,11 @@ fn analysed_findings(
         true,
         diagnostics,
     );
-    sort_and_dedupe_findings(&mut findings);
+    sort_and_dedupe_findings(&mut artifacts.findings);
     // Naming every finding before suppressions or the baseline filter any of them keeps one alert one alert:
     // code scanning reads the same identity the baseline does, and excluded siblings preserve full-file ordinals.
-    name_findings(&mut findings, &function_blocks_by_file);
-    (findings, function_blocks_by_file)
+    name_findings(&mut artifacts.findings, &artifacts.function_blocks_by_file);
+    artifacts
 }
 
 /// Attach each ordinary finding's durable identity, which SARIF publishes as its code-scanning fingerprint.
@@ -965,191 +967,14 @@ pub(crate) fn project_coverage_for_test(
     ))
 }
 
-/// Evidence retained after reading the requested sources.
-///
-/// Findings feed the report. Parsed function blocks let a baseline or changed-symbol scan tie a finding to its declaration.
-/// The block map stays empty when a caller does not request it.
-pub(crate) struct AnalysisArtifacts {
-    pub(crate) findings: Vec<Finding>,
-    pub(crate) function_blocks_by_file: BTreeMap<String, Vec<FunctionBlock>>,
-}
-
-/// Analyze the selected sources and retain optional function evidence for the report.
-///
-/// `project_root` roots project-wide checks, `files` are the sources to read, and `config` selects rules and the deep-scan budget.
-/// `coverage` proves external test ownership, `retain_function_blocks` keeps parsed functions, and `diagnostics` collects errors.
-///
-/// Returns unsorted project and per-file findings plus parsed function blocks keyed by display path (empty when `retain_function_blocks` is false).
-pub(crate) fn analyse_discovered_sources_with_artifacts(
-    project_root: &Path,
-    files: &[SourceFile],
-    config: &Config,
-    mut coverage: ProjectCoverage,
-    retain_function_blocks: bool,
-    diagnostics: &mut Vec<RunDiagnostic>,
-) -> AnalysisArtifacts {
-    let capabilities = AnalysisCapabilities::from_config(config);
-    let (parsed_sources, read_diagnostics) = crate::project::read_and_parse_sources_with_options(
-        files,
-        capabilities.parse_rust,
-        &config.deep_scan_budget,
-    );
-    diagnostics.extend(read_diagnostics);
-    // Reflect unreadable, unparsed, or budget-bounded Rust files before proving external test ownership.
-    let parsed_rust_paths: BTreeSet<&str> = parsed_sources
-        .iter()
-        .filter(|parsed_source| parsed_source.file.is_rust && parsed_source.rust_ast.is_some())
-        .map(|parsed_source| parsed_source.file.display_path.as_str())
-        .collect();
-    coverage.parse_incomplete |= coverage
-        .analysed_rust_files
-        .iter()
-        .any(|path| !parsed_rust_paths.contains(path.as_str()));
-    let mut blocks_by_file = BTreeMap::new();
-    let external_tests = source_proven_external_test_modules(&parsed_sources, &coverage);
-    // Skip building project-wide graphs when the caller selected only single-file rules.
-    let mut findings = if capabilities.project_context {
-        let context = build_project_context(project_root, &parsed_sources, coverage);
-        diagnostics.extend(context.diagnostics.iter().cloned());
-        analyse_project(&context, config, diagnostics)
-    } else {
-        Vec::new()
-    };
-    // Each selected file receives only test ownership proved by another selected Rust source.
-    for parsed in &parsed_sources {
-        let unit = parsed.as_source_unit(external_tests.contains(&parsed.file.display_path));
-        let artifacts = crate::analyse_source_with_artifacts(&unit, config, retain_function_blocks);
-        // Keep parsed function spans when baselines or changed-symbol filters need declaration matching.
-        if let Some(blocks) = artifacts.function_blocks {
-            blocks_by_file.insert(parsed.file.display_path.clone(), blocks);
-        }
-        findings.extend(artifacts.findings);
-        append_source_diagnostics(parsed, config, diagnostics);
-    }
-    AnalysisArtifacts {
-        findings,
-        function_blocks_by_file: blocks_by_file,
-    }
-}
-
-/// Add one parsed file's parser diagnostics and, for a Rust file, a warning per unknown rule ID in its gruff directive comments.
-///
-/// `parsed` supplies the source, its display path and its parser diagnostics; `config` supplies the custom rule IDs that count as known.
-/// `diagnostics` is the run's diagnostic list and gains the new entries.
-/// Returns unit.
-fn append_source_diagnostics(
-    parsed: &ParsedSource,
-    config: &Config,
-    diagnostics: &mut Vec<RunDiagnostic>,
-) {
-    diagnostics.extend(parsed.diagnostics.iter().cloned());
-    if parsed.file.is_rust {
-        diagnostics.extend(crate::inline_suppressions::unknown_gruff_suppressions(
-            &parsed.source,
-            &parsed.file.display_path,
-            config,
-        ));
-    }
-}
-
-/// Find external `tests.rs` modules whose selected parent compiles them only for tests.
-/// Partial and single-file scans keep production warnings because their module owner is unproved.
-///
-/// `sources` holds the parsed sources, and a partial `coverage` returns an empty set at once.
-/// Returns the display paths of directory-scanned, parsed files that exactly one declaration claims, when that declaration is test-only.
-fn source_proven_external_test_modules(
-    sources: &[ParsedSource],
-    coverage: &ProjectCoverage,
-) -> BTreeSet<String> {
-    // A narrowed scan may omit a production owner for the same source file.
-    if coverage.is_partial() {
-        return BTreeSet::new();
-    }
-    let selected_rust_paths: BTreeSet<&str> = sources
-        .iter()
-        .filter(|source| source.file.origin == SourceOrigin::Directory && source.rust_ast.is_some())
-        .map(|source| source.file.display_path.as_str())
-        .collect();
-    let mut module_declarations: BTreeMap<String, Vec<bool>> = BTreeMap::new();
-    // Every selected parent contributes its ownership claim before any test-file warning is removed.
-    for parent in sources {
-        if let Some((child_path, declarations)) = external_test_declarations(parent) {
-            module_declarations
-                .entry(child_path)
-                .or_default()
-                .extend(declarations);
-        }
-    }
-
-    module_declarations
-        .into_iter()
-        .filter(|(path, declarations)| {
-            selected_rust_paths.contains(path.as_str())
-                && declarations.len() == 1
-                && declarations[0]
-        })
-        .map(|(path, _)| path)
-        .collect()
-}
-
-/// Read only direct crate-root or `mod.rs` declarations for their sibling `tests.rs`.
-/// A path override or another owner makes the user's test-only ownership claim ambiguous.
-///
-/// `parent` is a parsed source, considered only when it is a directory-scanned `main.rs`, `lib.rs` or `mod.rs` with a syntax tree.
-/// Returns the sibling `tests.rs` path and one flag per out-of-line module named `tests` or carrying a `path` or `cfg_attr` attribute.
-/// A flag is true only for `mod tests` with a test cfg and no such attribute; None when the parent does not qualify or declares no such module.
-fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool>)> {
-    // An explicitly named file may have an unseen production owner.
-    if parent.file.origin != SourceOrigin::Directory {
-        return None;
-    }
-    // A source without parsed Rust cannot prove the declaration the user wrote.
-    let Some(ast) = &parent.rust_ast else {
-        return None;
-    };
-    let parent_path = Path::new(&parent.file.display_path);
-    // Other module files have different child-path rules, so their ownership stays unproved.
-    if !matches!(
-        parent_path.file_name().and_then(|name| name.to_str()),
-        Some("main.rs" | "lib.rs" | "mod.rs")
-    ) {
-        return None;
-    }
-    let child_path =
-        normalize_report_path(&parent_path.with_file_name("tests.rs").to_string_lossy());
-    let mut declarations = Vec::new();
-    // Only external declarations can assign this file; inline modules remain local to the parent.
-    for item in &ast.items {
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        // An inline module does not make a separate `tests.rs` file test-only.
-        if module.content.is_some() {
-            continue;
-        }
-        let has_path_override = module
-            .attrs
-            .iter()
-            .any(|attr| attr.path().is_ident("path") || attr.path().is_ident("cfg_attr"));
-        // A custom path may assign `tests.rs` to another production module.
-        if module.ident != "tests" && !has_path_override {
-            continue;
-        }
-        let test_only =
-            module.ident == "tests" && !has_path_override && has_cfg_test_attr(&module.attrs);
-        declarations.push(test_only);
-    }
-    (!declarations.is_empty()).then_some((child_path, declarations))
-}
-
 /// Work needed to honour the selected rules.
 ///
 /// A caller who selects only text rules can finish without parsing Rust.
 /// Project-wide rules can request the additional context needed to report results across files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnalysisCapabilities {
-    parse_rust: bool,
-    project_context: bool,
+    pub(crate) parse_rust: bool,
+    pub(crate) project_context: bool,
 }
 
 impl AnalysisCapabilities {

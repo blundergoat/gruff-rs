@@ -65,6 +65,9 @@ pub(crate) struct EnabledBuiltinFamilies {
     pub(crate) bind_all_interfaces: bool,
     pub(crate) network_block_security: bool,
     pub(crate) xxe_candidate: bool,
+    pub(crate) timing_comparison: bool,
+    pub(crate) jwt_verification: bool,
+    pub(crate) plaintext_transport: bool,
     pub(crate) modernisation_source: bool,
     pub(crate) line_rules: bool,
     pub(crate) item_rules: bool,
@@ -145,6 +148,9 @@ impl EnabledBuiltinFamilies {
                 ],
             ),
             xxe_candidate: config.is_rule_enabled("security.xxe-candidate"),
+            timing_comparison: config.is_rule_enabled("security.timing-safe-comparison"),
+            jwt_verification: config.is_rule_enabled("security.jwt-verify-bypass"),
+            plaintext_transport: config.is_rule_enabled("security.plaintext-transport-literal"),
             modernisation_source: any_rule_is_enabled(
                 config,
                 &[
@@ -376,7 +382,8 @@ fn analyse_runtime_rules(
 
 /// Run the enabled Rust security and modernisation rules that scan the whole file rather than its function blocks.
 ///
-/// `unit` supplies the file and text, `ast` serves the process-command and bind-all-interfaces checks, and `families` gates each check.
+/// `unit` supplies the file and text, `ast` serves the process-command, bind-all-interfaces, timing, JWT and plaintext-transport
+/// checks, and `families` gates each check.
 /// Findings are appended to `findings`.
 /// Returns unit.
 fn analyse_rust_source_rules(
@@ -403,8 +410,30 @@ fn analyse_rust_source_rules(
     if families.xxe_candidate {
         analyse_xxe_candidate(unit.file, unit.source, findings);
     }
+    analyse_security_rubrics(unit, ast, families, findings);
     if families.modernisation_source {
         analyse_modernisation_rules(unit.file, unit.source, findings);
+    }
+}
+
+/// Run the enabled timing-comparison, JWT verify-bypass and plaintext-transport rules, which read only the syntax tree.
+///
+/// `unit` supplies the file, `ast` is its syntax tree, and `families` gates each rule; findings are appended to `findings`.
+/// Returns unit.
+fn analyse_security_rubrics(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    families: EnabledBuiltinFamilies,
+    findings: &mut Vec<Finding>,
+) {
+    if families.timing_comparison {
+        analyse_timing_safe_comparison(unit.file, ast, findings);
+    }
+    if families.jwt_verification {
+        analyse_jwt_verify_bypass(unit.file, ast, findings);
+    }
+    if families.plaintext_transport {
+        analyse_plaintext_transport_literal(unit.file, ast, findings);
     }
 }
 

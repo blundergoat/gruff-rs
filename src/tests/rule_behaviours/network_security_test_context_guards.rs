@@ -432,3 +432,21 @@ pub(crate) fn bind_all_interfaces_preserves_listeners_and_excludes_non_listener_
         assert_eq!(&addresses, expected, "{name}");
     }
 }
+
+/// Every port reads the same test-file names (FAMILY-CONTRACT.md section 13a), including the `.mts` and `.cts` scripts gruff-ts analyses.
+#[test]
+fn built_in_test_file_names_match_the_family_list() {
+    for (path, expected) in [
+        ("web/login.spec.mts", true),
+        ("web/keys.test.cts", true),
+        ("src/keys_test.go", true),
+        ("web/login.mts", false),
+        ("web/login.spec.vue", false),
+    ] {
+        assert_eq!(
+            crate::analysis::is_built_in_test_path(path),
+            expected,
+            "{path}"
+        );
+    }
+}

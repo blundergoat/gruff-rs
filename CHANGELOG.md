@@ -4,15 +4,18 @@
 
 ### Added
 
+- **Three new security rules, on by default** - `security.timing-safe-comparison` reports a computed MAC, or a hash beside a secret-looking name such as `signature` or `password`, compared with `==` or `!=` instead of `ring::hmac::verify`, the `hmac` crate's `verify_slice` or `subtle::ConstantTimeEq`. `security.jwt-verify-bypass` reports JWT signature validation turned off or claims used beyond logging before the same token is verified. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host in a request the same function sends with `reqwest`, `ureq`, `isahc`, `attohttpc` or `minreq`. Set `rules.<id>.enabled: false` to turn one off.
 - Gruff suppression comments in Rust files that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
 
 ### Changed
 
+- **`security.github-actions-broad-permissions` and `security.hardcoded-bind-all-interfaces` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On ripgrep, tokio and rust-clippy they add 2 findings: 1 broad-permissions finding in ripgrep and 1 all-interfaces finding in tokio. Set `rules.<id>.enabled: false` to turn one off.
 - `hook` marks `partial-context-rule-suppressed` and `patch-filter` as `info`. Both still count toward `--fail-on-diagnostics`.
 - Every visible command-line option now has a description in `--help`.
 - `docs.missing-return-doc` checks unit and diverging returns and unit success values in `Result`; prose such as "Returns `Ok(())` once saved" documents a unit success value. The ripgrep scan went from 384 to 498 findings for this rule, an increase of 114. Set `rules.docs.missing-return-doc.options.everyCallable: false` to skip these checks and keep the narrower public value-return check.
   - Its messages name the kind of return left undocumented, and a `->` in a function body, such as a nested function's, no longer makes a unit function count as returning a value.
 - `docs.weak-safety-rationale` also reports short or vague SAFETY comments on `unsafe impl` blocks.
+- A scan of more than one file reads, parses and checks its files on up to eight threads, one for each available CPU core. Reports are unchanged. On a 24-core Linux machine, the median of five scans fell from 6.20 s to 1.81 s for rust-clippy (2,651 files) and from 2.36 s to 0.57 s for tokio (852 files), and rust-clippy's peak memory fell from 868 MiB to 703 MiB. A scan of one file still runs on a single thread.
 
 ### Fixed
 
@@ -20,6 +23,7 @@
 - `docs.missing-panics-section` names the operation that can panic, including `unwrap_err`, `expect_err`, `assert!`, `assert_eq!` and `assert_ne!`. This rule and `waste.unwrap-expect` skip compile-time initializers in `const` and `static` items. `size.parameter-count` reports a long trait method signature once at its declaration.
 - Across 158 ripgrep files, all five counts held steady: 1,409 public-doc findings, 43 errors-section findings, 11 panics-section findings, 112 unwrap-expect findings and zero parameter-count findings. All 11 panic messages now identify the operation.
 - Rust source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
+- A root scan that skips a supported text file with invalid UTF-8 preserves reviewed baseline entries. The skipped file may still hold a reviewed finding.
 - Config errors show a runnable migration example and how to check the migrated YAML file.
 - Directory scans name binary certificate and key files and continue. A linked directory gives the same report paths as the real project. Ignored tests accept a reason in line comments above their attributes, and `security.unsafe-block` now checks unsafe trait implementations for a nearby SAFETY comment.
 - **A partial scan no longer reports unscanned baseline entries as resolved.** A scan of one file or folder used to count every reviewed finding in the files it did not read as resolved, so pruning the baseline after that scan dropped reviews that still applied. Only a whole-project scan, with no path or a path that resolves to the project root, now counts resolved findings; a scan such as `analyse src`, or a diff or patch scan that leaves out any Rust file, reports 0 resolved.

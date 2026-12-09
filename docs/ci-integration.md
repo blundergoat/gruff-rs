@@ -158,9 +158,8 @@ direct `github.event.*` shell interpolation, remote downloads piped into a
 shell, and third-party `uses:` dependencies without full commit SHAs. Workflow
 permissions, `pull_request_target`, and pull-request secret checks stay
 workflow-only, because action metadata has no trigger or permission contract.
-`ci.github-event-shell-interpolation` and
-`security.github-actions-broad-permissions` are off by default, so they run only
-when a config enables them or `--include-rule` names them.
+`ci.github-event-shell-interpolation` is off by default, so it runs only when a
+config enables it or `--include-rule` names it.
 
 Because config `paths.ignore` binds explicit paths too, a project that ignores
 `.github/**` can still audit those files by passing them with

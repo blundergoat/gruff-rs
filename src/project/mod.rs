@@ -9,9 +9,7 @@ mod items;
 mod lockfile;
 mod manifest;
 
-pub(crate) use items::{
-    collect_project_rust_index, has_export_attr, inferred_file_module_path, ProjectIndexBuilders,
-};
+pub(crate) use items::{has_export_attr, project_index_part, ProjectIndexPart};
 pub(crate) use lockfile::read_lockfile_summary;
 pub(crate) use manifest::read_manifest_summary;
 
@@ -21,37 +19,31 @@ pub(crate) use manifest::read_manifest_summary;
 pub(crate) fn read_and_parse_sources(
     files: &[SourceFile],
 ) -> (Vec<ParsedSource>, Vec<RunDiagnostic>) {
-    read_and_parse_sources_with_options(files, true, &DeepScanBudget::default())
-}
-
-/// Read and parse each selected source file, reporting files that cannot be read as run diagnostics instead of stopping the scan.
-///
-/// `files` lists the source files to read, and `parse_rust` set to false keeps Rust files as text without a syntax tree.
-/// `deep_scan_budget` marks Rust files over its enabled line or byte limit as bounded deep scans instead of parsing them.
-///
-/// Returns the parsed sources in input order and the read diagnostics, including non-UTF-8 skips.
-/// Rust parse errors and budget notes stay on each parsed source instead.
-pub(crate) fn read_and_parse_sources_with_options(
-    files: &[SourceFile],
-    parse_rust: bool,
-    deep_scan_budget: &DeepScanBudget,
-) -> (Vec<ParsedSource>, Vec<RunDiagnostic>) {
     let mut parsed_sources = Vec::with_capacity(files.len());
     let mut diagnostics = Vec::new();
-
     for source_file in files {
-        match read_source_text(source_file) {
-            Ok(source) => parsed_sources.push(parse_source_file(
-                source_file,
-                source,
-                parse_rust,
-                deep_scan_budget,
-            )),
+        match read_and_parse_source(source_file, true, &DeepScanBudget::default()) {
+            Ok(parsed) => parsed_sources.push(parsed),
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
     }
-
     (parsed_sources, diagnostics)
+}
+
+/// Read and parse one selected source file, reporting a file that cannot be read as a run diagnostic instead of stopping the scan.
+///
+/// `source_file` is the file to read, and `parse_rust` set to false keeps a Rust file as text without a syntax tree.
+/// `deep_scan_budget` marks a Rust file over its enabled line or byte limit as a bounded deep scan instead of parsing it.
+///
+/// Returns the parsed source, or Err with the read diagnostic, which includes a non-UTF-8 skip.
+/// A Rust parse error or a budget note stays on the parsed source instead.
+pub(crate) fn read_and_parse_source(
+    source_file: &SourceFile,
+    parse_rust: bool,
+    deep_scan_budget: &DeepScanBudget,
+) -> Result<ParsedSource, RunDiagnostic> {
+    read_source_text(source_file)
+        .map(|source| parse_source_file(source_file, source, parse_rust, deep_scan_budget))
 }
 
 /// Read one source file and decode it as UTF-8 text.
@@ -354,28 +346,25 @@ pub(crate) fn line_from_span(position: LineColumn) -> usize {
 
 /// Build the project context: coverage, manifest, lockfile and a sorted index of the parsed Rust sources.
 ///
-/// `project_root` is where `Cargo.toml` and the lockfile are read, and `sources` are the parsed files to index.
+/// `project_root` is where `Cargo.toml` and the lockfile are read.
+/// `parts` holds the index part of each Rust file with a syntax tree, in the order the files were selected.
 /// `coverage` arrives with the selected Rust files, which are replaced by those with a syntax tree; any left out sets `parse_incomplete`.
 ///
 /// Returns the context, with the diagnostics from reading the manifest and lockfile in its `diagnostics`.
 /// Its `manifest` is None when `Cargo.toml` is absent, unreadable or invalid TOML.
 pub(crate) fn build_project_context(
     project_root: &Path,
-    sources: &[ParsedSource],
+    parts: Vec<ProjectIndexPart>,
     mut coverage: ProjectCoverage,
 ) -> ProjectContext {
     // A file that could not be read or parsed might contain a reference. Cross-file dead-code checks need complete parsed coverage.
     let selected_rust_files = std::mem::take(&mut coverage.analysed_rust_files);
-    coverage.analysed_rust_files = sources
-        .iter()
-        .filter(|source| source.file.is_rust && source.rust_ast.is_some())
-        .map(|source| source.file.display_path.clone())
-        .collect();
+    coverage.analysed_rust_files = parts.iter().map(|part| part.file_path.clone()).collect();
     coverage.parse_incomplete |= !selected_rust_files.is_subset(&coverage.analysed_rust_files);
     let mut diagnostics = Vec::new();
     let manifest = read_manifest_summary(project_root, &mut diagnostics);
     let lockfile = read_lockfile_summary(project_root, &mut diagnostics);
-    let mut index = project_index(sources);
+    let mut index = project_index(parts);
     sort_project_index(&mut index);
 
     ProjectContext {
@@ -404,47 +393,31 @@ pub(crate) struct ProjectIndex {
     call_names: Vec<CallNameSummary>,
 }
 
-/// Index the parsed Rust sources into identifier counts, a file list, modules, items and call names.
+/// Join the files' parts into one index of identifier counts, a file list, modules, items and call names.
 ///
-/// `sources` are the parsed files; only those with a Rust syntax tree contribute.
+/// `parts` holds one part for each Rust file with a syntax tree, in the order the files were selected.
 ///
-/// Returns the index in input order, before `sort_project_index` sorts it.
-/// Identifier counts come from each file's `rust_code_reference_source` text rather than its raw text.
-pub(crate) fn project_index(sources: &[ParsedSource]) -> ProjectIndex {
-    let mut rust_sources = Vec::with_capacity(sources.len());
-    let mut identifier_counts = BTreeMap::new();
-    let mut modules = Vec::with_capacity(sources.len());
-    let mut items = Vec::with_capacity(sources.len().saturating_mul(4));
-    let mut call_names = Vec::with_capacity(sources.len().saturating_mul(8));
-
-    for source in sources {
-        if let Some(ast) = &source.rust_ast {
-            let reference_source = rust_code_reference_source(&source.source);
-            count_rust_identifiers(&reference_source, &mut identifier_counts);
-            rust_sources.push(RustSourceSummary {
-                file_path: source.file.display_path.clone(),
-            });
-            let module_path = inferred_file_module_path(&source.file);
-            collect_project_rust_index(
-                &source.file,
-                &source.source,
-                ast,
-                &module_path,
-                ProjectIndexBuilders {
-                    modules: &mut modules,
-                    items: &mut items,
-                    call_names: &mut call_names,
-                },
-            );
+/// Returns the index in that order, before `sort_project_index` sorts it, with each identifier's counts added up across the files.
+pub(crate) fn project_index(parts: Vec<ProjectIndexPart>) -> ProjectIndex {
+    let mut index = ProjectIndex {
+        rust_sources: Vec::with_capacity(parts.len()),
+        identifier_counts: BTreeMap::new(),
+        modules: Vec::with_capacity(parts.len()),
+        items: Vec::with_capacity(parts.len().saturating_mul(4)),
+        call_names: Vec::with_capacity(parts.len().saturating_mul(8)),
+    };
+    for part in parts {
+        index.rust_sources.push(RustSourceSummary {
+            file_path: part.file_path,
+        });
+        for (identifier, count) in part.identifier_counts {
+            *index.identifier_counts.entry(identifier).or_default() += count;
         }
+        index.modules.extend(part.modules);
+        index.items.extend(part.items);
+        index.call_names.extend(part.call_names);
     }
-    ProjectIndex {
-        rust_sources,
-        identifier_counts,
-        modules,
-        items,
-        call_names,
-    }
+    index
 }
 
 /// Sort every list in the project index into a stable order, dropping repeated call names.

@@ -1,13 +1,13 @@
 ---
 category: analyzer
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-07
 ---
 
 ## Footgun: Cross-File Dead-Code Signal Breaks Under Partial Discovery
 
 **Status:** active | **Created:** 2026-06-11 | **Evidence:** ACTUAL_MEASURED
 
-`src/analyse_project/dead_code.rs` (search: `analyse_project_dead_code_rules`) decides whether a private item is referenced by asking `ProjectContext` for the discovered identifier count. `src/analysis.rs` (search: `build_project_context(project_root, &parsed_sources`) builds that context from the parsed source set after discovery and diff file selection, so narrow path runs and file-based diff modes can otherwise turn a real sibling reference into a false unused-candidate finding.
+`src/analyse_project/dead_code.rs` (search: `analyse_project_dead_code_rules`) decides whether a private item is referenced by asking `ProjectContext` for the discovered identifier count. `src/analysis_workers.rs` (search: `build_project_context(project_root, parts, coverage)`) builds that context from the parsed files' index parts after discovery and diff file selection, so narrow path runs and file-based diff modes can otherwise turn a real sibling reference into a false unused-candidate finding.
 
 The concrete trap is a two-file crate where `src/lib.rs` declares `fn helper_used_by_child()` and `src/child.rs` calls `crate::helper_used_by_child()`: whole-project analysis is clean, but a partial context containing only `src/lib.rs` cannot see the sibling call. Because `src/report_identity.rs` (search: `_ if symbol.is_some() => FindingScope::Symbol`) scopes the finding as symbol-level, the hook changed-region filter would not drop it as file/project scope noise.
 

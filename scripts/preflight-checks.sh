@@ -973,9 +973,9 @@ focused_github_metadata_scan() {
 
   # Package verification can leave a same-version binary built from target/package sources.
   # A distinct fingerprint makes this security scan compile the live contributor workspace.
-  # Explicitly include all six GitHub metadata rules so default-off checks
-  # (`ci.github-event-shell-interpolation` and `security.github-actions-broad-permissions`)
-  # execute against checked-in automation alongside the four default-on rules.
+  # Explicitly include all six GitHub metadata rules so the default-off
+  # `ci.github-event-shell-interpolation` check executes against checked-in
+  # automation alongside the five default-on rules.
   CARGO_INCREMENTAL=0 cargo run --quiet -- analyse "${metadata_paths[@]}" \
     --no-config \
     --no-baseline \

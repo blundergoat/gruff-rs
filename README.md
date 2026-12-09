@@ -25,7 +25,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 | Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
-| Rule catalogue | 71 rules across 11 pillars |
+| Rule catalogue | 74 rules across 11 pillars |
 | Primary config | `.gruff-rs.yaml` (requires `schemaVersion: gruff-rs.config.v1`) |
 | Analysis schema | `gruff.analysis.v3` |
 | Baseline schema | `gruff.baseline.v3` |
@@ -237,7 +237,7 @@ exclude:
 
 <!-- gruff-docs:begin rule-catalogue -->
 
-The catalogue contains 71 rules:
+The catalogue contains 74 rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -248,7 +248,7 @@ The catalogue contains 71 rules:
 | `maintainability` | 7 |
 | `modernisation` | 4 |
 | `naming` | 3 |
-| `security` | 21 |
+| `security` | 24 |
 | `sensitive-data` | 9 |
 | `size` | 3 |
 | `test-quality` | 6 |

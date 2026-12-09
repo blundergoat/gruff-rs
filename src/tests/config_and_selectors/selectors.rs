@@ -34,8 +34,6 @@ pub(crate) fn default_disabled_rules_need_explicit_opt_in() {
         "complexity.cyclomatic",
         "security.process-command",
         "security.unsafe-deserialization",
-        "security.github-actions-broad-permissions",
-        "security.hardcoded-bind-all-interfaces",
     ] {
         let default_config = Config::default();
         assert!(
@@ -207,10 +205,13 @@ pub(crate) fn list_rules_selector_preview_is_deterministic() {
             "security.github-actions-unpinned-action",
             "security.hardcoded-bind-all-interfaces",
             "security.insecure-rng-for-secrets",
+            "security.jwt-verify-bypass",
+            "security.plaintext-transport-literal",
             "security.process-command",
             "security.sql-dynamic-query",
             "security.ssrf-candidate",
             "security.template-injection-xss",
+            "security.timing-safe-comparison",
             "security.tls-verification-disabled",
             "security.unsafe-block",
             "security.unsafe-deserialization",
