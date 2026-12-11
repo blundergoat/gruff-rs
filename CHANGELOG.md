@@ -10,12 +10,20 @@
 ### Changed
 
 - **`security.github-actions-broad-permissions` and `security.hardcoded-bind-all-interfaces` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On ripgrep, tokio and rust-clippy they add 2 findings: 1 broad-permissions finding in ripgrep and 1 all-interfaces finding in tokio. Set `rules.<id>.enabled: false` to turn one off.
+- **`security.process-command`, `security.ssrf-candidate` and `security.unsafe-deserialization` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On ripgrep, tokio and rust-clippy they add 10 findings, all `security.process-command`: 3 in ripgrep and 7 in rust-clippy. Set `rules.<id>.enabled: false` to turn one off.
+- **`security.process-command` reports shells and programs or arguments a caller chose** - A fixed program given literal, derived or validated arguments, or a numeric parameter, no longer reports; `cmd.exe`, `/bin/sh` and a program passed by reference now do. On 17 Rust repositories it kept all 18 findings reviewers judged right and dropped 18 of the 20 judged wrong.
+- `security.ssrf-candidate` skips a URL passed directly to a `validate*` call whose failure propagates with `?`, and a request the function builds for an in-process router or extractor and never sends. On 17 Rust repositories it kept both findings judged right and dropped all 4 judged wrong.
+- `security.github-actions-broad-permissions` skips a workflow-level `contents: write` when every job inherits the grant and references `secrets.GITHUB_TOKEN` or `github.token` in an expression. Additional write scopes keep the warning.
 - `hook` marks `partial-context-rule-suppressed` and `patch-filter` as `info`. Both still count toward `--fail-on-diagnostics`.
 - Every visible command-line option now has a description in `--help`.
 - `docs.missing-return-doc` checks unit and diverging returns and unit success values in `Result`; prose such as "Returns `Ok(())` once saved" documents a unit success value. The ripgrep scan went from 384 to 498 findings for this rule, an increase of 114. Set `rules.docs.missing-return-doc.options.everyCallable: false` to skip these checks and keep the narrower public value-return check.
   - Its messages name the kind of return left undocumented, and a `->` in a function body, such as a nested function's, no longer makes a unit function count as returning a value.
 - `docs.weak-safety-rationale` also reports short or vague SAFETY comments on `unsafe impl` blocks.
 - A scan of more than one file reads, parses and checks its files on up to eight threads, one for each available CPU core. Reports are unchanged. On a 24-core Linux machine, the median of five scans fell from 6.20 s to 1.81 s for rust-clippy (2,651 files) and from 2.36 s to 0.57 s for tokio (852 files), and rust-clippy's peak memory fell from 868 MiB to 703 MiB. A scan of one file still runs on a single thread.
+
+### Removed
+
+- **BREAKING: `ci.github-event-shell-interpolation` and `security.sql-dynamic-query` are removed** - No judged finding of either was right. A config that names one exits `2` and says the rule was retired in 0.7.0; `gruff-rs migrate-config --config <old> --output <new>` drops the entries. `--include-rule` and `--exclude-rule` reject them with exit `2`.
 
 ### Fixed
 

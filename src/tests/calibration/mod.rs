@@ -333,6 +333,8 @@ pub(crate) fn rule_calibration_matrix_covers_every_rule() {
 #[test]
 pub(crate) fn m02_retired_rules_have_no_native_emitters() {
     let retired = [
+        "ci.github-event-shell-interpolation",
+        "security.sql-dynamic-query",
         "docs.stale-todo",
         "modernisation.manual-is-empty",
         "naming.boolean-prefix",
@@ -368,15 +370,22 @@ pub(crate) fn m02_retired_rules_have_no_native_emitters() {
             let error = load_config(dir.path(), &default_test_options())
                 .expect_err("retired rule config must be rejected");
             assert!(error.contains(case.rule_id), "{error}");
-            let source = fs::read_to_string(dir.path().join("src/lib.rs")).expect("fixture source");
+            let is_rust = case.rule_id != "ci.github-event-shell-interpolation";
+            let path = if is_rust {
+                "src/lib.rs"
+            } else {
+                ".github/workflows/ci.yml"
+            };
+            let absolute_path = dir.path().join(path);
+            let source = fs::read_to_string(&absolute_path).expect("fixture source");
             let parsed = crate::source::ParsedSource {
                 file: crate::source::SourceFile {
-                    absolute_path: dir.path().join("src/lib.rs"),
-                    display_path: "src/lib.rs".to_string(),
-                    is_rust: true,
+                    absolute_path,
+                    display_path: path.to_string(),
+                    is_rust,
                     origin: crate::source::SourceOrigin::ExplicitFile,
                 },
-                rust_ast: Some(syn::parse_file(&source).expect("fixture parses")),
+                rust_ast: is_rust.then(|| syn::parse_file(&source).expect("fixture parses")),
                 source,
                 bounded_deep_scan: false,
                 diagnostics: Vec::new(),

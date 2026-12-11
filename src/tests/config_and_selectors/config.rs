@@ -807,6 +807,41 @@ pub(crate) fn migrate_config_drops_retired_rules_and_empty_minimum_severity() {
     assert_eq!(unchanged.text, scalar);
 }
 
+/// A config naming a rule deleted in 0.7.0 fails to load with that release in the error, and `migrate-config` drops it
+/// from both `rules` and `rules.select` with the same release in each change line.
+#[test]
+pub(crate) fn rules_retired_in_0_7_0_name_their_release_and_migrate_away() {
+    let original = concat!(
+        "schemaVersion: gruff-rs.config.v1\n",
+        "rules:\n",
+        "  security.sql-dynamic-query:\n",
+        "    enabled: true\n",
+        "  select: [ci.github-event-shell-interpolation, security.weak-crypto]\n",
+    );
+    let dir = tempdir().expect("tempdir");
+    write_config(dir.path(), original);
+    let error = load_config(dir.path(), &default_test_options())
+        .expect_err("a config naming a deleted rule is refused");
+    assert!(error.contains("retired in 0.7.0"), "{error}");
+    assert!(error.contains("migrate-config"), "{error}");
+
+    let migration = crate::migrate_config::migrate_config_text(original)
+        .expect("the 0.7.0 retirements migrate cleanly");
+    for retired in crate::migrate_config::RETIRED_0_7_RULES {
+        assert!(
+            migration
+                .changes
+                .iter()
+                .any(|change| change.contains(retired) && change.contains("retired in 0.7.0")),
+            "missing change report for {retired}: {:?}",
+            migration.changes
+        );
+        assert!(!migration.text.contains(retired), "{}", migration.text);
+    }
+    write_config(dir.path(), &migration.text);
+    load_config(dir.path(), &default_test_options()).expect("migrated config loads cleanly");
+}
+
 /// Migration refuses to empty a non-empty `rules.select` and leaves non-retired rule typos untouched for the loader to reject.
 #[test]
 pub(crate) fn migrate_config_refuses_emptied_select_and_preserves_unknown_typos() {

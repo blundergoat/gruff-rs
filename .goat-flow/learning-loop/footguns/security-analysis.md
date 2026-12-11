@@ -1,6 +1,6 @@
 ---
 category: security-analysis
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 ---
 
 ## Footgun: Candidate Security Rules Must Recognise Idiomatic Defence Patterns
@@ -58,16 +58,6 @@ A second form appeared when an escaped template test used `let _ = Html(...)`. T
 
 Calibrate taint propagation so predicate/control bindings (`has_`, `is_`, `should_`, `matches_`, etc.) and the exact discard target `_` do not become tainted sink arguments, and keep source scans in the verification loop after every taint-style rule. The guards live in `src/built_in_rules/network_security_rules.rs` (search: `fn binding_name_is_predicate`), alongside the binding walker in `src/built_in_rules/network_security_rules.rs` (search: `fn let_binding`). Regression coverage lives in `src/tests/rule_behaviours/network_security_test_context_guards.rs` (search: `network_security_test_context_policy_matrix`). The original verification pass also caught `serde_yaml::from_str` in analyzer config parsing; local config/YAML parsing should stay silent unless the source evidence is actually request/env-derived.
 
-## Footgun: A Rule Exemption That Counts Only Named Placeholders Hides Positional Injection
-
-**Status:** active | **Created:** 2026-06-14 | **Evidence:** ACTUAL_MEASURED
-
-`src/built_in_rules/behavior_rules/tls_sql.rs` (search: `fn fixed_placeholder_arity_is_safe`) exempts `security.sql-dynamic-query` for the safe IN-clause idiom: a `let placeholders = repeat_n("?", n).join(",")` list bound through `params_from_iter`. The original exemption extracted only NAMED placeholders from the `format!` template, so positional `{}` and indexed `{0}` placeholders were invisible to it. `format!("... WHERE status = {} AND id IN ({placeholders})", status)` had its only *named* placeholder (`placeholders`) proven safe, the `all(...)` check passed, and the rule silently dropped a real injection sink. Positional `{}` is the most common `format!` form, so the gap masked the dominant shape, not an edge case.
-
-The non-obvious failure mode is a security false-NEGATIVE introduced by a precision exemption: the placeholder enumerator filtered to simple identifiers and dropped non-identifier placeholders instead of treating them as un-proven. An exemption is itself a rule, and a skip predicate must enumerate EVERY placeholder and require all of them to be proven safe - never just the ones it can name.
-
-Fix: `fn placeholder_arg_names` now returns every placeholder token (positional `{}` -> empty string, indexed `{0}` -> digits) and `fixed_placeholder_arity_is_safe` requires each to be a simple identifier AND a proven `?` list. Regression coverage: `src/tests/rule_behaviours/sql_dynamic_query_guards.rs` (search: `sql_dynamic_query_rejects_value_interpolation_beside_placeholder_list`) probes both positional `{}` and indexed `{0}`. Pairs with [[rule-precision]]: an exemption's false negatives cost as much as the rule's false positives.
-
 ## Footgun: High-Entropy Inert Skip Was Tuned To One Model-ID Shape, Not A Safe Principle
 
 **Status:** active | **Created:** 2026-06-14 | **Evidence:** ACTUAL_MEASURED
@@ -84,11 +74,13 @@ Fix: `fn is_separated_identifier_slug` recognises any separator-delimited slug w
 
 Several rules "prove" a value safe, or find "evidence" it is risky, by scanning nearby source text for a binding or function. Done with `starts_with`, substring `find`, or `rfind("\nfn ")`, those matches are too loose in two recurring ways - they ignore word boundaries and they cross function boundaries - and the failure is a silent false negative in a SECURITY rule.
 
-Concrete instances (2026-06-14, PR review): `src/built_in_rules/behavior_rules/tls_sql.rs` (search: `fn placeholder_binding_is_fixed_question_list`) scoped its fixed-`?` proof window with `rfind("\nfn ")`, which only matches a bare `fn` at column zero - so for `pub fn`/`async fn`/`impl` methods (the common case) the window spilled into earlier functions and a helper's `let placeholders = ...join(",")` vouched for an untrusted `placeholders` parameter elsewhere. Same file, `line_is_name_binding` used `starts_with("let {name}")`, so `placeholders` was proven by an unrelated `placeholders_safe` binding. The identical shape lived in ~~`src/built_in_rules/path_traversal_rules.rs` (search: `fn window_has_receiver_path_binding`)~~ (gruff-rs `3324dd6`, retired in 0.6.0): a plain `find("let {receiver}")` let a `files_backup` binding vouch for a `files` receiver, and `let mut` bindings were missed entirely.
+Concrete instances (2026-06-14, PR review): ~~`src/built_in_rules/behavior_rules/tls_sql.rs` (search: `fn placeholder_binding_is_fixed_question_list`)~~ (gruff-rs `4cd0f89`; the rule was deleted in 0.7.0) scoped its fixed-`?` proof window with `rfind("\nfn ")`, which only matches a bare `fn` at column zero - so for `pub fn`/`async fn`/`impl` methods (the common case) the window spilled into earlier functions and a helper's `let placeholders = ...join(",")` vouched for an untrusted `placeholders` parameter elsewhere. Same file, `line_is_name_binding` used `starts_with("let {name}")`, so `placeholders` was proven by an unrelated `placeholders_safe` binding. The identical shape lived in ~~`src/built_in_rules/path_traversal_rules.rs` (search: `fn window_has_receiver_path_binding`)~~ (gruff-rs `3324dd6`, retired in 0.6.0): a plain `find("let {receiver}")` let a `files_backup` binding vouch for a `files` receiver, and `let mut` bindings were missed entirely.
 
-Fix pattern: scope the window to the ENCLOSING function (reuse `is_function_start_line` to find the start, not `rfind("\nfn ")`), and require a non-identifier char after a name match so `x` does not match `x_suffix`; cover both `let` and `let mut`. Regression coverage: `src/tests/rule_behaviours/sql_dynamic_query_guards.rs` (search: `sql_dynamic_query_proof_is_scoped_to_current_function_and_exact_name`), and until the rule's retirement ~~`src/tests/rule_behaviours/mission_retune_guards.rs` (search: `path_traversal_reaches_accessor_receivers_and_let_mut_bindings`)~~.
+Fix pattern: scope the window to the ENCLOSING function (reuse `is_function_start_line` to find the start, not `rfind("\nfn ")`), and require a non-identifier char after a name match so `x` does not match `x_suffix`; cover both `let` and `let mut`. Regression coverage was ~~`src/tests/rule_behaviours/sql_dynamic_query_guards.rs` (search: `sql_dynamic_query_proof_is_scoped_to_current_function_and_exact_name`)~~ and ~~`src/tests/rule_behaviours/mission_retune_guards.rs` (search: `path_traversal_reaches_accessor_receivers_and_let_mut_bindings`)~~ until each rule was retired. The pattern stays live in `src/built_in_rules/behavior_rules/tls_sql.rs` (search: `fn is_function_start_line`), which keeps a TLS `true` binding inside its own function, covered by `src/tests/rule_behaviours/mission_retune_guards.rs` (search: `tls_true_binding_does_not_leak_across_functions`), and in `src/built_in_rules/network_security_rules.rs` (search: `fn rhs_contains_name`), which matches SSRF names on word boundaries.
 
 When adding any "look at nearby text for a binding/usage named X" helper, default to word-boundary checks and current-function scope, and add a negative fixture with a prefix-collision name (`X_safe`) plus a `let mut` binding. Pairs with [[rule-precision]].
+
+**2026-12-10 extension.** A review test showed that checking a label could silence a finding for the URL named in the same line's comment. `src/built_in_rules/network_security_rules.rs` (search: `fn validator_argument`) now reads the direct argument from code and looks for failure propagation. A workflow test also showed that a job name mentioning `github.token` could silence a permission finding. `src/built_in_rules/github_metadata_rules.rs` (search: `fn workflow_contents_grant_used_by_every_job`) requires a token expression in each job. Test what earns the exemption, including nearby text that mentions the same name without supplying evidence.
 
 ## Footgun: Clearing Git Env Vars Does Not Fully Neutralise The Subprocess
 
@@ -112,6 +104,17 @@ When hardening any subprocess against an untrusted tree, enumerate the ways the 
 Measured on `goose` during the `0.6.0` corpus audit (2026-11-24): `let goose_mode = *self.current_goose_mode.lock().await;` produced three confirmed false positives (`agent.rs` and `reply_parts.rs`), and at least 29 of 31 warnings targeted `.lock().await` / `.read().await` / `.write().await` calls while advising the developer to switch to an async-aware lock.
 
 ## Resolved Entries
+
+## Footgun: A Rule Exemption That Counts Only Named Placeholders Hides Positional Injection
+
+**Status:** resolved | **Created:** 2026-06-14 | **Resolved:** 2026-12-10 | **Evidence:** ACTUAL_MEASURED
+**Resolution:** `security.sql-dynamic-query` was deleted in 0.7.0 because no judged finding of it was right, so no placeholder exemption remains; the struck anchors are at gruff-rs `4cd0f89`.
+
+~~`src/built_in_rules/behavior_rules/tls_sql.rs` (search: `fn fixed_placeholder_arity_is_safe`)~~ exempts `security.sql-dynamic-query` for the safe IN-clause idiom: a `let placeholders = repeat_n("?", n).join(",")` list bound through `params_from_iter`. The original exemption extracted only NAMED placeholders from the `format!` template, so positional `{}` and indexed `{0}` placeholders were invisible to it. `format!("... WHERE status = {} AND id IN ({placeholders})", status)` had its only *named* placeholder (`placeholders`) proven safe, the `all(...)` check passed, and the rule silently dropped a real injection sink. Positional `{}` is the most common `format!` form, so the gap masked the dominant shape, not an edge case.
+
+The non-obvious failure mode is a security false-NEGATIVE introduced by a precision exemption: the placeholder enumerator filtered to simple identifiers and dropped non-identifier placeholders instead of treating them as un-proven. An exemption is itself a rule, and a skip predicate must enumerate EVERY placeholder and require all of them to be proven safe - never just the ones it can name.
+
+Fix: `fn placeholder_arg_names` now returns every placeholder token (positional `{}` -> empty string, indexed `{0}` -> digits) and `fixed_placeholder_arity_is_safe` requires each to be a simple identifier AND a proven `?` list. Regression coverage: ~~`src/tests/rule_behaviours/sql_dynamic_query_guards.rs` (search: `sql_dynamic_query_rejects_value_interpolation_beside_placeholder_list`)~~ probes both positional `{}` and indexed `{0}`. Pairs with [[rule-precision]]: an exemption's false negatives cost as much as the rule's false positives.
 
 ## Footgun: Secret-Key Case Sensitivity Depends On File Kind
 

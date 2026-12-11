@@ -7,121 +7,6 @@ use super::super::*;
 #[path = "github_metadata_rules/event_guards.rs"]
 mod event_guards;
 
-/// Find direct event-context interpolation in understood GitHub shell steps.
-///
-/// `unit` supplies the file and its text; only a workflow path or an explicit composite-action file is scanned.
-/// Each line of a step's `run` value that contains `github.event.` appends one high-confidence warning to `findings`.
-/// Returns unit.
-pub(super) fn analyse_ci_github_event_shell_interpolation(
-    unit: &SourceUnit<'_>,
-    findings: &mut Vec<Finding>,
-) {
-    // Other YAML and directory-discovered actions stay outside the GitHub metadata contract.
-    let Some(metadata_kind) = github_metadata_kind(unit.file) else {
-        return;
-    };
-
-    let mut state = RunBlockState::default();
-    // Step tracking runs alongside the shell state so an input named `run` cannot open a step.
-    let mut steps = GithubStepState::default();
-    // Each source line can open, continue, or close the shell step a user configured.
-    for (line_index, line) in unit.source.lines().enumerate() {
-        let line_has_event_shell = state.line_has_event_shell_interpolation(line);
-        steps.track_line(line, metadata_kind);
-        // A match becomes one line-scoped finding in the normal report.
-        if line_has_event_shell && steps.is_inside_step_item() {
-            push_github_event_shell_finding(unit, findings, metadata_kind, line_index + 1);
-        }
-    }
-}
-
-/// Continuation state for event interpolation inside YAML `run` blocks.
-///
-/// Inline values are checked immediately; block scalars keep their indentation until the next peer key closes the shell step.
-#[derive(Default)]
-struct RunBlockState {
-    in_run_block: bool,
-    run_indent: usize,
-}
-
-impl RunBlockState {
-    /// Check one line while preserving whether a block `run` value remains open.
-    ///
-    /// `line` is the raw source line; its indentation decides when an open block `run` value ends.
-    /// Returns true when this line's `run:` value contains `github.event.`, or when an open block line contains it.
-    fn line_has_event_shell_interpolation(&mut self, line: &str) -> bool {
-        let trimmed = line.trim();
-        self.close_completed_block(line_indent(line), trimmed);
-        // A new `run:` key replaces any prior step state before its value is checked.
-        if let Some(after_run) = workflow_run_value(trimmed) {
-            return self.run_value_contains_event_shell_interpolation(line_indent(line), after_run);
-        }
-
-        self.in_run_block && trimmed.contains("github.event.")
-    }
-
-    /// Close a block when the next non-empty YAML key returns to its indentation.
-    ///
-    /// `indent` is the line's leading-space width and `trimmed` its trimmed text; a blank `trimmed` never closes the block.
-    /// Returns unit.
-    fn close_completed_block(&mut self, indent: usize, trimmed: &str) {
-        // Blank lines remain part of a block; a peer key ends it for the CLI scan.
-        if self.in_run_block && indent <= self.run_indent && !trimmed.is_empty() {
-            self.in_run_block = false;
-        }
-    }
-
-    /// Open the new run value and check its inline event expression, if present.
-    ///
-    /// `indent` is the `run:` line's indentation, kept as the block boundary, and `after_run` is the raw text after the key.
-    /// An empty value or a block-scalar header leaves the block open for the following lines.
-    /// Returns true when `after_run` contains `github.event.`.
-    fn run_value_contains_event_shell_interpolation(
-        &mut self,
-        indent: usize,
-        after_run: &str,
-    ) -> bool {
-        self.run_indent = indent;
-        let value = after_run.trim();
-        self.in_run_block = value.is_empty() || is_yaml_block_scalar(value);
-        after_run.contains("github.event.")
-    }
-}
-
-/// Emit event-interpolation guidance for the workflow or action the user scanned.
-///
-/// Appends one high-confidence `ci.github-event-shell-interpolation` warning to `findings` for the file in `unit` at 1-based `line`.
-/// `metadata_kind` selects workflow or composite-action wording for the message.
-/// Returns unit.
-fn push_github_event_shell_finding(
-    unit: &SourceUnit<'_>,
-    findings: &mut Vec<Finding>,
-    metadata_kind: GithubMetadataKind,
-    line: usize,
-) {
-    // Preserve established workflow wording while naming a composite action accurately.
-    let message = if metadata_kind == GithubMetadataKind::Workflow {
-        "GitHub event data is interpolated directly into a workflow shell step."
-    } else {
-        "GitHub event data is interpolated directly into a composite-action shell step."
-    };
-    findings.push(Finding::new(FindingDescriptor {
-        rule_id: "ci.github-event-shell-interpolation".to_string(),
-        message: message.to_string(),
-        file_path: unit.file.display_path.clone(),
-        line: Some(line),
-        severity: Severity::Warning,
-        pillar: Pillar::Security,
-        confidence: Confidence::High,
-        symbol: None,
-        remediation: Some(
-            "Pass event data through environment variables or validated script inputs before shell use."
-                .to_string(),
-        ),
-        metadata: json!({}),
-    }));
-}
-
 /// GitHub metadata kinds supported by the lightweight text-rule model.
 ///
 /// Workflows are recognised by their repository path.
@@ -235,10 +120,15 @@ pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut
     let Some(metadata_kind) = github_metadata_kind(unit.file) else {
         return;
     };
+    let workflow = (metadata_kind == GithubMetadataKind::Workflow)
+        .then(|| parse_workflow(unit.source))
+        .flatten();
     let mut scan_state = GithubMetadataScanState {
         workflow_permissions: WorkflowPermissionsState {
-            single_concrete_job: metadata_kind == GithubMetadataKind::Workflow
-                && workflow_has_one_concrete_job(unit.source),
+            single_concrete_job: workflow.as_ref().is_some_and(workflow_has_one_concrete_job),
+            contents_grant_used_by_every_job: workflow
+                .as_ref()
+                .is_some_and(workflow_contents_grant_used_by_every_job),
             ..Default::default()
         },
         ..Default::default()
@@ -262,17 +152,24 @@ pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut
     }
 }
 
+/// Read a workflow's text as a generic YAML value for the permission checks that need its job structure.
+/// The text comes from the scanned repository, so it is read into `serde_yaml::Value` only, never into a typed value,
+/// and serde_yaml's own recursion and alias-expansion limits bound what a hostile file can cost.
+///
+/// `source` is the whole workflow text.
+/// Returns the parsed value, or `None` when the text is not valid YAML.
+fn parse_workflow(source: &str) -> Option<serde_yaml::Value> {
+    serde_yaml::from_str(source).ok()
+}
+
 /// A scoped workflow grant reaches no wider than one concrete, non-matrix job.
 /// Reusable workflows, unknown YAML and expanded jobs retain the conservative warning.
 ///
-/// `source` is the whole workflow text, parsed as YAML.
+/// `workflow` is the parsed workflow.
 /// Returns true only when `jobs` holds exactly one job whose name is a non-empty string other than the `<<` merge key.
-/// That job needs a `steps` sequence and no `uses` or `strategy` key; unparsable YAML or a missing `jobs` mapping gives false.
-fn workflow_has_one_concrete_job(source: &str) -> bool {
-    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(source) else {
-        return false;
-    };
-    let Some(jobs) = value.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
+/// That job needs a `steps` sequence and no `uses` or `strategy` key; a missing `jobs` mapping gives false.
+fn workflow_has_one_concrete_job(workflow: &serde_yaml::Value) -> bool {
+    let Some(jobs) = workflow.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
         return false;
     };
     jobs.len() == 1
@@ -282,6 +179,44 @@ fn workflow_has_one_concrete_job(source: &str) -> bool {
                 && job.get("steps").is_some_and(serde_yaml::Value::is_sequence)
                 && job.get("uses").is_none()
                 && job.get("strategy").is_none()
+        })
+}
+
+/// A workflow-level `contents: write` reaches no further than its jobs' own grants would when every job passes the
+/// GitHub token, as a release workflow whose jobs each create, upload or publish the release does.
+/// Any other workflow-level write scope, such as `id-token: write` for jobs that never mint an identity token, keeps the warning.
+///
+/// `workflow` is the parsed workflow.
+/// Returns true only when the top-level `permissions` mapping grants `write` to `contents` and to nothing else, and every
+/// job is a concrete job that inherits the grant and reads `secrets.GITHUB_TOKEN` or `github.token` in an expression.
+/// Returns false when a mapping is missing.
+fn workflow_contents_grant_used_by_every_job(workflow: &serde_yaml::Value) -> bool {
+    let Some(permissions) = workflow
+        .get("permissions")
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return false;
+    };
+    let written: Vec<&str> = permissions
+        .iter()
+        .filter(|(_, access)| access.as_str() == Some("write"))
+        .filter_map(|(scope, _)| scope.as_str())
+        .collect();
+    let Some(jobs) = workflow.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
+        return false;
+    };
+    static TOKEN_EXPRESSION_REGEX: OnceLock<Regex> = OnceLock::new();
+    let token_expression = static_regex(
+        &TOKEN_EXPRESSION_REGEX,
+        r"(?i)\$\{\{\s*(?:secrets\.GITHUB_TOKEN|github\.token)\s*\}\}",
+    );
+    written == ["contents"]
+        && !jobs.is_empty()
+        && jobs.values().all(|job| {
+            job.get("uses").is_none()
+                && job.get("permissions").is_none()
+                && job.get("steps").is_some_and(serde_yaml::Value::is_sequence)
+                && serde_yaml::to_string(job).is_ok_and(|text| token_expression.is_match(&text))
         })
 }
 
@@ -569,15 +504,6 @@ impl GithubStepState {
         dependency
     }
 
-    /// Advance the YAML path for one line when only the position, not a dependency, is needed.
-    /// The event-interpolation scan uses this to reach the same step awareness as `uses:`.
-    ///
-    /// `line` and `metadata_kind` are passed to `action_dependency`, and its result is discarded.
-    /// Returns unit.
-    fn track_line(&mut self, line: &str, metadata_kind: GithubMetadataKind) {
-        let _ = self.action_dependency(line, metadata_kind);
-    }
-
     /// Whether the line just tracked sits inside a real step list item.
     /// Shell keys carry step semantics only here: a top-level input named `run` is metadata, so its
     /// `description` and `default` text must not be parsed as a command the user would execute.
@@ -855,11 +781,13 @@ fn push_unpinned_action(
 
 /// State for one workflow `permissions:` mapping while lines are streamed.
 ///
-/// Workflow-level scoped writes are broad unless confined to one concrete job.
+/// Workflow-level scoped writes are broad unless confined to one concrete job, or unless the grant is `contents: write`
+/// alone and every job passes the GitHub token.
 /// Job mappings stay bounded; `write-all` remains broad at any indentation.
 #[derive(Default)]
 struct WorkflowPermissionsState {
     single_concrete_job: bool,
+    contents_grant_used_by_every_job: bool,
     in_permissions_block: bool,
     permissions_indent: usize,
 }
@@ -870,7 +798,8 @@ impl WorkflowPermissionsState {
     /// required job grant and similarly named step input stay silent.
     ///
     /// Returns true for an inline `write-all` value, or for a known scope set to `write` inside an indent-0 `permissions:` mapping.
-    /// The scoped case stays false when the workflow has exactly one concrete job.
+    /// The scoped case stays false when the workflow has exactly one concrete job, or grants only `contents: write` to
+    /// jobs that all pass the GitHub token.
     /// A `permissions:` line, or a non-empty line at or left of the open mapping's indentation, updates the tracked mapping.
     fn line_allows_broad_permission(&mut self, line: &str) -> bool {
         let trimmed = line.trim();
@@ -893,6 +822,7 @@ impl WorkflowPermissionsState {
         }
         self.in_permissions_block
             && !self.single_concrete_job
+            && !self.contents_grant_used_by_every_job
             && self.permissions_indent == 0
             && line_is_write_permission(trimmed)
     }

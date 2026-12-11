@@ -81,8 +81,8 @@ share one target directory and package version.
 
 **2026-07-14 extension:** A test-only build reproduced the trap during the SQL
 shape retune. `cargo test sql_dynamic_query` compiled the current
-`src/built_in_rules/behavior_rules/tls_sql.rs` (search:
-`normalise_sql_shape_text`) into the test harness, but the following `cargo
+~~`src/built_in_rules/behavior_rules/tls_sql.rs` (search:
+`normalise_sql_shape_text`)~~ (gruff-rs `4cd0f89`; the rule was deleted in 0.7.0) into the test harness, but the following `cargo
 run` reused an older normal binary and falsely retained two PRQL findings. A
 fresh `CARGO_TARGET_DIR` rebuilt the CLI from the worktree and returned the
 expected empty finding set. For current-source CLI comparisons after tests,

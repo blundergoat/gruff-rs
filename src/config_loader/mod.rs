@@ -625,9 +625,9 @@ pub(crate) fn ensure_rule_supports_threshold(
     rule_id: &str,
 ) -> Result<(), String> {
     let definition = registry.get(rule_id).ok_or_else(|| {
-        if crate::migrate_config::is_retired_0_5_rule(rule_id) {
+        if let Some(release) = crate::migrate_config::retired_rule_release(rule_id) {
             format!(
-                "unknown rule id `{rule_id}` in config (retired in 0.6.0). {}",
+                "unknown rule id `{rule_id}` in config (retired in {release}). {}",
                 crate::migrate_config::MIGRATE_CONFIG_HINT
             )
         } else {

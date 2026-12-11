@@ -133,21 +133,6 @@ pub(crate) const NAMING_RULES: &[RuleDefinition] = &[
 ];
 
 pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
-    // Off by default (ADR-024): wrong on all 4 judged findings, too few to delete on.
-    // Remove this override once a larger sample measures it right at least half the time.
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
-            "ci.github-event-shell-interpolation",
-            "GitHub event shell interpolation",
-            Pillar::Security,
-            RuleKind::Text,
-            Severity::Warning,
-            Confidence::High,
-            None,
-            "Flags GitHub event values interpolated directly into workflow or composite-action shell steps.",
-        )
-    },
     // On by default under workspace ADR-012: blind validation measured 1/1 right, and few findings never keep a rule off.
     rule_definition!(
         "security.github-actions-broad-permissions",
@@ -237,9 +222,8 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         None,
         "Flags Regex::new calls inside loop bodies.",
     ),
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
+    // On by default under workspace ADR-012: no security rule is off.
+    rule_definition!(
         "security.process-command",
         "Process command execution",
         Pillar::Security,
@@ -247,19 +231,18 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         Severity::Warning,
         Confidence::High,
         None,
-        "Flags process command construction for manual argument validation.",
+        "Flags process commands that run a shell, or a program or arguments a caller chose.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "Test fixtures or builders that construct commands with fully literal arguments and never pass user input.",
-                mitigation: "Add an `exclude:` entry for that path in `.gruff-rs.yaml` with a documented reason, or refactor the call into a helper that the rule's path-aware skip recognises (`tests/`, `fixtures/`).",
+                shape: "A fixed program given an argument vector built from a parameter that every caller fills from trusted settings.",
+                mitigation: "Pass the parameter through a validating function and build the arguments from its result, or add an `exclude:` entry limited to that path and message.",
             },
         ],
         related: &[
             "security.insecure-rng-for-secrets",
             "sensitive-data.api-key-pattern",
         ],
-    )
-    },
+    ),
     rule_definition!(
         "security.insecure-rng-for-secrets",
         "Insecure RNG for secret material",
@@ -277,32 +260,6 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         ],
         related: &[],
     ),
-    // Off by default (ADR-024): wrong on all 4 judged findings, too few to delete on.
-    // Remove this override once a larger sample measures it right at least half the time.
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
-            "security.sql-dynamic-query",
-            "Dynamic SQL query argument",
-            Pillar::Security,
-            RuleKind::Rust,
-            Severity::Warning,
-            Confidence::High,
-            None,
-            "Flags SQL-shaped format! values passed directly or through one local binding to query, execute, or prepare.",
-            false_positives: &[
-                FalsePositiveShape {
-                    shape: "A non-SQL DSL whose formatted text has a supported SQL statement shape and reaches a method named query, execute, or prepare.",
-                    mitigation: "Rename the reviewed wrapper method if possible, or add an `exclude:` entry for that path and message.",
-                },
-                FalsePositiveShape {
-                    shape: "Locally bounded table, schema, or prefix interpolation that cannot use bind parameters because SQL identifiers are dynamic.",
-                    mitigation: "Prefer a static statement per identifier, prove the identifier comes from a literal/const allowlist in code review, or add a documented `exclude:` entry for that path.",
-                },
-            ],
-            related: &[],
-        )
-    },
     rule_definition!(
         "security.jwt-verify-bypass",
         "JWT signature not verified",
@@ -396,26 +353,22 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         ],
         related: &[],
     ),
-    // Off by default (ADR-024): wrong on all 4 judged findings, too few to delete on.
-    // Remove this override once a larger sample measures it right at least half the time.
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
-            "security.ssrf-candidate",
-            "SSRF candidate",
-            Pillar::Security,
-            RuleKind::Rust,
-            Severity::Warning,
-            Confidence::Medium,
-            None,
-            "Flags request URLs derived from local input without nearby allow-list evidence in executable Rust.",
-            false_positives: &[FalsePositiveShape {
-                shape: "An isolated integration test intentionally sends a caller-provided URL to a local mock service.",
-                mitigation: "Parse the URL and enforce a visible loopback or host allowlist before the request; if the unsafe call is the behavior under test, add an `exclude:` entry limited to that harness path and message.",
-            }],
-            related: &[],
-        )
-    },
+    // On by default under workspace ADR-012: no security rule is off.
+    rule_definition!(
+        "security.ssrf-candidate",
+        "SSRF candidate",
+        Pillar::Security,
+        RuleKind::Rust,
+        Severity::Warning,
+        Confidence::Medium,
+        None,
+        "Flags request URLs derived from local input and sent without allow-list or validation evidence in executable Rust.",
+        false_positives: &[FalsePositiveShape {
+            shape: "An isolated integration test intentionally sends a caller-provided URL to a local mock service.",
+            mitigation: "Parse the URL and enforce a visible loopback or host allowlist before the request; if the unsafe call is the behavior under test, add an `exclude:` entry limited to that harness path and message.",
+        }],
+        related: &[],
+    ),
     rule_definition!(
         "security.template-injection-xss",
         "Template injection or XSS candidate",
@@ -447,9 +400,8 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         }],
         related: &[],
     ),
-    RuleDefinition {
-        default_enabled: false,
-        ..rule_definition!(
+    // On by default under workspace ADR-012: no security rule is off.
+    rule_definition!(
         "security.unsafe-deserialization",
         "Unsafe deserialization candidate",
         Pillar::Security,
@@ -463,8 +415,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
             mitigation: "Read the trusted fixture directly with `include_bytes!` or otherwise keep its fixed provenance visible; if indirection is required, add an exact path-and-message `exclude:` entry.",
         }],
         related: &["security.xxe-candidate"],
-    )
-    },
+    ),
     rule_definition!(
         "security.xxe-candidate",
         "XXE candidate",

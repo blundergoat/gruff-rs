@@ -4,7 +4,6 @@
 //! Selected-parent evidence can silence a test-only unwrap without changing production warnings.
 
 use super::*;
-use std::collections::HashSet;
 
 #[path = "runtime_panic.rs"]
 mod runtime_panic;
@@ -14,6 +13,8 @@ pub(crate) use runtime_panic::runtime_panic_source;
 mod jwt_verification;
 #[path = "behavior_rules/plaintext_transport.rs"]
 mod plaintext_transport;
+#[path = "behavior_rules/process_command_sources.rs"]
+mod process_command_sources;
 #[path = "safety_rationale.rs"]
 mod safety_rationale;
 #[path = "behavior_rules/security_scopes.rs"]
@@ -27,15 +28,11 @@ pub(crate) use jwt_verification::analyse_jwt_verify_bypass;
 pub(crate) use plaintext_transport::analyse_plaintext_transport_literal;
 pub(crate) use safety_rationale::{find_nearby_safety_rationale, is_weak_safety_rationale};
 pub(crate) use timing_comparison::analyse_timing_safe_comparison;
-pub(crate) use tls_sql::{analyse_sql_dynamic_query, analyse_tls_verification_disabled};
+pub(crate) use tls_sql::analyse_tls_verification_disabled;
 
 static PROCESS_SHELL_INTERPRETER_REGEX: OnceLock<Regex> = OnceLock::new();
 static PROCESS_SHELL_ARG_REGEX: OnceLock<Regex> = OnceLock::new();
 static PROCESS_DYNAMIC_EXECUTABLE_REGEX: OnceLock<Regex> = OnceLock::new();
-static PROCESS_DYNAMIC_ARGUMENT_REGEX: OnceLock<Regex> = OnceLock::new();
-static PROCESS_BARE_ARGS_IDENTIFIER_REGEX: OnceLock<Regex> = OnceLock::new();
-static PROCESS_LET_BINDING_REGEX: OnceLock<Regex> = OnceLock::new();
-static PROCESS_LITERAL_ARRAY_BINDING_REGEX: OnceLock<Regex> = OnceLock::new();
 static PROCESS_LITERAL_PROGRAM_REGEX: OnceLock<Regex> = OnceLock::new();
 static INSECURE_RNG_FOR_SECRETS_REGEX: OnceLock<Regex> = OnceLock::new();
 static WEAK_CRYPTO_IMPORT_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -263,7 +260,9 @@ fn unsafe_site(line: &str) -> Option<(&'static str, &'static str)> {
 /// Report risky standard-library process builders after resolving their constructor imports.
 ///
 /// `file` is the file each finding names, `source` is its text, and `ast` is its parsed tree for resolving `Command` imports by scope.
-/// Each line constructing a standard-library `Command` with a risk signal appends one `security.process-command` finding to `findings`.
+/// Each line constructing a standard-library `Command` with a reporting risk signal appends one `security.process-command`
+/// finding to `findings`: a shell interpreter or inline shell command, a program chosen at run time, an argument the
+/// enclosing function's caller chose, or a working directory for a relative program path.
 /// Lines matching the command-factory or fixed `taskkill` cleanup patterns are skipped before signals are read.
 /// Returns unit.
 pub(crate) fn analyse_process_commands(
@@ -277,6 +276,7 @@ pub(crate) fn analyse_process_commands(
         r"\b(?P<constructor>std::process::Command|process::Command|Command)::new\s*\(",
     );
     let import_scopes = ProcessCommandImportScopes::from_ast(ast);
+    let sources = process_command_sources::ProcessCommandSources::from_ast(ast);
     let source_views = ProcessCommandSourceViews::from_source(source);
     let literal_lines: Vec<&str> = source_views.literal_preserving_code.lines().collect();
     let code_lines: Vec<&str> = source_views.code_only.lines().collect();
@@ -303,12 +303,12 @@ pub(crate) fn analyse_process_commands(
         {
             continue;
         }
-        let literal_arrays =
-            literal_argument_array_bindings(&literal_lines, &code_lines, line_index, window_end);
-        let risk_signals =
-            process_command_risk_signals(&literal_window, &code_window, &literal_arrays);
-        // Fixed commands without a concrete risk shape do not warrant a security warning.
-        if risk_signals.is_empty() {
+        let evidence =
+            ProcessCommandEvidence::for_window(&sources, line_number, window_end, &code_window);
+        let risk_signals = process_command_risk_signals(&literal_window, &code_window, evidence);
+        // A fixed program with fixed or locally computed arguments, an environment change or a working directory alone
+        // runs what the code chose, so it does not warrant a security warning.
+        if !process_command_signals_report(&risk_signals, &literal_window) {
             continue;
         }
         push_process_command_finding(file, line_number, risk_signals, findings);
@@ -879,148 +879,64 @@ fn normalize_weak_crypto_primitive(primitive: &str) -> &'static str {
     }
 }
 
-/// Return local variable names in the same function that still hold an immutable array of plain string literals at a `Command::new` call.
-///
-/// Keeps command-injection rules quiet on safe constant arg lists while staying conservative against reassignment or shadowing:
-/// - Only the nearest `let` for a name counts; `mut` bindings and bindings inside closed inner blocks are rejected.
-/// - Any intervening mention (such as `if let`, `for`, match arm, or closure param) or repeated use on the command line drops the name.
-///
-/// `literal_preserving_lines` keeps strings while `code_only_lines` masks them (both mask comments); `line_index`..`window_end` spans the call.
-/// Returns qualifying variable names, or an empty set when no safe literal-array bindings exist.
-fn literal_argument_array_bindings(
-    literal_preserving_lines: &[&str],
-    code_only_lines: &[&str],
-    line_index: usize,
-    window_end: usize,
-) -> HashSet<String> {
-    let let_binding = static_regex(
-        &PROCESS_LET_BINDING_REGEX,
-        r"\blet\s+(?P<mutable>mut\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b",
-    );
-    let literal_array = static_regex(
-        &PROCESS_LITERAL_ARRAY_BINDING_REGEX,
-        r#"^\s*(?::[^=]*)?=\s*&?\[\s*(?:"(?:[^"\\]|\\.)*"\s*,\s*)*(?:"(?:[^"\\]|\\.)*"\s*,?\s*)?\]\s*;"#,
-    );
-    let mut nearest_seen = HashSet::new();
-    let mut literal_arrays = HashSet::new();
-    // Walk back to the enclosing function's signature; bindings above it belong to other code.
-    for (index, (line, code_line)) in literal_preserving_lines[..line_index]
-        .iter()
-        .zip(code_only_lines[..line_index].iter())
-        .enumerate()
-        .rev()
-    {
-        // Match bindings on `code_only_lines` so string literals cannot forge a `let` declaration,
-        // visiting right to left so the later of two bindings on one line is the nearer.
-        let bindings: Vec<_> = let_binding.captures_iter(code_line).collect();
-        for binding in bindings.iter().rev() {
-            let name = binding["name"].to_string();
-            let binding_end = binding.get(0).map_or(0, |whole| whole.end());
-            // The nearest binding decides; a non-`mut` literal array still in scope and untouched is the only one accepted.
-            if nearest_seen.insert(name.clone())
-                && binding.name("mutable").is_none()
-                && line
-                    .get(binding_end..)
-                    .is_some_and(|rest| literal_array.is_match(rest))
-                && is_binding_live_at_command(
-                    code_only_lines,
-                    index,
-                    binding_end,
-                    line_index,
-                    window_end,
-                    &name,
-                )
-            {
-                literal_arrays.insert(name);
-            }
-        }
-        if code_line.contains("fn ") {
-            break;
+/// The syntax-tree evidence about one process-builder statement.
+#[derive(Clone, Copy)]
+struct ProcessCommandEvidence {
+    /// The syntax tree resolves the program to a shell name, directly or through a local binding.
+    shell_interpreter: bool,
+    /// The constructor takes a program other than a string literal, a constant or a local bound to one.
+    dynamic_executable: bool,
+    /// An `.arg` or `.args` call in the statement passes a value the enclosing function's caller chose.
+    caller_chosen_arguments: bool,
+}
+
+impl ProcessCommandEvidence {
+    /// Collect program and argument signals between the inclusive lines `first_line` and `last_line`.
+    /// Returns the syntax-tree evidence from `sources`. When a macro hides the constructor from the tree, reads
+    /// the program from `code_window`, where strings and comments have been masked.
+    fn for_window(
+        sources: &process_command_sources::ProcessCommandSources<'_>,
+        first_line: usize,
+        last_line: usize,
+        code_window: &str,
+    ) -> Self {
+        let program = sources.program_evidence(first_line);
+        Self {
+            shell_interpreter: program
+                .as_ref()
+                .is_some_and(|program| program.shell_interpreter),
+            dynamic_executable: program.map_or_else(
+                || constructor_names_dynamic_program(code_window),
+                |program| program.dynamic_executable,
+            ),
+            caller_chosen_arguments: sources.has_caller_chosen_argument(first_line, last_line),
         }
     }
-    literal_arrays
 }
 
-/// Report whether a binding is still in scope, unmentioned between its own end and the command statement, and named exactly
-/// once within the command statement window.
-///
-/// `code_only_lines` are the masked source lines, and `binding_index` is the binding's line.
-/// `binding_end` is the byte offset just after its `let name`, and `name` is the bound local.
-/// `command_index`..`command_end` is the command statement's line range.
-///
-/// Returns true when the block stays open, no line in between mentions `name`, and the command statement names it once; false otherwise.
-fn is_binding_live_at_command(
-    code_only_lines: &[&str],
-    binding_index: usize,
-    binding_end: usize,
-    command_index: usize,
-    command_end: usize,
-    name: &str,
-) -> bool {
-    let between = std::iter::once(
-        code_only_lines[binding_index]
-            .get(binding_end..)
-            .unwrap_or(""),
-    )
-    .chain(
-        code_only_lines[binding_index + 1..command_index]
-            .iter()
-            .copied(),
-    );
-    let mut depth = 0i32;
-    for text in between {
-        for character in text.chars() {
-            depth += match character {
-                '{' => 1,
-                '}' => -1,
-                _ => 0,
-            };
-            // A closing brace with no opening after the binding ends the binding's own block.
-            if depth < 0 {
-                return false;
-            }
-        }
-        if identifier_mentions(text, name) > 0 {
-            return false;
-        }
-    }
-    let command_mentions: usize = code_only_lines[command_index..command_end]
-        .iter()
-        .map(|line| identifier_mentions(line, name))
-        .sum();
-    command_mentions == 1
-}
+/// Signals that report on their own; the environment and working-directory signals only describe a reported command.
+const REPORTING_PROCESS_SIGNALS: [&str; 4] = [
+    "shell-interpreter",
+    "shell-command-argument",
+    "dynamic-executable",
+    "dynamic-arguments",
+];
 
-/// Count whole-identifier mentions of a local name in code-only text, so `.args` and `path::args` do not count.
+/// List the risk signals of one process-command statement, in detection order.
 ///
-/// `text` is one code-only line or line tail, and `name` is the local to count.
-/// Returns how many mentions have no identifier character, `.` or `:` before them and no identifier character after, or zero when none do.
-fn identifier_mentions(text: &str, name: &str) -> usize {
-    text.match_indices(name)
-        .filter(|(start, _)| {
-            let before = text[..*start].chars().next_back();
-            let after = text[start + name.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == ':')
-                && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-        })
-        .count()
-}
-
-/// List the risk signals that make one process-command statement worth a security warning.
-///
-/// `literal_preserving_window` is the statement with string literals kept, used to read shell names, shell flags and bare program names.
-/// `code_only_window` is the same text with literals masked, and `literal_argument_arrays` names locals bound to fixed string-literal arrays.
-/// Returns the signal names, such as `shell-interpreter` or `dynamic-arguments`, in detection order, or an empty list when none apply.
+/// `literal_preserving_window` is the statement with string literals kept, used to read shell names and shell flags.
+/// `code_only_window` is the same text with literals masked, and `evidence` holds the syntax-tree findings for the program and arguments.
+/// Returns signal names such as `shell-interpreter`, `dynamic-arguments` or `custom-working-directory`, or an empty list when none apply.
 fn process_command_risk_signals(
     literal_preserving_window: &str,
     code_only_window: &str,
-    literal_argument_arrays: &HashSet<String>,
+    evidence: ProcessCommandEvidence,
 ) -> Vec<&'static str> {
     let mut signals = Vec::new();
 
-    if static_regex(
+    if evidence.shell_interpreter || static_regex(
         &PROCESS_SHELL_INTERPRETER_REGEX,
-        r#"(?i)\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*"(?:sh|bash|dash|zsh|cmd|powershell|pwsh)"\s*\)"#,
+        r#"(?i)\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*"(?:[^"]*[/\\])?(?:sh|bash|dash|zsh|ksh|fish|cmd|powershell|pwsh)(?:\.exe)?"\s*\)"#,
     )
     .is_match(literal_preserving_window)
     {
@@ -1028,81 +944,71 @@ fn process_command_risk_signals(
     }
     if static_regex(
         &PROCESS_SHELL_ARG_REGEX,
-        r#"\.(?:arg|args)\s*\([^)]*"(?:-c|/C)""#,
+        r#"\.(?:arg|args)\s*\([^)]*"(?:-c|/C|/c)""#,
     )
     .is_match(literal_preserving_window)
     {
         signals.push("shell-command-argument");
     }
-    if static_regex(
-        &PROCESS_DYNAMIC_EXECUTABLE_REGEX,
-        r"\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_:]*::)",
-    )
-    .is_match(code_only_window)
-    {
+    if evidence.dynamic_executable {
         signals.push("dynamic-executable");
     }
-    if has_dynamic_process_arguments(code_only_window, literal_argument_arrays) {
+    if evidence.caller_chosen_arguments {
         signals.push("dynamic-arguments");
     }
     if code_only_window.contains(".env(") || code_only_window.contains(".envs(") {
         signals.push("custom-environment");
     }
-    // A bare program name is found through `PATH`, not the working directory, so with no arguments and no other risk
-    // signal `.current_dir(...)` changes only where a fixed program runs. A relative path such as `./configure` runs
-    // whatever the chosen directory holds, so it keeps the working-directory signal.
-    if code_only_window.contains(".current_dir(")
-        && !(signals.is_empty()
-            && is_bare_program_without_arguments(literal_preserving_window, code_only_window))
-    {
+    if code_only_window.contains(".current_dir(") {
         signals.push("custom-working-directory");
     }
 
     signals
 }
 
-/// Report whether an `.arg` or `.args` call passes an identifier, or an array holding an identifier or `format!`,
-/// other than `.args(name)` over a local array of plain string literals.
+/// Say whether a process-command statement's signals warrant a finding.
 ///
-/// `code_only_window` is the command statement with literals masked; `literal_argument_arrays` names locals proven to hold fixed arrays.
-/// Returns true when any such call remains after that exemption, and false otherwise.
-fn has_dynamic_process_arguments(
-    code_only_window: &str,
-    literal_argument_arrays: &HashSet<String>,
-) -> bool {
-    let bare_args_identifier = static_regex(
-        &PROCESS_BARE_ARGS_IDENTIFIER_REGEX,
-        r"^\.args\s*\(\s*&?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\)",
-    );
-    // `.args(name)` over a local array of plain string literals passes fixed arguments, not dynamic ones.
-    static_regex(
-        &PROCESS_DYNAMIC_ARGUMENT_REGEX,
-        r"\.(?:arg|args)\s*\(\s*(?:&?[A-Za-z_][A-Za-z0-9_]*|\[[^\]]*(?:&?[A-Za-z_][A-Za-z0-9_]*|format!\s*\())",
-    )
-    .find_iter(code_only_window)
-    .any(|argument| {
-        !bare_args_identifier
-            .captures(&code_only_window[argument.start()..])
-            .is_some_and(|bare| literal_argument_arrays.contains(&bare["name"]))
-    })
+/// `risk_signals` come from `process_command_risk_signals`, and `literal_preserving_window` is the statement with literals kept.
+/// Returns true for any reporting signal, or for a working directory given to a relative program path such as `./configure`,
+/// which runs whatever that directory holds; a bare program name is found through `PATH` wherever it runs.
+fn process_command_signals_report(risk_signals: &[&str], literal_preserving_window: &str) -> bool {
+    risk_signals
+        .iter()
+        .any(|signal| REPORTING_PROCESS_SIGNALS.contains(signal))
+        || (risk_signals.contains(&"custom-working-directory")
+            && runs_relative_program_path(literal_preserving_window))
 }
 
-/// Report whether the command runs a bare program name, with no path separator, and has no `.arg` or `.args` call.
+/// Say whether the text of a constructor call names a program by an identifier or path, for constructors inside macro bodies.
 ///
-/// `literal_preserving_window` is the statement with string literals kept, so the quoted program name can be checked.
-/// `code_only_window` is the same statement with literals masked, searched for the exact text `.arg(` and `.args(`.
-/// Returns true for a quoted program name with no slash or backslash when neither `.arg(` nor `.args(` appears, and false otherwise.
-fn is_bare_program_without_arguments(
-    literal_preserving_window: &str,
-    code_only_window: &str,
-) -> bool {
+/// `code_only_window` is the statement with literals masked.
+/// Returns true when `Command::new(` is followed by a name or path rather than a string literal, and false otherwise.
+fn constructor_names_dynamic_program(code_only_window: &str) -> bool {
+    static_regex(
+        &PROCESS_DYNAMIC_EXECUTABLE_REGEX,
+        r"\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*&?(?:[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_:]*::)",
+    )
+    .is_match(code_only_window)
+}
+
+/// Say whether the command runs a relative program path, such as `./configure` or `bin/tool`.
+///
+/// `literal_preserving_window` is the statement with string literals kept, so the quoted program can be read.
+/// Returns true when the quoted program has a `/` or `\` separator and starts with neither one nor a drive letter, and false otherwise.
+fn runs_relative_program_path(literal_preserving_window: &str) -> bool {
     static_regex(
         &PROCESS_LITERAL_PROGRAM_REGEX,
-        r#"\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*"[^"\\/]*"\s*\)"#,
+        r#"\b(?:std::process::Command|process::Command|Command)::new\s*\(\s*"(?P<program>[^"]*)"\s*\)"#,
     )
-    .is_match(literal_preserving_window)
-        && !code_only_window.contains(".arg(")
-        && !code_only_window.contains(".args(")
+    .captures(literal_preserving_window)
+    .and_then(|captures| captures.name("program"))
+    .is_some_and(|program| {
+        let program = program.as_str();
+        let rooted = program.starts_with('/')
+            || program.starts_with('\\')
+            || program.as_bytes().get(1) == Some(&b':');
+        program.contains(['/', '\\']) && !rooted
+    })
 }
 
 /// End one bounded process-builder statement before risk evidence can leak from its neighbour.

@@ -947,7 +947,7 @@ focused_github_metadata_scan() {
   local workflow_path
   local expected_file_count
   local actual_file_count
-  local github_rule_pattern='"ruleId": "(ci\.github-event-shell-interpolation|security\.github-actions-(broad-permissions|pull-request-target|remote-shell|secrets-in-pr|unpinned-action))"'
+  local github_rule_pattern='"ruleId": "security\.github-actions-(broad-permissions|pull-request-target|remote-shell|secrets-in-pr|unpinned-action)"'
 
   shopt -s nullglob
   workflow_paths=(.github/workflows/*.yml .github/workflows/*.yaml)
@@ -973,13 +973,11 @@ focused_github_metadata_scan() {
 
   # Package verification can leave a same-version binary built from target/package sources.
   # A distinct fingerprint makes this security scan compile the live contributor workspace.
-  # Explicitly include all six GitHub metadata rules so the default-off
-  # `ci.github-event-shell-interpolation` check executes against checked-in
-  # automation alongside the five default-on rules.
+  # Explicitly include all five GitHub metadata rules so the scan does not
+  # depend on any config that could turn one off.
   CARGO_INCREMENTAL=0 cargo run --quiet -- analyse "${metadata_paths[@]}" \
     --no-config \
     --no-baseline \
-    --include-rule ci.github-event-shell-interpolation \
     --include-rule security.github-actions-broad-permissions \
     --include-rule security.github-actions-pull-request-target \
     --include-rule security.github-actions-remote-shell \

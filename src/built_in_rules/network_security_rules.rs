@@ -372,6 +372,8 @@ mod non_listener_literals {
 ///
 /// `blocks` are scanned line by line, each with its own taint state seeded from the first non-generic `fn` signature in its body text.
 /// Only the first request sink on a line is checked; a tainted argument adds a `security.ssrf-candidate` finding for `file` to `findings`.
+/// A URL an earlier statement passed to a `validate` call with `?`, such as `policy.validate(&url)?`, stays quiet, and a request
+/// builder's `.uri(...)` counts only in a function that sends a request, so an in-process router test stays quiet.
 /// Returns unit.
 pub(crate) fn analyse_ssrf_candidate(
     file: &SourceFile,
@@ -381,13 +383,30 @@ pub(crate) fn analyse_ssrf_candidate(
     // Each function keeps input evidence local so one helper cannot implicate another.
     for block in blocks {
         let mut taint = FunctionTaint::from_block(block);
+        let code = strip_rust_comments_after_string_mask(&strip_rust_string_literals(&block.body));
+        let sends_request = function_sends_request(&code);
+        let mut passed_to_validator = BTreeMap::new();
         // Each source line can validate an input or carry it into a supported request sink.
-        for (line_index, line) in block.body.lines().enumerate() {
+        for (line_index, (line, code_line)) in block.body.lines().zip(code.lines()).enumerate() {
             taint.observe_line(line);
-            // A line without a tainted URL sink adds nothing to the user's security report.
-            let Some(argument) = ssrf_sink_argument(line, &taint) else {
+            let trimmed = code_line.trim_start();
+            let indent = code_line.len() - trimmed.len();
+            if !trimmed.is_empty() {
+                passed_to_validator.retain(|_, validation_indent| indent >= *validation_indent);
+            }
+            if let Some((binding, _)) = let_binding(code_line) {
+                passed_to_validator.remove(binding.as_str());
+            }
+            if let Some(argument) = validator_argument(code_line) {
+                passed_to_validator.insert(argument, indent);
+            }
+            // A line without a tainted, unvalidated URL sink adds nothing to the user's security report.
+            let Some(argument) = ssrf_sink_argument(line, &taint, sends_request) else {
                 continue;
             };
+            if passed_to_validator.contains_key(argument.as_str()) {
+                continue;
+            }
             findings.push(network_candidate_finding(
                 file,
                 "security.ssrf-candidate",
@@ -1050,15 +1069,48 @@ fn name_is_sanitized(name: &str) -> bool {
 ///
 /// Sinks are `reqwest::get`, `.uri`, `hyper::Uri::from_maybe_shared`, and get, post, put or delete on a name ending in `client`.
 /// `line` is the source line to match and `taint` is the function's taint state, used to judge the argument after an optional `&`.
-/// Returns the argument name, or `None` when no sink matches or the first sink's argument is not tainted.
-fn ssrf_sink_argument(line: &str, taint: &FunctionTaint) -> Option<String> {
+/// `sends_request` says whether the function sends a request; without one, a request builder's `.uri` sink is not reported.
+/// Returns the argument name, or `None` when no sink matches, the first sink is an unsent `.uri`, or its argument is not tainted.
+fn ssrf_sink_argument(line: &str, taint: &FunctionTaint, sends_request: bool) -> Option<String> {
     static SSRF_SINK_REGEX: OnceLock<Regex> = OnceLock::new();
     let regex = static_regex(
         &SSRF_SINK_REGEX,
-        r"(?:reqwest::get|(?:client|http_client)\.(?:get|post|put|delete)|\.uri|hyper::Uri::from_maybe_shared)\s*\(\s*&?(?P<arg>[a-z_][a-z0-9_]*)",
+        r"(?:reqwest::get|(?:client|http_client)\.(?:get|post|put|delete)|(?P<uri>\.uri)|hyper::Uri::from_maybe_shared)\s*\(\s*&?(?P<arg>[a-z_][a-z0-9_]*)",
     );
-    let argument = regex.captures(line)?.name("arg")?.as_str();
+    let captures = regex.captures(line)?;
+    if captures.name("uri").is_some() && !sends_request {
+        return None;
+    }
+    let argument = captures.name("arg")?.as_str();
     taint.is_tainted(argument).then(|| argument.to_string())
+}
+
+/// Say whether a function body sends an HTTP request it built, through hyper's `send_request` or a client's `request`
+/// or `execute` call. A router test's `oneshot` or an extractor's `from_request` handles the request in process instead.
+///
+/// `body` is the function's source text.
+/// Returns true when `.send_request(`, `.request(` or `.execute(` appears, and false otherwise.
+fn function_sends_request(body: &str) -> bool {
+    static SEND_REQUEST_REGEX: OnceLock<Regex> = OnceLock::new();
+    static_regex(
+        &SEND_REQUEST_REGEX,
+        r"\.(?:send_request|request|execute)\s*\(",
+    )
+    .is_match(body)
+}
+
+/// Read the variable checked by a standalone validation call that propagates failure with `?`.
+///
+/// `line` is the Rust source with comments and strings masked. Returns the direct argument of a `validate*` call, if present.
+fn validator_argument(line: &str) -> Option<&str> {
+    static VALIDATOR_CALL_REGEX: OnceLock<Regex> = OnceLock::new();
+    static_regex(
+        &VALIDATOR_CALL_REGEX,
+        r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*(?:\.|::))*validate[A-Za-z0-9_]*\s*\(\s*&?\s*(?P<arg>[a-z_][a-z0-9_]*)\s*\)\s*\?\s*;\s*$",
+    )
+    .captures(line)?
+    .name("arg")
+    .map(|argument| argument.as_str())
 }
 
 /// Checks only the first deserialization sink on one line and gives back its first argument when that variable is still tainted.

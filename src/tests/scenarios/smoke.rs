@@ -45,7 +45,7 @@ fn test_no_assert() {
         .iter()
         .map(|finding| finding.rule_id.as_str())
         .collect();
-    assert!(!rule_ids.contains("security.process-command"));
+    assert!(rule_ids.contains("security.process-command"));
     assert!(rule_ids.contains("size.parameter-count"));
     assert!(!rule_ids.contains("test-quality.sleep-in-test"));
 }
@@ -58,7 +58,7 @@ pub(crate) fn fixture_scan_contract_preserves_existing_sample_findings() {
 
     assert_only_partial_context_diagnostic(&report);
     assert_eq!(report.summary.total, report.findings.len());
-    // The fixture secret is counted as skipped; the opt-in process rule stays disabled.
+    // Security rules skip the fixtures path, so the sample's secret and shell command are counted as skipped.
     assert_eq!(
         report
             .findings
@@ -73,7 +73,13 @@ pub(crate) fn fixture_scan_contract_preserves_existing_sample_findings() {
         .filter(|row| row.config_key == "builtInTestPath" && row.paths == ["fixtures/sample.rs"])
         .map(|row| (row.rule.as_str(), row.suppressed))
         .collect();
-    assert_eq!(skipped_rules, vec![("sensitive-data.aws-access-key", 1)]);
+    assert_eq!(
+        skipped_rules,
+        vec![
+            ("security.process-command", 1),
+            ("sensitive-data.aws-access-key", 1)
+        ]
+    );
 
     let expected = [
         (

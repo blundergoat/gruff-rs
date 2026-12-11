@@ -6,9 +6,7 @@
 #[path = "github_metadata_rules.rs"]
 mod github_metadata_rules;
 
-use self::github_metadata_rules::{
-    analyse_ci_github_event_shell_interpolation, analyse_github_actions_rules,
-};
+use self::github_metadata_rules::analyse_github_actions_rules;
 use super::*;
 use crate::custom_rules::rust_comment_scope_source;
 
@@ -23,7 +21,6 @@ pub(crate) fn analyse_text_rules(
     findings: &mut Vec<Finding>,
 ) {
     analyse_file_length(unit, config, findings);
-    analyse_ci_github_event_shell_interpolation(unit, findings);
     analyse_github_actions_rules(unit, findings);
     analyse_sensitive_data(unit, config, findings);
     analyse_pii_test_fixture(unit, findings);

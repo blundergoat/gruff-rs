@@ -56,17 +56,14 @@ fn github_rule_count(report: &AnalysisReport, rule_id: &str) -> usize {
 /// Select GitHub metadata findings when a test needs to inspect their paths or wording.
 ///
 /// `report` is the finished analysis to filter; the returned references borrow its findings.
-/// Returns findings whose rule ID is `ci.github-event-shell-interpolation` or starts with `security.github-actions-`, in report order,
-/// or an empty vector when the report holds none.
+/// Returns findings whose rule ID starts with `security.github-actions-`, in report order, or an empty vector when the report
+/// holds none.
 fn github_metadata_findings(report: &AnalysisReport) -> Vec<&Finding> {
-    // The GitHub prefixes isolate metadata findings from unrelated project diagnostics.
+    // The `security.github-actions-` prefix isolates metadata findings from unrelated project diagnostics.
     report
         .findings
         .iter()
-        .filter(|finding| {
-            finding.rule_id == "ci.github-event-shell-interpolation"
-                || finding.rule_id.starts_with("security.github-actions-")
-        })
+        .filter(|finding| finding.rule_id.starts_with("security.github-actions-"))
         .collect()
 }
 
@@ -386,8 +383,6 @@ pub(crate) fn github_actions_explicit_action_metadata_applies_shared_step_rules_
         "name: ordinary-yaml\nruns:\n  steps:\n    - uses: acme/tool@v1\n    - run: echo '${{ github.event.issue.title }}'\n    - run: curl https://installer.example/tool.sh | bash\n",
     );
 
-    // Off by default (ADR-024): enable it so the count proves the rule ran.
-    write_config(dir.path(), "rules:\n  ci.github-event-shell-interpolation:\n    enabled: true\n  security.github-actions-broad-permissions:\n    enabled: true\n");
     let report = run_project_analysis(
         dir.path(),
         AnalysisOptions {
@@ -402,11 +397,6 @@ pub(crate) fn github_actions_explicit_action_metadata_applies_shared_step_rules_
     )
     .expect("explicit action analysis succeeds");
 
-    assert_eq!(
-        github_rule_count(&report, "ci.github-event-shell-interpolation"),
-        2,
-        "inline and block action run values should report"
-    );
     assert_eq!(
         github_rule_count(&report, "security.github-actions-remote-shell"),
         2,
@@ -778,10 +768,8 @@ pub(crate) fn github_actions_directory_discovery_keeps_action_metadata_out_of_sc
     write_github_metadata(
         dir.path(),
         ".github/workflows/ci.yml",
-        "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.event.issue.title }}'\n",
+        "name: ci\njobs:\n  test:\n    steps:\n      - run: curl https://installer.example/tool.sh | bash\n",
     );
-
-    enable_builtin_rule(dir.path(), "ci.github-event-shell-interpolation");
     let report = run_project_analysis(
         dir.path(),
         AnalysisOptions {
@@ -793,7 +781,7 @@ pub(crate) fn github_actions_directory_discovery_keeps_action_metadata_out_of_sc
     .expect("directory analysis succeeds");
 
     assert_eq!(
-        github_rule_count(&report, "ci.github-event-shell-interpolation"),
+        github_rule_count(&report, "security.github-actions-remote-shell"),
         1,
         "the workflow should prove the rule ran while discovered actions stay silent"
     );
@@ -815,7 +803,6 @@ pub(crate) fn github_actions_retained_pypa_action_is_a_silent_negative() {
     baseline_with_lib(dir.path(), "/// Probe.\npub fn entry() {}\n");
     write_github_metadata(dir.path(), "action.yml", RETAINED_PYPA_ACTION);
 
-    write_config(dir.path(), "rules:\n  ci.github-event-shell-interpolation:\n    enabled: true\n  security.github-actions-broad-permissions:\n    enabled: true\n");
     let report = run_project_analysis(
         dir.path(),
         AnalysisOptions {
@@ -827,7 +814,6 @@ pub(crate) fn github_actions_retained_pypa_action_is_a_silent_negative() {
     .expect("retained action analysis succeeds");
 
     assert_eq!(report.paths.analysed_files, 1);
-    assert_missing_rule(&report, "ci.github-event-shell-interpolation");
     assert_missing_rule(&report, "security.github-actions-remote-shell");
     assert_missing_rule(&report, "security.github-actions-unpinned-action");
     assert_missing_rule(&report, "security.github-actions-broad-permissions");

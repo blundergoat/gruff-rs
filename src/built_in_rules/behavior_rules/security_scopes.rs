@@ -97,11 +97,14 @@ pub(super) fn pattern_ident(pattern: &syn::Pat) -> Option<String> {
 
 /// Evidence for a local at one use site.
 ///
+/// `Destructured` names the value a pattern took apart, such as `custom` for `if let Some(args) = custom`, a `match`
+/// scrutinee or a `for` loop's iterator; the bound name holds part of that value, not the value itself.
 /// `Unknown` keeps a local visible to the rule when its value cannot be recovered from the syntax.
 /// An absent lookup leaves room for the caller to look up a file-level constant instead.
 #[derive(Clone, Copy)]
 pub(super) enum LocalValue<'a> {
     Expression(&'a syn::Expr),
+    Destructured(&'a syn::Expr),
     DerivedKey,
     Unknown,
 }
@@ -221,14 +224,21 @@ impl<'a> ValueCollector<'a> {
     }
 
     /// Bind every name in `pattern`, assigning a value only when the entire pattern is one name.
+    /// The names of a destructuring pattern record the expression it took apart, or `Unknown` without one.
     /// Returns unit after recording the names in the active frame.
     fn bind_pattern(&mut self, pattern: &syn::Pat, value: LocalValue<'a>) {
         if let Some(name) = pattern_ident(pattern) {
             self.bind(name, position(pattern.span()), value);
             return;
         }
+        let part = match value {
+            LocalValue::Expression(source) | LocalValue::Destructured(source) => {
+                LocalValue::Destructured(source)
+            }
+            LocalValue::DerivedKey | LocalValue::Unknown => LocalValue::Unknown,
+        };
         for name in pattern_names(pattern) {
-            self.bind(name, position(pattern.span()), LocalValue::Unknown);
+            self.bind(name, position(pattern.span()), part);
         }
     }
 
@@ -268,7 +278,7 @@ impl<'a> ValueCollector<'a> {
         match expression {
             syn::Expr::Let(binding) => {
                 self.visit_expr(&binding.expr);
-                self.bind_pattern(&binding.pat, LocalValue::Unknown);
+                self.bind_pattern(&binding.pat, LocalValue::Destructured(&binding.expr));
             }
             syn::Expr::Binary(binary) if matches!(binary.op, syn::BinOp::And(_)) => {
                 self.visit_condition(&binary.left);
@@ -335,13 +345,16 @@ impl<'ast> Visit<'ast> for ValueCollector<'ast> {
         self.frames.pop();
     }
 
-    /// Keep the names bound by one match arm local to its guard and body.
-    /// Returns unit after reading the `arm` in its own frame.
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.frames.push(BTreeMap::new());
-        self.bind_pattern(&arm.pat, LocalValue::Unknown);
-        syn::visit::visit_arm(self, arm);
-        self.frames.pop();
+    /// Read the scrutinee, then keep the names each arm binds from it local to that arm's guard and body.
+    /// Returns unit after reading every arm of `matched` in its own frame.
+    fn visit_expr_match(&mut self, matched: &'ast syn::ExprMatch) {
+        self.visit_expr(&matched.expr);
+        for arm in &matched.arms {
+            self.frames.push(BTreeMap::new());
+            self.bind_pattern(&arm.pat, LocalValue::Destructured(&matched.expr));
+            syn::visit::visit_arm(self, arm);
+            self.frames.pop();
+        }
     }
 
     /// Read the iterator before binding the loop variable for the loop body.
@@ -349,7 +362,7 @@ impl<'ast> Visit<'ast> for ValueCollector<'ast> {
     fn visit_expr_for_loop(&mut self, for_loop: &'ast syn::ExprForLoop) {
         self.visit_expr(&for_loop.expr);
         self.frames.push(BTreeMap::new());
-        self.bind_pattern(&for_loop.pat, LocalValue::Unknown);
+        self.bind_pattern(&for_loop.pat, LocalValue::Destructured(&for_loop.expr));
         self.visit_block(&for_loop.body);
         self.frames.pop();
     }

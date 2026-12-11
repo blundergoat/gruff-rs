@@ -32,8 +32,6 @@ pub(crate) fn default_disabled_rules_need_explicit_opt_in() {
         "test-quality.unwrap-in-test",
         "waste.unnecessary-clone-candidate",
         "complexity.cyclomatic",
-        "security.process-command",
-        "security.unsafe-deserialization",
     ] {
         let default_config = Config::default();
         assert!(
@@ -78,7 +76,8 @@ rules:
 "#,
     );
     let config = load_config(dir.path(), &options).expect("empty selector accepted");
-    assert!(!config.is_rule_enabled("security.process-command"));
+    assert!(!config.is_rule_enabled("test-quality.unwrap-in-test"));
+    assert!(config.is_rule_enabled("security.process-command"));
     assert!(config.is_rule_enabled("docs.missing-readme"));
 
     write_config(
@@ -193,7 +192,6 @@ pub(crate) fn list_rules_selector_preview_is_deterministic() {
     assert_eq!(
         lines,
         vec![
-            "ci.github-event-shell-interpolation",
             "dependency.duplicate-locked-version",
             "dependency.git-source",
             "dependency.git-unpinned-revision",
@@ -208,7 +206,6 @@ pub(crate) fn list_rules_selector_preview_is_deterministic() {
             "security.jwt-verify-bypass",
             "security.plaintext-transport-literal",
             "security.process-command",
-            "security.sql-dynamic-query",
             "security.ssrf-candidate",
             "security.template-injection-xss",
             "security.timing-safe-comparison",

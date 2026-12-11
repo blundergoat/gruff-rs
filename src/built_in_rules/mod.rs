@@ -59,7 +59,6 @@ pub(crate) struct EnabledBuiltinFamilies {
     pub(crate) block_test_quality: bool,
     pub(crate) duplicate_tests: bool,
     pub(crate) process_commands: bool,
-    pub(crate) sql_dynamic_query: bool,
     pub(crate) tls_verification: bool,
     pub(crate) weak_crypto: bool,
     pub(crate) bind_all_interfaces: bool,
@@ -135,7 +134,6 @@ impl EnabledBuiltinFamilies {
             ),
             process_commands: config.is_rule_enabled("security.process-command"),
             duplicate_tests: config.is_rule_enabled("test-quality.duplicate-test-body"),
-            sql_dynamic_query: config.is_rule_enabled("security.sql-dynamic-query"),
             tls_verification: config.is_rule_enabled("security.tls-verification-disabled"),
             weak_crypto: config.is_rule_enabled("security.weak-crypto"),
             bind_all_interfaces: config.is_rule_enabled("security.hardcoded-bind-all-interfaces"),
@@ -394,9 +392,6 @@ fn analyse_rust_source_rules(
 ) {
     if families.process_commands {
         analyse_process_commands(unit.file, unit.source, ast, findings);
-    }
-    if families.sql_dynamic_query {
-        analyse_sql_dynamic_query(unit.file, unit.source, findings);
     }
     if families.tls_verification {
         analyse_tls_verification_disabled(unit.file, unit.source, findings);
