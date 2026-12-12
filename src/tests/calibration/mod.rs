@@ -159,8 +159,8 @@ pub(crate) fn case(rule_id: &'static str, positive: Setup, negative: Setup) -> C
 /// Analyses the positive and negative projects of `case` in fresh temporary directories, each with a config that enables the case's rule.
 ///
 /// Panics when creating a directory or config fails, a setup panics, an analysis fails, or the positive report fails `assert_m02_advice`.
-/// Returns a pair saying whether the rule fired on the positive project and whether it fired on the negative one.
-pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, bool) {
+/// Returns whether the positive project fired, the quiet project's matching findings and its failing diagnostics.
+pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, Vec<Finding>, Vec<String>) {
     let positive_dir = tempdir().expect("calibration positive tempdir");
     (case.positive)(positive_dir.path());
     write_calibration_config(positive_dir.path(), case.rule_id);
@@ -193,12 +193,23 @@ pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, bool) {
         },
     )
     .expect("calibration negative analysis succeeds");
-    let negative_fired = negative_report
-        .findings
+    let diagnostics = negative_report
+        .diagnostics
         .iter()
-        .any(|finding| finding.rule_id == case.rule_id);
-
-    (positive_fired, negative_fired)
+        .filter(|item| item.is_failure())
+        .map(|item| {
+            format!(
+                "{}: {}: {}",
+                case.rule_id, item.diagnostic_type, item.message
+            )
+        })
+        .collect();
+    let findings = negative_report
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule_id == case.rule_id)
+        .collect();
+    (positive_fired, findings, diagnostics)
 }
 
 /// Check that a rule's findings in a calibration run carry actionable remediation advice.
@@ -268,6 +279,57 @@ pub(crate) fn calibration_cases() -> Vec<CalibrationCase> {
     cases
 }
 
+/// Returns the quiet findings as rule, source location and message, alongside any invalidating diagnostics.
+fn quiet_failures(findings: Vec<Finding>, mut diagnostics: Vec<String>) -> Vec<String> {
+    for finding in findings {
+        let line = finding
+            .line
+            .map(|value| format!(":{value}"))
+            .unwrap_or_default();
+        diagnostics.push(format!(
+            "{} {}{}: {}",
+            finding.rule_id, finding.file_path, line, finding.message
+        ));
+    }
+    diagnostics
+}
+
+#[test]
+fn calibration_quiet_findings_include_their_location_and_message() {
+    let mut finding = test_finding(
+        "docs.missing-public-doc",
+        "src/lib.rs",
+        7,
+        Severity::Warning,
+        Pillar::Documentation,
+    );
+    finding.message = "Public item lacks documentation".to_string();
+    assert_eq!(
+        quiet_failures(vec![finding], vec!["quiet diagnostic".to_owned()]),
+        [
+            "quiet diagnostic",
+            "docs.missing-public-doc src/lib.rs:7: Public item lacks documentation"
+        ]
+    );
+}
+
+#[test]
+fn calibration_rejects_an_unparsable_quiet_project() {
+    let _guard = analysis_lock();
+    let malformed = case(
+        "docs.missing-public-doc",
+        Box::new(|root| baseline_with_lib(root, "pub fn example() {}\n")),
+        Box::new(|root| baseline_with_lib(root, "pub fn unfinished(\n")),
+    );
+    let (_, _, diagnostics) = run_calibration_case(&malformed);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|line| line.contains("docs.missing-public-doc: parse-error:")),
+        "{diagnostics:?}"
+    );
+}
+
 #[test]
 pub(crate) fn rule_calibration_matrix_covers_every_rule() {
     let _guard = analysis_lock();
@@ -286,22 +348,25 @@ pub(crate) fn rule_calibration_matrix_covers_every_rule() {
 
     let mut report_lines: Vec<String> = Vec::new();
     let mut missing_positive: Vec<&str> = Vec::new();
-    let mut leaked_negative: Vec<&str> = Vec::new();
+    let mut leaked_negative: Vec<String> = Vec::new();
 
     for case in &cases {
-        let (positive_fired, negative_fired) = run_calibration_case(case);
+        let (positive_fired, quiet, diagnostics) = run_calibration_case(case);
+        let failures = quiet_failures(quiet, diagnostics);
         report_lines.push(format!(
             "{rule}: positive={positive} negative={negative}",
             rule = case.rule_id,
             positive = if positive_fired { "FIRES" } else { "MISS" },
-            negative = if negative_fired { "FIRES" } else { "silent" },
+            negative = if failures.is_empty() {
+                "silent".to_owned()
+            } else {
+                failures.join("\n")
+            },
         ));
         if !positive_fired {
             missing_positive.push(case.rule_id);
         }
-        if negative_fired {
-            leaked_negative.push(case.rule_id);
-        }
+        leaked_negative.extend(failures);
     }
 
     eprintln!("\n=== Calibration matrix ===");
