@@ -59,6 +59,8 @@ cargo install --path . --locked --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs --help
 ```
 
+**Windows (MSVC).** If `cargo install` reports `extra operand` from `link.exe` in Git Bash, run `type -a link.exe`. If Git's `/usr/bin/link.exe` comes first, open Developer PowerShell for Visual Studio and return to the same project directory. Check that `where.exe link.exe` lists the MSVC linker first, then retry the install.
+
 Upgrading from 0.5? A config written by 0.5 `init` and a 0.5 baseline stop the run with exit `2` until you migrate them; [UPGRADING.md](UPGRADING.md) has the commands.
 
 ## Quick Start
@@ -131,7 +133,7 @@ Generic CI command:
 ./.cargo-tools/bin/gruff-rs analyse . --format github --fail-on warning --no-baseline
 ```
 
-The composite GitHub Action requires a release with platform archives. The 0.6.0 release has none. For that version, use the Cargo command under [Install](#install) in your workflow.
+The composite GitHub Action requires a release with platform archives. For the 0.6.0 release, which has no archives, install with `cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools` in your workflow.
 
 <!-- gruff-docs:begin action-version -->
 

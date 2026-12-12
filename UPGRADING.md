@@ -4,6 +4,10 @@
 "mostly stable", which means the surface listed below is locked across `0.6.x`
 releases, but the surrounding edges may evolve.
 
+## Refresh your config after upgrading
+
+After upgrading `gruff-rs`, save a copy of `.gruff-rs.yaml` and run `gruff-rs init --force` from the project root. The command keeps ignored paths and resets rule settings to the shipped defaults. Review the config diff and reapply any rule overrides you still need before committing it.
+
 ## What is stable across `0.6.x`
 
 These will not change in a `0.6.x` release without a bump to `0.7.0`:
