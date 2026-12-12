@@ -21,7 +21,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 | Field | Value |
 | --- | --- |
-| Release line | Published `0.6.0` package line |
+| Release line | Published `0.7.0` package line |
 | Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
@@ -46,7 +46,7 @@ Install into a repository-local tool directory:
 <!-- gruff-docs:begin install-version -->
 
 ```bash
-cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools
+cargo install gruff-rs --locked --version 0.7.0 --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs summary .
 ```
 
@@ -141,10 +141,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.6.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.6.0
+      # Replace the placeholder with the reviewed commit for v0.7.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.7.0
         with:
-          version: 0.6.0
+          version: 0.7.0
           argv: |
             analyse
             .
@@ -354,7 +354,7 @@ Default scans are source-only and local-only. `gruff-rs` does not execute target
 
 <!-- gruff-docs:begin release-line -->
 
-`0.6.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
+`0.7.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
 
 <!-- gruff-docs:end release-line -->
 
