@@ -27,7 +27,7 @@ pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) ->
     while let Some(candidate_index) = candidates.next() {
         let line = lines[candidate_index];
         // An outer attribute belongs to its item even when its token tree spans lines.
-        if line.trim_end().ends_with(']') && !is_rust_attribute_line(line) {
+        if may_close_multiline_attribute(line, prelude.inside_block_comment) {
             // Skip these lines only when they form one complete outer attribute.
             if let Some(start) = multiline_attribute_start(lines, candidate_index) {
                 while candidates.next_if(|&index| index >= start).is_some() {}
@@ -45,17 +45,36 @@ pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) ->
     forward_safety_rationale(lines, line_index)
 }
 
+/// Say whether `line` may be the last line of an outer attribute that spans lines.
+///
+/// `inside_block_comment` is the backward scan's state when it reaches `line`.
+/// Returns `false` for comment text, which is rationale even when it ends in `]`, and for a one-line attribute.
+fn may_close_multiline_attribute(line: &str, inside_block_comment: bool) -> bool {
+    !inside_block_comment
+        && !line.trim_start().starts_with("//")
+        && line.trim_end().ends_with(']')
+        && !is_rust_attribute_line(line)
+}
+
 /// Return the first line of a complete outer attribute in `lines` ending on `end`.
+///
+/// The lines are read as tokens and never parsed as syntax. These lines were not measured with their file:
+/// a block comment can hide brackets or an operator chain deep enough to overflow a recursive parser.
+/// `None` means no line above starts an attribute, or the lines are not exactly one `#[...]`.
 fn multiline_attribute_start(lines: &[&str], end: usize) -> Option<usize> {
-    use syn::parse::Parser;
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
     let start = (0..end)
         .rev()
         .take_while(|&i| !lines[i].trim_end().ends_with([';', '}']))
         .find(|&i| lines[i].trim_start().starts_with("#["))?;
-    let attrs = syn::Attribute::parse_outer
-        .parse_str(&lines[start..=end].join("\n"))
-        .ok()?;
-    (attrs.len() == 1).then_some(start)
+    let mut tokens = lines[start..=end]
+        .join("\n")
+        .parse::<TokenStream>()
+        .ok()?
+        .into_iter();
+    let is_hash = matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#');
+    let is_bracketed = matches!(tokens.next(), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket);
+    (is_hash && is_bracketed && tokens.next().is_none()).then_some(start)
 }
 
 /// Read the first lines inside an `unsafe {` that the unsafe line opens, stopping at the first line not starting with `//` or `/*`.

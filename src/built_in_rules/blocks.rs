@@ -248,15 +248,7 @@ pub(crate) fn analyse_required_trait_parameters(
                         && !has_cfg_test_attr(&method.attrs)
                         && !has_test_attr(&method.attrs)
                     {
-                        let name = &method.sig.ident;
-                        analyse_parameter_count(
-                            file,
-                            &name.to_string(),
-                            line_from_span(name.span().start()),
-                            count_params(&method.sig.inputs),
-                            config,
-                            findings,
-                        );
+                        analyse_required_method_parameters(file, method, config, findings);
                     }
                 }
             }
@@ -267,6 +259,34 @@ pub(crate) fn analyse_required_trait_parameters(
             }
             _ => {}
         }
+    }
+}
+
+/// Check the parameter count of one required trait method, which has no body to locate it.
+///
+/// `file` locates the finding, `method` is the trait method and `config` supplies the limit.
+/// A finding pushed onto `findings` ends on the signature's last line, so a changed-range filter selects it when any
+/// parameter line changes and not only the line holding the name.
+/// Returns unit.
+fn analyse_required_method_parameters(
+    file: &SourceFile,
+    method: &syn::TraitItemFn,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    let name = &method.sig.ident;
+    let reported = findings.len();
+    analyse_parameter_count(
+        file,
+        &name.to_string(),
+        line_from_span(name.span().start()),
+        count_params(&method.sig.inputs),
+        config,
+        findings,
+    );
+    let signature_end = line_from_span(syn::spanned::Spanned::span(&method.sig).end());
+    for finding in &mut findings[reported..] {
+        finding.end_line = (Some(signature_end) > finding.line).then_some(signature_end);
     }
 }
 

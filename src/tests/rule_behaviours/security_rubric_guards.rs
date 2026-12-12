@@ -9,7 +9,8 @@ const TIMING: &str = "security.timing-safe-comparison";
 const JWT: &str = "security.jwt-verify-bypass";
 const PLAINTEXT: &str = "security.plaintext-transport-literal";
 
-/// MAC, password-derived and secret-named hash comparisons, with constant-time, public-hash and constant controls.
+/// MAC, password-derived and secret-named hash comparisons, with constant-time, public-hash and constant controls,
+/// and a module whose own helper shares a MAC helper's name.
 const TIMING_FIXTURE: &str = r#"//! Timing fixture.
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -119,9 +120,23 @@ pub fn compare_before_reassign(key: &ring::hmac::Key, body: &[u8], sent: &[u8]) 
     tag = sent.to_vec();
     matched && tag == sent
 }
+fn sign_label(key: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).unwrap();
+    mac.update(body);
+    mac.finalize().into_bytes().to_vec()
+}
+pub mod labels {
+    fn sign_label(key: &[u8], body: &[u8]) -> Vec<u8> {
+        [key, body].concat()
+    }
+    pub fn same_label(key: &[u8], body: &[u8], shown: &[u8]) -> bool {
+        sign_label(key, body) == shown
+    }
+}
 "#;
 
-/// Signature checks turned off and decode-only claims used, with logged, unread and verified controls.
+/// Signature checks turned off and decode-only claims used, with logged, unread, rebound and verified controls,
+/// and another type's `parse_unverified`.
 const JWT_FIXTURE: &str = r#"//! JWT fixture.
 use jsonwebtoken::{dangerous, Algorithm, DecodingKey, TokenData, Validation};
 
@@ -215,9 +230,29 @@ pub fn store_in_initializer(token: &str) -> Result<(), Error> {
     let _ = store(dangerous::insecure_decode::<Claims>(token)?.claims.sub); // fires
     Ok(())
 }
+pub fn then_verified_owned(token: String, key: &DecodingKey) -> Result<Claims, Error> {
+    let peek = dangerous::insecure_decode::<Claims>(token.as_str())?;
+    let validation = Validation::new(peek.header.alg);
+    Ok(jsonwebtoken::decode::<Claims>(&token, key, &validation)?.claims)
+}
+pub fn other_parser(input: &[u8]) -> Result<Packet, Error> {
+    packet::parse_unverified(input)
+}
+pub fn logged_then_rebound(token: &str, other: &str) -> usize {
+    let data = dangerous::insecure_decode::<Claims>(token).unwrap();
+    println!("{:?}", data.claims);
+    let data = other.to_string();
+    data.len()
+}
+pub fn used_while_rebinding(token: &str) -> usize {
+    let data = dangerous::insecure_decode::<Claims>(token).unwrap(); // fires
+    let data = data.claims.sub;
+    data.len()
+}
 "#;
 
-/// Sent requests to remote `http://` hosts, with TLS, local, placeholder, unsent and in-process controls.
+/// Sent requests to remote `http://` hosts, with TLS, local, placeholder, unsent and in-process controls,
+/// and a module whose own constant shares a plaintext constant's name.
 const PLAINTEXT_FIXTURE: &str = r#"//! Plaintext fixture.
 const API: &str = "http://api.example.com/v1";
 static FEED: &str = "http://feeds.example.org/rss";
@@ -307,6 +342,13 @@ pub fn join_destination(path: &str) -> Result<(), Error> {
     let _ = reqwest::blocking::get(loopback.join("//api.example.com/items")?); // fires
     let _ = reqwest::blocking::get(plaintext.join(path)?);
     Ok(())
+}
+const LEGACY: &str = "http://legacy.example.com/";
+pub mod live {
+    const LEGACY: &str = "https://live.example.com/";
+    pub fn load() {
+        let _ = reqwest::blocking::get(LEGACY);
+    }
 }
 "#;
 

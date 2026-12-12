@@ -357,3 +357,44 @@ pub(crate) fn nearby_safety_rationale_reads_continuations_headings_and_the_block
         );
     }
 }
+
+/// A rationale ending in `]` is comment text, so the attribute above it does not swallow it, while an attribute
+/// that spans lines still connects a rationale to its block. The attribute's lines are read as tokens only, so
+/// a long operator chain inside one cannot overflow the stack.
+#[test]
+pub(crate) fn nearby_safety_rationale_tells_comment_text_from_a_multiline_attribute() {
+    let find = crate::built_in_rules::find_nearby_safety_rationale;
+    let bracket_comment = [
+        "#[allow(unused_unsafe)]",
+        "// SAFETY: the pointer is valid for reads in [0, len]",
+        "unsafe { read_pointer() }",
+    ];
+    assert_eq!(
+        find(&bracket_comment, 2).as_deref(),
+        Some("the pointer is valid for reads in [0, len]")
+    );
+    let spanning = [
+        "// SAFETY: the buffer outlives the call",
+        "#[cfg_attr(",
+        "    all(),",
+        "    allow(unused_unsafe)",
+        ")]",
+        "unsafe { read_pointer() }",
+    ];
+    assert_eq!(
+        find(&spanning, 5).as_deref(),
+        Some("the buffer outlives the call")
+    );
+    let chain = format!("{}ready", "!".repeat(100_000));
+    let long_chain = [
+        "// SAFETY: the buffer outlives the call",
+        "#[doc =",
+        chain.as_str(),
+        "]",
+        "unsafe { read_pointer() }",
+    ];
+    assert_eq!(
+        find(&long_chain, 4).as_deref(),
+        Some("the buffer outlives the call")
+    );
+}

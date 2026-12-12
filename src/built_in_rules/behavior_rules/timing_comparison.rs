@@ -7,7 +7,7 @@
 
 use super::security_scopes::{
     call_path_idents, function_scopes, macro_arguments, macro_name, name_words, node_line,
-    parameter_names, FnScope, LocalValue, ScopeValues,
+    parameter_names, repeated_item_names, FnScope, LocalValue, ScopeValues,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -134,6 +134,8 @@ pub(crate) fn analyse_timing_safe_comparison(
 ///
 /// `ast` is the parsed file; only functions declared at its top level are read, and their own calls to helpers are not.
 /// Returns one digest per function name. A keyed result takes precedence over a plain hash when a helper can return either.
+/// A name the file declares again, in an inline module or a function body, is left out: a bare call beside that
+/// declaration runs it, not the top-level helper.
 fn helper_digests(ast: &syn::File) -> BTreeMap<String, Digest> {
     let mut helpers = BTreeMap::new();
     for item in &ast.items {
@@ -153,6 +155,8 @@ fn helper_digests(ast: &syn::File) -> BTreeMap<String, Digest> {
             helpers.insert(function.sig.ident.to_string(), digest);
         }
     }
+    let repeated = repeated_item_names(ast);
+    helpers.retain(|name, _| !repeated.contains(name));
     helpers
 }
 

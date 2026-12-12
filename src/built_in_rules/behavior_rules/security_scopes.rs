@@ -68,6 +68,65 @@ impl<'ast> Visit<'ast> for ScopeCollector<'ast> {
     }
 }
 
+/// Name every free function, `const` and `static` that `ast` declares more than once, at any depth.
+///
+/// An inline module or a function body can declare a top-level item's name again, and a bare name beside that
+/// declaration reads it instead. A rule that resolves bare names against top-level items leaves these names unresolved.
+/// Associated functions and constants are read through their type and are not counted, and neither is a constant
+/// declared in a block.
+/// Returns the repeated names; a file whose item names are all distinct returns an empty set.
+pub(super) fn repeated_item_names(ast: &syn::File) -> BTreeSet<String> {
+    /// Sorts each declared name into seen once or seen again.
+    #[derive(Default)]
+    struct Declared {
+        seen: BTreeSet<String>,
+        repeated: BTreeSet<String>,
+    }
+    impl Declared {
+        /// Records one declaration of `ident`.
+        /// Returns unit.
+        fn add(&mut self, ident: &syn::Ident) {
+            let name = ident.to_string();
+            if !self.seen.insert(name.clone()) {
+                self.repeated.insert(name);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Declared {
+        /// Records the free function `item`, then walks its body for nested items.
+        /// Returns unit.
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.add(&item.sig.ident);
+            syn::visit::visit_item_fn(self, item);
+        }
+
+        /// Records the constant `item`.
+        /// Returns unit.
+        fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+            self.add(&item.ident);
+            syn::visit::visit_item_const(self, item);
+        }
+
+        /// Records the static `item`.
+        /// Returns unit.
+        fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+            self.add(&item.ident);
+            syn::visit::visit_item_static(self, item);
+        }
+
+        /// Skips a constant declared in a block, which `ScopeValues` already binds as a local of that block.
+        /// Returns unit after walking any other `statement`.
+        fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+            if !matches!(statement, syn::Stmt::Item(syn::Item::Const(_))) {
+                syn::visit::visit_stmt(self, statement);
+            }
+        }
+    }
+    let mut declared = Declared::default();
+    declared.visit_file(ast);
+    declared.repeated
+}
+
 /// Name the bindings a signature's parameters introduce.
 ///
 /// `signature` is the function signature; `self` counts as a parameter named `self`.
@@ -425,10 +484,10 @@ impl<'ast> Visit<'ast> for ValueCollector<'ast> {
         }
     }
 
-    /// Record name reads in arguments that the timing rule parses from `format!`.
+    /// Record name reads in the arguments that rules parse from `format!` and `vec!`.
     /// Returns unit and skips other `mac` invocations.
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if macro_name(mac) == "format" {
+        if matches!(macro_name(mac).as_str(), "format" | "vec") {
             self.record_tokens(mac.tokens.clone());
         }
     }

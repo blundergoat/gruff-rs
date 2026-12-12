@@ -122,15 +122,13 @@ impl<'ast> Visit<'ast> for JwtCalls<'ast> {
     /// Returns unit.
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         let idents = call_path_idents(call);
-        if let Some(last) = idents.last() {
-            if is_decode_only_function(last) {
-                self.decode_only.push(DecodeOnly {
-                    span: call.span(),
-                    line: node_line(call),
-                    api: idents.join("::"),
-                    token: call.args.first(),
-                });
-            }
+        if is_decode_only_function(&idents) {
+            self.decode_only.push(DecodeOnly {
+                span: call.span(),
+                line: node_line(call),
+                api: idents.join("::"),
+                token: call.args.first(),
+            });
         }
         syn::visit::visit_expr_call(self, call);
     }
@@ -156,15 +154,22 @@ impl<'ast> Visit<'ast> for JwtCalls<'ast> {
     }
 }
 
-/// Say whether a function name decodes a token without checking its signature.
+/// Say whether a call path names a function that decodes a token without checking its signature.
 ///
-/// `name` is the last segment of the call path.
-/// Returns true for `jsonwebtoken`'s `dangerous_insecure_decode` and `dangerous_unsafe_decode` spellings,
-/// `insecure_decode`, and the `jwt` crate's `parse_unverified`.
-fn is_decode_only_function(name: &str) -> bool {
+/// `path` holds the identifiers of the call path, ending with the function name.
+/// Returns true for `jsonwebtoken`'s `dangerous_insecure_decode` and `dangerous_unsafe_decode` spellings and
+/// `insecure_decode`, and for `parse_unverified` called on the `jwt` crate's `Token`.
+/// Another type's or module's `parse_unverified`, such as `packet::parse_unverified`, is not a JWT decode.
+fn is_decode_only_function(path: &[String]) -> bool {
+    let Some((name, qualifier)) = path.split_last() else {
+        return false;
+    };
     (name.starts_with("dangerous") && name.contains("decode"))
         || name == "insecure_decode"
-        || name == "parse_unverified"
+        || (name == "parse_unverified"
+            && qualifier
+                .iter()
+                .any(|segment| segment == "Token" || segment == "jwt"))
 }
 
 /// Say whether a method call is jwt-compact's verifying `validator(...).validate(...)`.
@@ -205,6 +210,7 @@ impl BindingFinder<'_, '_> {
         else {
             return false;
         };
+        let (token, checked) = (borrowed_name(token), borrowed_name(checked));
         // The same spelling can name a different token after shadowing or assignment.
         let write = self.values.reaching_write(token);
         write.is_some()
@@ -254,11 +260,35 @@ impl<'ast> Visit<'ast> for BindingFinder<'_, 'ast> {
                 if uses.non_exempt_uses > 0 {
                     break;
                 }
+                // A later `let` of the same name hides the decode result from the statements below it.
+                if let syn::Stmt::Local(rebinding) = statement {
+                    for name in pattern_names(&rebinding.pat) {
+                        uses.names.remove(&name);
+                    }
+                }
             }
             self.suppress_decode_finding = Some(uses.non_exempt_uses == 0);
             return;
         }
         syn::visit::visit_block(self, block);
+    }
+}
+
+/// Look through borrows of a token to the expression that names it, so `&token` and `token.as_str()` match `token`.
+///
+/// `expr` is the token a decode or a verifier takes.
+/// Returns the innermost expression under `&`, parentheses and `as_str()`, or `expr` itself when it has none.
+fn borrowed_name(mut expr: &syn::Expr) -> &syn::Expr {
+    loop {
+        expr = match expr {
+            syn::Expr::Reference(reference) => &reference.expr,
+            syn::Expr::Paren(paren) => &paren.expr,
+            syn::Expr::Group(group) => &group.expr,
+            syn::Expr::MethodCall(call) if call.method == "as_str" && call.args.is_empty() => {
+                &call.receiver
+            }
+            _ => return expr,
+        };
     }
 }
 

@@ -36,6 +36,7 @@ fn marked_lines(source: &str) -> Vec<usize> {
 /// Fixed programs given fixed, derived or validated arguments stay quiet: a field joined to a path, an enum's own
 /// name, literal arguments beside a chosen working directory, a value a validator returned, a lock guard's entries,
 /// a program bound to a literal or named by a constant, a numeric parameter, and a port the function looked up.
+/// A literal `-c` or `/c` is an ordinary flag to a fixed program that is not a shell, such as `gcc`, `git` or `cl.exe`.
 #[test]
 pub(crate) fn process_command_stays_quiet_on_fixed_programs_with_derived_or_validated_arguments() {
     let _guard = analysis_lock();
@@ -210,6 +211,21 @@ pub fn openssl_client() -> bool {
         .is_ok()
 }
 
+/// Compile one object file with a fixed compiler.
+pub fn compile_object() -> bool {
+    Command::new("gcc").args(["-c", "file.c"]).status().is_ok()
+}
+
+/// Read the status with one fixed Git setting.
+pub fn git_status() -> bool {
+    Command::new("git").args(["-c", "core.autocrlf=false", "status"]).status().is_ok()
+}
+
+/// Compile one object file with the fixed Windows compiler.
+pub fn compile_object_on_windows() -> bool {
+    Command::new("cl.exe").args(["/c", "file.c"]).status().is_ok()
+}
+
 fn validate_instance_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
@@ -226,8 +242,8 @@ fn validate_username(name: &str) -> Result<String, String> {
 }
 
 /// A shell interpreter, a program the caller or the environment chose, and arguments the caller chose all report:
-/// a parameter, a parameter's field, a value built from a parameter and pushed or extended into an argument
-/// vector, and the process's own arguments. A shell reports even when its arguments passed validation.
+/// a parameter, a parameter's field, a parameter inside `vec!`, a value built from a parameter and pushed or extended
+/// into an argument vector, and the process's own arguments. A shell reports even when its arguments passed validation.
 #[test]
 pub(crate) fn process_command_reports_shells_and_caller_chosen_programs_or_arguments() {
     let _guard = analysis_lock();
@@ -271,6 +287,11 @@ pub fn export(path: &str) -> bool {
 /// Print a caller's value as one argument.
 pub fn print_value(untrusted: &str) -> bool {
     Command::new("printf").arg("%s").arg(untrusted).output().is_ok() // reports
+}
+
+/// Print a caller's label passed inside a vector.
+pub fn print_label_vector(untrusted_label: &str) -> bool {
+    Command::new("/bin/echo").args(vec![untrusted_label]).status().is_ok() // reports
 }
 
 /// Settings that name a program and its arguments.

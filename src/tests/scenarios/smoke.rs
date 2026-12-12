@@ -385,6 +385,30 @@ pub(crate) fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis()
     }));
 }
 
+/// The unsafe-block check reads the lines of an attribute above the block, where a block comment can hide 30,000 brackets
+/// from the file's own parse.
+///
+/// The run must not abort or report a `parse-error`, and still reports `security.unsafe-block` for the unexplained block.
+#[test]
+pub(crate) fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis() {
+    let _guard = analysis_lock();
+    let hidden = format!("{}1{}", "(".repeat(30_000), ")".repeat(30_000));
+    let source = format!(
+        "pub fn f() {{\n    /*\n    #[a =\n    {hidden}\n    ]\n    */\n    unsafe {{}}\n}}\n"
+    );
+    let report = analyse_written_sources(&[("commented.rs", source)]);
+
+    let parse_errors: Vec<&RunDiagnostic> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .collect();
+    assert!(parse_errors.is_empty(), "{parse_errors:?}");
+    assert!(report.findings.iter().any(|finding| {
+        finding.rule_id == "security.unsafe-block" && finding.file_path == "src/commented.rs"
+    }));
+}
+
 /// Report which requested inputs were scannable, ignored, or unavailable.
 #[test]
 pub(crate) fn source_discovery_covers_ignores_text_files_and_missing_paths() {

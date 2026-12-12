@@ -7,8 +7,8 @@
 //! A URL such as `format!("http://{host}/")` leaves the host unknown. Local endpoints and recognised cloud metadata hosts are exempt.
 
 use super::security_scopes::{
-    call_path_idents, function_scopes, macro_arguments, macro_name, node_line, single_ident,
-    LocalValue, ScopeValues,
+    call_path_idents, function_scopes, macro_arguments, macro_name, node_line, repeated_item_names,
+    single_ident, LocalValue, ScopeValues,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -105,6 +105,8 @@ pub(crate) fn analyse_plaintext_transport_literal(
 ///
 /// `ast` is the parsed file.
 /// Returns the literal text by item name, leaving out items whose value is not one string literal.
+/// A name the file declares again, in an inline module or a function body, is left out too: a bare read beside that
+/// declaration names it, not the top-level item.
 fn file_constants(ast: &syn::File) -> BTreeMap<String, String> {
     let mut constants = BTreeMap::new();
     for item in &ast.items {
@@ -121,6 +123,8 @@ fn file_constants(ast: &syn::File) -> BTreeMap<String, String> {
             constants.insert(name.to_string(), text.value());
         }
     }
+    let repeated = repeated_item_names(ast);
+    constants.retain(|name, _| !repeated.contains(name));
     constants
 }
 

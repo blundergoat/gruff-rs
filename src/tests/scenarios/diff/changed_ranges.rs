@@ -140,6 +140,43 @@ pub(crate) fn changed_ranges_symbol_scope_widens_to_enclosing_function() {
     assert_eq!(hunk.suppressed_count, Some(total));
 }
 
+/// A required trait method has no body, so its parameter-count finding spans the signature instead.
+///
+/// Changing only a parameter line, line 5 here, keeps the finding under both scopes; a change outside the signature drops it.
+#[test]
+pub(crate) fn changed_ranges_keep_a_required_trait_method_when_a_parameter_line_changes() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    fs::write(project.path().join("README.md"), "# Fixture\n").expect("readme write");
+    fs::write(
+        project.path().join("sample.rs"),
+        "/// Draws shapes.\npub trait Surface {\n    /// Draws one shape.\n    fn draw(\n        &self,\n        a: u8,\n        b: u8,\n        c: u8,\n        d: u8,\n        e: u8,\n        f: u8,\n        g: u8,\n        h: u8,\n    );\n}\n\n/// Unrelated code below the trait.\npub fn other() {}\n",
+    )
+    .expect("fixture write");
+    let parameter_findings = |ranges: &str, scope: ChangedScope| {
+        run_project_analysis(project.path(), changed_region_options(ranges, scope))
+            .expect("changed-range analysis succeeds")
+            .findings
+            .into_iter()
+            .filter(|finding| finding.rule_id == "size.parameter-count")
+            .map(|finding| (finding.line, finding.end_line))
+            .collect::<Vec<_>>()
+    };
+
+    for scope in [ChangedScope::Symbol, ChangedScope::Hunk] {
+        assert_eq!(
+            parameter_findings("9-9", scope),
+            vec![(Some(4), Some(14))],
+            "a changed parameter line must keep the signature's finding"
+        );
+        assert_eq!(
+            parameter_findings("18-18", scope),
+            Vec::new(),
+            "a change outside the signature must not keep it"
+        );
+    }
+}
+
 // `--no-baseline` must override an applied baseline in changed-region mode.
 //
 // The agent hook always passes `--no-baseline`, so a stray baseline, explicit or the default `gruff-baseline.json`, never hides findings.

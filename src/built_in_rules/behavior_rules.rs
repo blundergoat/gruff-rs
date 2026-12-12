@@ -942,12 +942,11 @@ fn process_command_risk_signals(
     {
         signals.push("shell-interpreter");
     }
-    if static_regex(
-        &PROCESS_SHELL_ARG_REGEX,
-        r#"\.(?:arg|args)\s*\([^)]*"(?:-c|/C|/c)""#,
-    )
-    .is_match(literal_preserving_window)
-    {
+    if passes_shell_command_flag(
+        literal_preserving_window,
+        signals.contains(&"shell-interpreter"),
+        evidence.dynamic_executable,
+    ) {
         signals.push("shell-command-argument");
     }
     if evidence.dynamic_executable {
@@ -964,6 +963,24 @@ fn process_command_risk_signals(
     }
 
     signals
+}
+
+/// Say whether the statement hands a command string to a shell through a literal `-c` or `/c` argument.
+///
+/// `literal_preserving_window` is the statement with string literals kept. `runs_shell` says its program is a shell,
+/// and `dynamic_executable` that the program is chosen at run time and so may be one.
+/// Returns false for any other program: to a fixed program such as `git` or `gcc`, `-c` and `/c` are ordinary flags.
+fn passes_shell_command_flag(
+    literal_preserving_window: &str,
+    runs_shell: bool,
+    dynamic_executable: bool,
+) -> bool {
+    (runs_shell || dynamic_executable)
+        && static_regex(
+            &PROCESS_SHELL_ARG_REGEX,
+            r#"\.(?:arg|args)\s*\([^)]*"(?:-c|/C|/c)""#,
+        )
+        .is_match(literal_preserving_window)
 }
 
 /// Say whether a process-command statement's signals warrant a finding.

@@ -247,7 +247,7 @@ Regression coverage: this footgun re-fires every time the catalogue grows and a 
 ## Footgun: Reparsing Text Derived From A Rust File Skips Its Nesting Guard
 
 **Status:** active | **Created:** 2026-12-03 | **Evidence:** OBSERVED
-**Decision changed:** Parse Rust text a rule builds from part of a file with `crate::project::parse_rust_fragment`, never with bare `syn::parse_str`.
+**Decision changed:** Parse Rust text a rule builds from part of a file with `crate::project::parse_rust_fragment`, never with bare `syn::parse_str` or any other syn parser, and read it as tokens when a token check is enough.
 **Trigger phase:** ACT
 **Caught at:** VERIFY
 
@@ -257,7 +257,9 @@ Text a rule derives is a new token stream. `body_without_doc_comments` in `src/b
 
 `own_signature` now uses `parse_rust_fragment`. `is_parseable_rust` in `src/built_in_rules/comment_item_and_blocks.rs` stays bounded by `is_snippet`'s caps (search: `const MAX_SNIPPET_BYTES`).
 
-Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`).
+The trap recurred on 2026-12-12: `multiline_attribute_start` in `src/built_in_rules/safety_rationale.rs` joined the lines above an `unsafe` block and ran `syn::Attribute::parse_outer` on them. Those lines can sit inside a block comment, so 30,000 commented brackets aborted the scan. It now lexes the lines and accepts exactly `#` plus one bracket group. The bracket guard does not bound an operator chain such as `!!!!x`, which recurses in syn without brackets.
+
+Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`) and (search: `fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis`), and `src/tests/rule_behaviours/safety_rationale_guards.rs` (search: `fn nearby_safety_rationale_tells_comment_text_from_a_multiline_attribute`).
 
 ## Resolved Entries
 
