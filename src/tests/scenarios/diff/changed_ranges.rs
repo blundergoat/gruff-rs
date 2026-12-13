@@ -312,6 +312,19 @@ pub(crate) fn staged_diff_refuses_a_staged_file_with_unstaged_edits() {
     );
 }
 
+#[test]
+fn partial_staged_rename_checks_destination_within_scope() {
+    let dir = tempdir().expect("tempdir");
+    stage_lib_change(dir.path());
+    super::hook::git(dir.path(), &["mv", "src/other.rs", "src/new.rs"]);
+    fs::write(dir.path().join("src/new.rs"), "pub fn edited() {}\n").expect("edit");
+    let diff = crate::changed_region::git_diff_patch;
+    assert!(diff(dir.path(), "staged", &[PathBuf::from("src/lib.rs")]).is_ok());
+    assert!(diff(dir.path(), "staged", &[])
+        .expect_err("overlap")
+        .contains("src/new.rs"));
+}
+
 /// An unstaged edit to a file that is not staged leaves the staged diff usable.
 #[test]
 pub(crate) fn staged_diff_allows_an_unstaged_edit_in_another_file() {

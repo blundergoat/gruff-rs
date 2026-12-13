@@ -259,6 +259,8 @@ static FEED: &str = "http://feeds.example.org/rss";
 
 pub async fn sent_at_once(id: u32) {
     let _ = reqwest::get("http://api.example.com/users").await; // fires
+    let _ = reqwest::get("http://api.example.com/unpolled");
+    reqwest::get("http://api.example.com/unpolled");
     let _ = reqwest::blocking::get(&format!("http://api.example.com/users/{id}")); // fires
     let _ = isahc::get("http://user@api.example.com:8080/x"); // fires
 }
@@ -325,6 +327,8 @@ pub fn branch_assignment(flag: bool) {
     if flag {
         url = "https://api.example.com/second";
         let _ = reqwest::blocking::get(url);
+    } else {
+        let _ = reqwest::blocking::get(url); // fires
     }
     let _ = reqwest::blocking::get(url);
 }
@@ -492,6 +496,41 @@ pub(crate) fn plaintext_transport_reports_sent_remote_http_requests() {
             .filter(|finding| finding.rule_id == PLAINTEXT)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn request_hunks_match_the_builder_and_each_send_only() {
+    let _guard = analysis_lock();
+    let report = default_scan(
+        r#"pub async fn run() {
+    let client = reqwest::Client::new();
+    let request = client.get(
+        "http://example.org/items"
+    );
+    let count = 42;
+    request.try_clone().unwrap().send().await;
+    println!("{count}");
+    request.send().await;
+}"#,
+    );
+    let finding = report
+        .findings
+        .iter()
+        .find(|row| row.rule_id == PLAINTEXT)
+        .expect("request");
+    for line in 3..=9 {
+        let mut patch = DiffPatchLineMap::default();
+        patch
+            .lines_by_file
+            .entry(finding.file_path.clone())
+            .or_default()
+            .insert(line);
+        assert_eq!(
+            patch_intersects_finding(finding, &patch, &patch.changed_files()),
+            !matches!(line, 6 | 8),
+            "line {line}"
+        );
+    }
 }
 
 /// Each occurrence reports once from the scope that holds it, read with that scope's own bindings: nested functions,

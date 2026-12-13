@@ -226,10 +226,6 @@ confirm_publish() {
     return 0
   fi
 
-  if [[ ! -t 0 ]]; then
-    die "non-interactive publish requires --yes"
-  fi
-
   printf '\n'
   warn "This uploads $crate v$version to crates.io."
   warn "Published crate versions cannot be overwritten or deleted."
@@ -291,10 +287,6 @@ main() {
     interactive_setup "$crate" "$version"
   fi
 
-  if ((PUBLISH)); then
-    check_registry_token "$crate"
-  fi
-
   if git_is_dirty && ((ALLOW_DIRTY == 0)); then
     if ((INTERACTIVE)); then
       warn "working tree is dirty"
@@ -307,6 +299,13 @@ main() {
     else
       die "working tree is dirty; commit/stash changes or pass --allow-dirty"
     fi
+  fi
+
+  if ((PUBLISH)); then
+    if ((YES == 0)) && [[ ! -t 0 ]]; then
+      die "non-interactive publish requires --yes"
+    fi
+    check_registry_token "$crate"
   fi
 
   if ((SKIP_PREFLIGHT == 0)); then

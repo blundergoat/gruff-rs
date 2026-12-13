@@ -93,9 +93,16 @@ pub(crate) fn analyse_plaintext_transport_literal(
             request_spans: BTreeMap::new(),
         };
         sent_requests.visit_block(scope.body);
-        for ((line, sink, host), end) in sent_requests.request_spans {
+        for ((line, sink, host), spans) in sent_requests.request_spans {
             let mut finding = plaintext_finding(file, line, &sink, &host);
-            finding.end_line = (end > line).then_some(end);
+            finding.end_line = spans
+                .iter()
+                .map(|span| span.1)
+                .max()
+                .filter(|&end| end > line);
+            if spans.len() > 1 {
+                finding.hunk_spans = Some(spans.into_boxed_slice());
+            }
             findings.push(finding);
         }
     }
@@ -131,6 +138,7 @@ fn file_constants(ast: &syn::File) -> BTreeMap<String, String> {
 /// One request call: the line to report, how the call is spelled, and its URL argument.
 struct RequestCall<'a> {
     line: usize,
+    end: usize,
     sink: String,
     url: &'a syn::Expr,
 }
@@ -160,6 +168,7 @@ impl<'a> UrlReader<'a> {
                 let url = crate_request_url(&idents, call, BUILDER_CRATES)?;
                 Some(RequestCall {
                     line: node_line(call),
+                    end: call.span().end().line,
                     sink: idents.join("::"),
                     url,
                 })
@@ -195,6 +204,7 @@ impl<'a> UrlReader<'a> {
         };
         Some(RequestCall {
             line: node_line(&call.method),
+            end: call.span().end().line,
             sink,
             url,
         })
@@ -329,32 +339,59 @@ impl<'a> UrlReader<'a> {
     }
 }
 
+/// Lines occupied by the request expression and its send operations.
+type RequestSpans = BTreeMap<(usize, String, String), Vec<(usize, usize)>>;
+
 /// Collects remote HTTP requests that reach a recognised send within the scope.
 ///
 /// The finding starts at the request and includes its last recognised send.
 /// This lets a hunk scan report a request when the only changed line is the one that sends it.
 struct SentRequestCollector<'a> {
     reader: UrlReader<'a>,
-    request_spans: BTreeMap<(usize, String, String), usize>,
+    request_spans: RequestSpans,
 }
 
 impl SentRequestCollector<'_> {
     /// Record a request call when its URL names a remote `http://` host.
     ///
-    /// `request` is the request call and `end` is the last line of the operation that sends it.
+    /// `request` is the request call and `send` covers the operation that sends it.
     /// Returns unit.
-    fn record(&mut self, request: RequestCall<'_>, end: usize) {
+    fn record(&mut self, request: RequestCall<'_>, send: (usize, usize)) {
         if let Some(host) = self.reader.remote_http_host(request.url) {
-            let span_end = self
+            let spans = self
                 .request_spans
                 .entry((request.line, request.sink, host))
                 .or_default();
-            *span_end = (*span_end).max(end);
+            if spans.is_empty() {
+                spans.push((request.line, request.end));
+            }
+            if send != (request.line, request.end) {
+                spans.push(send);
+            }
         }
     }
 }
 
 impl<'a> Visit<'a> for SentRequestCollector<'a> {
+    /// An immediately discarded reqwest future never sends a request. Keep awaited and forwarded calls.
+    /// Visits the arguments of a discarded call in `statement` and returns unit.
+    fn visit_stmt(&mut self, statement: &'a syn::Stmt) {
+        let discarded = match statement {
+            syn::Stmt::Expr(expr, Some(_)) => Some(expr),
+            syn::Stmt::Local(local) if matches!(local.pat, syn::Pat::Wild(_)) => {
+                local.init.as_ref().map(|init| init.expr.as_ref())
+            }
+            _ => None,
+        };
+        if let Some(syn::Expr::Call(call)) = discarded {
+            if call_path_idents(call) == ["reqwest", "get"] {
+                syn::visit::visit_expr_call(self, call);
+                return;
+            }
+        }
+        syn::visit::visit_stmt(self, statement);
+    }
+
     /// Leaves nested items to their own scopes.
     ///
     /// `_item` is the nested item, which is not read.
@@ -371,10 +408,11 @@ impl<'a> Visit<'a> for SentRequestCollector<'a> {
             self.record(
                 RequestCall {
                     line: node_line(call),
+                    end: call.span().end().line,
                     sink: idents.join("::"),
                     url,
                 },
-                call.span().end().line,
+                (node_line(call), call.span().end().line),
             );
         }
         syn::visit::visit_expr_call(self, call);
@@ -396,7 +434,7 @@ impl<'a> Visit<'a> for SentRequestCollector<'a> {
         if let Some(request) =
             sent.and_then(|chain| self.reader.request_in_chain(chain, MAX_NAME_HOPS))
         {
-            self.record(request, call.span().end().line);
+            self.record(request, (node_line(&call.method), call.span().end().line));
         }
         syn::visit::visit_expr_method_call(self, call);
     }

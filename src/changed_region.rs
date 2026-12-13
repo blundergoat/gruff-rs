@@ -106,10 +106,12 @@ pub(crate) fn apply_diff_file_selection(
     if diff_filter.explicit_ranges {
         return;
     }
+    let initial_count = discovery.files.len();
     let changed = diff_filter.patch.changed_files();
     discovery
         .files
         .retain(|file| changed.contains(&file.display_path));
+    discovery.complete_root &= discovery.files.len() == initial_count;
 }
 
 /// Build a `DiffPatchLineMap` from explicit `--changed-ranges` (e.g. `3-3,8-10`)
@@ -172,7 +174,7 @@ pub(crate) fn git_diff_patch(
     // Analysis reads files from disk, so a staged file with later unstaged edits would be scanned on lines the staged ranges do not describe.
     // Refuse such files by name instead of reporting a falsely clean result.
     if mode == "staged" {
-        refuse_unstaged_edits(project_root, &parsed)?;
+        refuse_unstaged_edits(project_root, paths)?;
     }
     // A new file has no committed side to diff against, so `git diff` says nothing about it. Working-tree mode folds those
     // in as whole-file changes; without this a file the operator just created would be scanned and then filtered away.
@@ -188,27 +190,30 @@ pub(crate) fn git_diff_patch(
 /// Refuse a staged diff when any staged file also differs between the index and the working tree.
 /// An unstaged edit to a file that is not staged blocks nothing.
 ///
-/// `project_root` is the repository Git runs in, and `staged` is the parsed staged diff whose changed files are checked.
+/// `project_root` is the repository Git runs in, and `paths` scopes both name lists to the requested operands.
 /// Returns `Ok(())` when no staged file has unstaged edits.
 /// An `Err` carries Git's failure, or names each staged file that also has unstaged edits.
 /// Returns unit on success.
-fn refuse_unstaged_edits(project_root: &Path, staged: &DiffPatchLineMap) -> Result<(), String> {
+fn refuse_unstaged_edits(project_root: &Path, paths: &[PathBuf]) -> Result<(), String> {
     // Without `--cached`, `git diff` lists the files whose working-tree copy differs from the index; `-z` keeps unusual names unquoted.
-    let arguments = [
+    let mut arguments = vec![
         "diff",
         "--relative",
         "--no-ext-diff",
         "--no-textconv",
         "--name-only",
+        "--no-renames",
         "-z",
-    ]
-    .map(String::from);
-    let unstaged = git_output_bytes(project_root, &arguments)?;
-    let staged_files = staged.changed_files();
+    ];
+    let unstaged = git_output_bytes(project_root, &git_args_with_paths(&arguments, paths))?;
+    // Name-only output includes mode changes and rename destinations that have no patch hunks.
+    arguments.push("--cached");
+    let staged = git_output_bytes(project_root, &git_args_with_paths(&arguments, paths))?;
+    let staged_files = staged.split(|byte| *byte == 0).collect::<BTreeSet<_>>();
     let diverged = unstaged
         .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty() && staged_files.contains(name))
         .map(|name| String::from_utf8_lossy(name).to_string())
-        .filter(|name| staged_files.contains(name))
         .collect::<BTreeSet<_>>();
     if diverged.is_empty() {
         return Ok(());

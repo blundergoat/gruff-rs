@@ -431,10 +431,25 @@ impl<'ast> Visit<'ast> for ValueCollector<'ast> {
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
         self.frames.push(BTreeMap::new());
         self.visit_condition(&branch.cond);
+        // Both arms start after the condition. Only the then arm sees its pattern bindings.
+        let incoming = branch
+            .else_branch
+            .as_ref()
+            .map(|_| self.frames[..self.frames.len() - 1].to_vec());
         self.visit_block(&branch.then_branch);
         self.frames.pop();
-        if let Some((_, alternative)) = &branch.else_branch {
+        if let (Some(incoming), Some((_, alternative))) = (incoming, &branch.else_branch) {
+            let then_frames = std::mem::replace(&mut self.frames, incoming);
             self.visit_expr(alternative);
+            // A write reaching only one arm cannot supply a known value after the join.
+            for (frame, then_frame) in self.frames.iter_mut().zip(then_frames) {
+                for (name, binding) in frame {
+                    if then_frame.get(name).and_then(|other| other.write) != binding.write {
+                        binding.write = None;
+                        binding.value = LocalValue::Unknown;
+                    }
+                }
+            }
         }
     }
 

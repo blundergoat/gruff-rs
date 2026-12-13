@@ -623,7 +623,7 @@ fn collect_report_inputs(
     diff_filter: Option<&ResolvedDiffFilter>,
 ) -> Result<ReportInputs, String> {
     let analysed_paths = analysed_display_paths(&discovery.files);
-    let whole_project = coverage.covers_whole_project(project_root, &options.paths);
+    let whole_project = discovery.complete_root && !coverage.is_partial();
     let scan = analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
     let lint_scopes = &scan.lint_scopes_by_file;
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
@@ -1133,6 +1133,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
+                complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),
                 ignored_paths: Vec::new(),

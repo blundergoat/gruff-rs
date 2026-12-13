@@ -1,6 +1,6 @@
 ---
 category: analyzer
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 ---
 
 ## Footgun: Cross-File Dead-Code Signal Breaks Under Partial Discovery
@@ -26,18 +26,15 @@ produced Rust ASTs and marks any missing selected input incomplete. Keep the
 `src/tests/project_tests/dead_code_coverage.rs` (search:
 `dead_code_partial_context_suppresses_candidate_when_rust_read_fails`).
 
-**2026-12-04 extension:** `is_partial` compares against the whole project only
-when `dead-code.unused-private-item-candidate` or `waste.unwrap-expect` is
-enabled. With both off, `project_coverage` (`src/analysis.rs`, search:
-`if !needs_universe`) uses the analysed files as the discoverable set, so a
-one-file scan reads as whole. A baseline that trusted `is_partial` alone
-counted reviewed findings in unscanned files as resolved. The baseline now also
-requires the requested paths to name the project root:
-`ProjectCoverage::covers_whole_project` (`src/source.rs`, search:
-`pub(crate) fn covers_whole_project`). Regression:
-`src/tests/scenarios/stable_identity.rs` (search:
-`partial_scan_reports_no_reviewed_row_resolved`), which repeats the scan with
-both rules off.
+**2026-12-04** With both cross-crate rules off, `src/analysis.rs` (search:
+`if !needs_universe`) treats a single file as the Rust universe. A partial
+scan then falsely resolved reviewed rows. See `src/tests/scenarios/stable_identity.rs`
+(search: `partial_scan_reports_no_reviewed_row_resolved`).
+
+**2026-12-13** A skipped root link or a diff omitting only a workflow also
+caused false resolutions. Require a successful root walk in `src/discovery.rs`
+and retain all inputs in `src/changed_region.rs` (search: `complete_root`).
+Replay `partial_root_link` and `partial_workflow_diff` in `src/tests/scenarios/discovery.rs`.
 
 ## Footgun: Enriched Rule Definitions Require A `related` Arm
 

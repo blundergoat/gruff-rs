@@ -998,7 +998,7 @@ impl Drop for RestoreCurrentDir {
 ///
 /// `dir` is the project root that receives `a.rs`, `b.rs`, a README and `baseline.json`.
 /// Returns the number of findings the whole-project scan reviewed.
-fn write_two_file_baseline_project(dir: &Path) -> usize {
+pub(super) fn write_two_file_baseline_project(dir: &Path) -> usize {
     fs::write(dir.join("README.md"), "# Fixture\n").expect("readme write");
     for name in ["a.rs", "b.rs"] {
         fs::write(dir.join(name), "pub fn one() {}\npub fn two() {}\n").expect("fixture write");

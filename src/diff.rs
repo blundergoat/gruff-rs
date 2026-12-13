@@ -681,6 +681,11 @@ pub(crate) fn patch_intersects_finding(
     let Some(line) = finding.line else {
         return true;
     };
+    if let Some(spans) = &finding.hunk_spans {
+        return spans
+            .iter()
+            .any(|&(start, end)| patch_range_intersects(patch, &file_path, start, end));
+    }
     let end_line = finding.end_line.unwrap_or(line).max(line);
     patch_range_intersects(patch, &file_path, line, end_line)
 }

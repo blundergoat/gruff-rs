@@ -3,7 +3,76 @@
 //! Cases cover ignore globs, config ignores under `include_ignored`, invalid UTF-8 text and binary certificate files.
 //! A failure here means a user's scan would analyse, skip, or report the wrong files, or end with the wrong outcome.
 
+use super::stable_identity::write_two_file_baseline_project;
 use super::*;
+
+#[test]
+fn partial_workflow_diff_cannot_resolve_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    fs::remove_file(dir.path().join("b.rs")).expect("remove b");
+    fs::create_dir_all(dir.path().join(".github/workflows")).expect("workflows");
+    fs::write(dir.path().join(".github/workflows/ci.yml"), "name: ci\n").expect("workflow");
+    let path = dir.path().join("scope.patch");
+    fs::write(
+        &path,
+        "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+pub fn one() {}\n",
+    )
+    .expect("patch");
+    for text_only in [false, true] {
+        if text_only {
+            fs::remove_file(dir.path().join("a.rs")).expect("remove a");
+        }
+        let report = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                baseline: Some(PathBuf::from("baseline.json")),
+                diff: Some(DiffSelection::Patch {
+                    path: path.clone(),
+                    scope: ChangedScope::Symbol,
+                }),
+                no_config: true,
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("diff scan");
+        assert_eq!(report.baseline.expect("baseline").absent_count, 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_root_link_cannot_resolve_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("alias")).expect("link");
+    let report = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from("alias")],
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("alias scan");
+    assert_eq!(report.baseline.expect("baseline").absent_count, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_external_link_has_an_explanation() {
+    let dir = tempdir().expect("tempdir");
+    let external = tempdir().expect("external");
+    std::os::unix::fs::symlink(external.path(), dir.path().join("linked")).expect("link");
+    let result = discover_paths(dir.path(), &["linked"], true);
+    assert_eq!(result.ignored_paths, ["linked"]);
+    assert!(result.files.is_empty());
+}
 
 #[test]
 pub(crate) fn project_ignore_globs_match_external_hidden_directories() {
