@@ -1,6 +1,6 @@
 # gruff-rs
 
-<!-- goat-flow version: 1.20.0 -->
+<!-- goat-flow version: 1.21.0 -->
 
 Rust CLI quality analyzer for Rust and text projects. Primary invariant: reports must stay deterministic, schema-versioned, and safe to run against untrusted source trees in this target repository.
 
@@ -23,7 +23,7 @@ Treat this repository root as the selected target workspace. Parent workspaces, 
 
 **Always:** Read relevant files before edits, keep changes scoped, use `apply_patch` for manual file edits, run the smallest real verification command that covers the change, and update `.goat-flow/` memory when verification changes the approach.
 
-**Ask First:** Before changing report schemas, rule IDs, fingerprints, baseline/history behavior, dashboard cwd handling, `fixtures/`, `.codex/`, `.agents/skills/`, `.goat-flow/config.yaml`, hooks, or 3+ docs/scripts, state the boundary, files read, matching footgun/lesson checked, local instruction checked, and rollback command.
+**Ask First:** Before changing report schemas, rule IDs, fingerprints, baseline/history behavior, dashboard cwd handling, `fixtures/`, `.codex/`, `.agents/skills/`, `.agents/hooks.json`, `.goat-flow/config.yaml`, hooks, or 3+ docs/scripts, state the boundary, files read, matching footgun/lesson checked, local instruction checked, and rollback command.
 
 **Never:** Do not edit secrets, push, commit, run destructive git commands, overwrite existing instruction content, delete fixtures as "bad code", or change non-Codex peer instruction files without explicit user direction.
 
@@ -36,8 +36,8 @@ Treat this repository root as the selected target workspace. Parent workspaces, 
 - Do not add features, abstractions, or error handling beyond the request.
 - Ambiguous requirements: present interpretations before writing.
 - Do not hide shell, file, Git, or network mutations inside interpreter/client heredocs.
-  The Codex deny hook intentionally does not inspect Python, Node, Ruby, Perl,
-  PHP, sed, awk, or SQL-client bodies; use direct commands so the hook can review
+  The PreToolUse deny hooks intentionally do not inspect Python, Node, Ruby, Perl,
+  PHP, sed, awk, or SQL-client bodies; use direct commands so the hooks can review
   the operation. See `.goat-flow/learning-loop/footguns/deny-dangerous.md`.
 
 ## Commit Messages
@@ -46,8 +46,8 @@ Concise Conventional Commits when a commit is requested (e.g. `feat: add baselin
 
 ## Key Resources
 
-- Learning loop: grep `.goat-flow/learning-loop/footguns/`, `.goat-flow/learning-loop/lessons/`, `.goat-flow/learning-loop/patterns/`, and `.goat-flow/learning-loop/decisions/` before changes.
-- Tool playbooks: read `.goat-flow/skill-docs/playbooks/browser-use.md`, `.goat-flow/skill-docs/playbooks/page-capture.md`, or `.goat-flow/skill-docs/skill-quality-testing/README.md` before declaring those tools unavailable.
+- Learning loop: search `INDEX.md` first across `.goat-flow/learning-loop/footguns/`, `.goat-flow/learning-loop/lessons/`, `.goat-flow/learning-loop/patterns/`, and `.goat-flow/learning-loop/decisions/` before changes, then open matching entries.
+- Tool playbooks: `.goat-flow/skill-docs/playbooks/README.md` indexes all playbooks; read `.goat-flow/skill-docs/playbooks/browser-use.md`, `.goat-flow/skill-docs/playbooks/page-capture.md`, or `.goat-flow/skill-docs/skill-quality-testing/README.md` before declaring those tools unavailable.
 - Orientation: use `.goat-flow/code-map.md` and `.goat-flow/glossary.md` before broad repo edits.
 
 ## Essential Commands
@@ -67,7 +67,7 @@ When a goat-* skill is active, the skill's Step 0 replaces READ and selects the 
 
 ### READ
 
-MUST read relevant files before changes. Never fabricate codebase facts. Check browser evidence first for URL, local HTML, localhost, screenshot, rendered UI, or browser-visible behaviour. Use grep-first retrieval across learning-loop dirs; include decisions for architecture, policy, or setup work. Before declaring any tool or capability unavailable, read the matching playbook in `.goat-flow/skill-docs/playbooks/` (e.g. `browser-use.md`, `page-capture.md`) and run that doc's "Availability Check" section verbatim - project-local CLI tools at `~/.local/bin/` are valid; do not conflate "no harness/MCP tool" with "no tool".
+MUST read relevant files before changes. Never fabricate codebase facts. Check browser evidence first for URL, local HTML, localhost, screenshot, rendered UI, or browser-visible behaviour. Use INDEX-first retrieval across `.goat-flow/learning-loop/{footguns,lessons,patterns}/INDEX.md` (include `decisions/INDEX.md` for architecture, policy, or setup work), opening source entries on hits and grepping buckets only after an index miss. Before declaring any tool or capability unavailable, read the matching playbook in `.goat-flow/skill-docs/playbooks/` (e.g. `browser-use.md`, `page-capture.md`) and run its "Availability Check" verbatim - project-local CLI tools at `~/.local/bin/` are valid; do not conflate "no harness/MCP tool" with "no tool".
 
 ### SCOPE
 
@@ -114,7 +114,7 @@ Route "add a footgun" to `.goat-flow/learning-loop/footguns/`, "add a lesson" to
 | Orientation | `.goat-flow/code-map.md`, `.goat-flow/glossary.md` |
 | Architecture | `.goat-flow/architecture.md` |
 | Security policy | `.goat-flow/security-policy.md` |
-| Codex skills/config | `.agents/skills/`, `.codex/config.toml`, `.codex/hooks.json` |
+| Codex & Antigravity skills/config | `.agents/skills/`, `.agents/hooks.json`, `.codex/config.toml`, `.codex/hooks.json` |
 | Hooks (deny + quality) | `.goat-flow/hooks/` |
 | Commit guidance | `docs/coding-standards/git-commit-message.md` |
 | Workspace notes | `.goat-flow/plans/`, `.goat-flow/logs/sessions/` |
