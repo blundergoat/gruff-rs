@@ -1,5 +1,5 @@
 //! Upgrade a 0.5 config into a new file before running gruff-rs 0.6 with it.
-//! The per-command gate moves to `failOn`, empty `minimumSeverity:` placeholders and retired 0.5 rules are dropped,
+//! The per-command gate moves to `failOn`, empty `minimumSeverity:` placeholders and retired rules are dropped,
 //! and section 5 of `FAMILY-CONTRACT.md` makes category markers unconditional so `secretPreviews` is removed.
 //!
 //! Keep comments when the line edit produces the correct YAML. The caller always keeps the original config as a reference.
@@ -32,9 +32,14 @@ pub(crate) const RETIRED_0_5_RULES: &[&str] = &[
     "waste.unreachable-code",
 ];
 
+/// Built-in rule IDs deleted in 0.7.0 because no judged finding of theirs was right (workspace ADR-012).
+pub(crate) const RETIRED_0_7_RULES: &[&str] = &[
+    "ci.github-event-shell-interpolation",
+    "security.sql-dynamic-query",
+];
+
 /// Guidance appended to config load errors caused by legacy 0.5 keys or retired rule IDs.
-pub(crate) const MIGRATE_CONFIG_HINT: &str =
-    "Run `gruff-rs migrate-config --config <old> --output <new>` to upgrade.";
+pub(crate) const MIGRATE_CONFIG_HINT: &str = "Run `gruff-rs migrate-config --config '.gruff-rs.yaml' --output 'gruff-rs.migrated.yaml'`. Use your config path for the input and retry analysis with `--config 'gruff-rs.migrated.yaml'`.";
 
 /// Explain why the migrated config drops `allowlists.secretPreviews`.
 const REMOVED_KEY_CHANGE: &str =
@@ -44,21 +49,29 @@ const REMOVED_KEY_CHANGE: &str =
 const RENAMED_GATE_CHANGE: &str =
     "minimumSeverity: renamed to failOn:, the key that gates the exit code in 0.6";
 
-/// Tell whether `rule_id` is one of the fifteen built-in rules retired between 0.5 and 0.6.0.
+/// Name the release that retired a built-in rule.
 ///
 /// `rule_id` is the exact rule identifier read from configuration.
-/// Returns true when `rule_id` matches an entry in `RETIRED_0_5_RULES`, and false otherwise.
-pub(crate) fn is_retired_0_5_rule(rule_id: &str) -> bool {
-    RETIRED_0_5_RULES.contains(&rule_id)
+/// Returns `Some("0.6.0")` for an entry in `RETIRED_0_5_RULES`, `Some("0.7.0")` for one in `RETIRED_0_7_RULES`, and
+/// `None` for any other ID.
+pub(crate) fn retired_rule_release(rule_id: &str) -> Option<&'static str> {
+    if RETIRED_0_5_RULES.contains(&rule_id) {
+        Some("0.6.0")
+    } else if RETIRED_0_7_RULES.contains(&rule_id) {
+        Some("0.7.0")
+    } else {
+        None
+    }
 }
 
-/// Format a config load error for a retired 0.5 rule ID with the `migrate-config` upgrade hint.
+/// Format a config load error for a retired rule ID with the `migrate-config` upgrade hint.
 ///
 /// `rule_id` is the retired identifier and `context` names the config key where it appeared.
 /// Returns an error string naming the retired rule, its config location, and the upgrade command.
 pub(crate) fn retired_rule_config_error(rule_id: &str, context: &str) -> String {
     format!(
-        "unknown rule id `{rule_id}` in config key `{context}` (retired in 0.6.0). {MIGRATE_CONFIG_HINT}"
+        "unknown rule id `{rule_id}` in config key `{context}` (retired in {}). {MIGRATE_CONFIG_HINT}",
+        retired_rule_release(rule_id).unwrap_or("0.6.0")
     )
 }
 
@@ -131,6 +144,7 @@ pub(crate) fn migrate_config_text(original: &str) -> Result<ConfigMigration, Str
 
 /// Move a legacy gate map or drop an empty `minimumSeverity:` placeholder in `mapping`, recording each edit in `changes`.
 /// Returns success when `minimumSeverity` is absent, scalar, removed as null, or renamed to `failOn` without conflict.
+/// Returns unit on success.
 fn rename_legacy_gate(mapping: &mut Mapping, changes: &mut Vec<String>) -> Result<(), String> {
     // 0.5 `init` emitted a bare `minimumSeverity:` with only comments under it, which YAML reads as null.
     if mapping.get("minimumSeverity").is_some_and(Value::is_null) {
@@ -207,13 +221,16 @@ fn drop_retired_map_entries(
     let retired_keys: Vec<String> = entries
         .keys()
         .filter_map(Value::as_str)
-        .filter(|key| is_retired_0_5_rule(key))
+        .filter(|key| retired_rule_release(key).is_some())
         .map(str::to_string)
         .collect();
     // Delete every retired key found and log its exact config path so the user sees what `migrate-config` removed.
     for rule_id in &retired_keys {
         entries.remove(rule_id.as_str());
-        changes.push(format!("{prefix}.{rule_id} removed; rule retired in 0.6.0"));
+        let release = retired_rule_release(rule_id).unwrap_or("0.6.0");
+        changes.push(format!(
+            "{prefix}.{rule_id} removed; rule retired in {release}"
+        ));
     }
     !retired_keys.is_empty()
 }
@@ -238,7 +255,7 @@ fn drop_retired_selector_list(
     let was_non_empty = !items.is_empty();
     let mut removed = Vec::new();
     items.retain(|item| match item.as_str().map(str::trim) {
-        Some(rule_id) if is_retired_0_5_rule(rule_id) => {
+        Some(rule_id) if retired_rule_release(rule_id).is_some() => {
             removed.push(rule_id.to_string());
             false
         }
@@ -250,15 +267,16 @@ fn drop_retired_selector_list(
     }
     // Report each removed rule ID so the caller knows which 0.5 selectors no longer run.
     for rule_id in removed {
+        let release = retired_rule_release(&rule_id).unwrap_or("0.6.0");
         changes.push(format!(
-            "rules.{key} entry `{rule_id}` removed; rule retired in 0.6.0"
+            "rules.{key} entry `{rule_id}` removed; rule retired in {release}"
         ));
     }
     let became_empty = items.is_empty();
     // For example, a config with `rules.select: [docs.stale-todo]` would otherwise silently run every built-in rule after migration.
     if refuse_empty && was_non_empty && became_empty {
         return Err(
-            "removing retired 0.5 rules would empty `rules.select`, widening analysis to all built-in rules; replace `rules.select` with active 0.6.0 rules before migrating"
+            "removing retired rules would empty `rules.select`, widening analysis to all built-in rules; replace `rules.select` with active rules before migrating"
                 .to_string(),
         );
     }
@@ -273,6 +291,7 @@ fn drop_retired_selector_list(
 ///
 /// `section` is `"exclude"` or `"sensitiveExclusions"`; `trim_rule` trims selector whitespace (matching `exclude` loader semantics).
 /// If dropping retired entries empties `section`, the now-empty section key is removed from `mapping`.
+/// Returns unit.
 fn drop_retired_exclusion_list(
     mapping: &mut Mapping,
     section: &str,
@@ -291,7 +310,7 @@ fn drop_retired_exclusion_list(
             .and_then(Value::as_str)
             .map(|rule| if trim_rule { rule.trim() } else { rule });
         match rule_id {
-            Some(retired_id) if is_retired_0_5_rule(retired_id) => {
+            Some(retired_id) if retired_rule_release(retired_id).is_some() => {
                 removed.push(retired_id.to_string());
                 false
             }
@@ -304,8 +323,9 @@ fn drop_retired_exclusion_list(
     }
     // List every dropped exclusion so the user can review which legacy suppressions were retired.
     for rule_id in removed {
+        let release = retired_rule_release(&rule_id).unwrap_or("0.6.0");
         changes.push(format!(
-            "{section} entry for `{rule_id}` removed; rule retired in 0.6.0"
+            "{section} entry for `{rule_id}` removed; rule retired in {release}"
         ));
     }
     // Drop the section key when every entry in it belonged to a retired rule.
@@ -456,6 +476,7 @@ fn block_has_active_child(lines: &[&str], index: usize, indent: usize) -> bool {
 ///
 /// `migrated` is the output built so far, whose last line is the candidate header.
 /// `lines` are the original file's lines and `index` is the first line after the removed block.
+/// Returns unit.
 fn drop_emptied_parent(migrated: &mut Vec<String>, lines: &[&str], index: usize) {
     // If the removed setting came first, there is no preceding header to consider.
     let Some(header) = migrated.last() else {

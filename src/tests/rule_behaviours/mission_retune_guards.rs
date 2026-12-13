@@ -1,3 +1,12 @@
+//! Precision guards: each test pins a case where a rule must stay quiet or must keep reporting.
+//!
+//! The tests write a temporary Rust project, run analysis, and check the findings a developer running `analyse` would see.
+//! Cases include:
+//! - comment keywords that complexity rules must not count;
+//! - code-line counting in the long-test rule;
+//! - `unwrap` calls whose outcome the source fixes, and `allow` or `expect` lint attributes;
+//! - return prose for unit `Result` functions under `everyCallable`.
+
 use super::*;
 
 #[test]
@@ -83,9 +92,10 @@ pub(crate) fn long_test_ignores_setup_before_first_assertion() {
     );
 }
 
-/// Long-test counts code lines on both paths (FAMILY-CONTRACT section 12, search `Code lines in every line count`):
-/// from the first assertion when the test asserts, across the whole test when it does not. Comment, doc-comment,
-/// attribute and blank lines are free; a test long in code lines still reports.
+/// Long-test counts code lines on both paths (FAMILY-CONTRACT section 12, search `Code lines in every line count`).
+///
+/// It counts from the first assertion when the test asserts, and across the whole test when it does not.
+/// Comment, doc-comment, attribute and blank lines are free; a test long in code lines still reports.
 #[test]
 pub(crate) fn long_test_counts_code_lines_on_both_paths() {
     let _guard = analysis_lock();
@@ -317,9 +327,10 @@ pub fn configure(checkout: &Path) {
     );
 }
 
-/// Unwraps whose outcome the source fixes stay quiet: a Cargo-set variable read in a build script, and a constructor
-/// given one literal. A variable Cargo does not set, a library read of `OUT_DIR`, a constructor given
-/// a variable, and any other unwrap on the same line keep reporting.
+/// Unwraps whose outcome the source fixes stay quiet: a Cargo-set variable read in a build script, and a constructor given one literal.
+///
+/// A variable Cargo does not set, a library read of `OUT_DIR`, and a constructor given a variable keep reporting.
+/// Any other unwrap on the same line keeps reporting too.
 #[test]
 pub(crate) fn unwrap_expect_skips_cargo_build_variables_and_literal_constructors() {
     let _guard = analysis_lock();
@@ -376,9 +387,10 @@ pub fn values(input: &str) -> usize {
     );
 }
 
-/// FAMILY-CONTRACT.md section 13c: an `allow` or `expect` attribute naming a lint that makes a rule's claim suppresses
-/// that rule's finding on the item, or on the members of an attributed impl, and counts it in one inline row; a lint
-/// group the table does not name, and an unattributed sibling, keep reporting.
+/// FAMILY-CONTRACT.md section 13c: an `allow` or `expect` attribute naming a lint that makes a rule's claim suppresses that rule's finding.
+///
+/// The suppression covers the item, or the members of an attributed impl, and is counted in one inline row.
+/// A lint group the table does not name, and an unattributed sibling, keep reporting.
 #[test]
 pub(crate) fn allow_and_expect_attributes_suppress_only_the_lints_they_name() {
     let _guard = analysis_lock();
@@ -534,4 +546,66 @@ pub(crate) fn file_level_allow_dead_code_is_counted_not_silent() {
             ("dead-code.unused-private-item-candidate", 2)
         ]
     );
+}
+
+/// With `everyCallable` on, prose that names the `Ok` value documents a unit `Result`, while the undescribed control is still reported.
+/// Returns unit.
+#[test]
+pub(crate) fn ok_return_prose_documents_a_unit_result() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    baseline_with_lib(
+        dir.path(),
+        r#"//! Unit Result returns described in prose.
+
+/// Saves `text` to the output file.
+/// Returns `Ok(())` once the file is written.
+///
+/// # Errors
+///
+/// Fails when the file cannot be written.
+pub fn save_text(text: &str) -> Result<(), std::io::Error> {
+    std::fs::write("out.txt", text)
+}
+
+/// Checks `text` for a header.
+/// Returns Ok when the header is present, or Err naming what is missing.
+///
+/// # Errors
+///
+/// Fails when the header is absent.
+pub fn check_text(text: &str) -> Result<(), String> {
+    if text.is_empty() { Err("header".to_string()) } else { Ok(()) }
+}
+
+/// Writes `text` to the log file.
+///
+/// # Errors
+///
+/// Fails when the log cannot be written.
+pub fn log_text(text: &str) -> Result<(), std::io::Error> {
+    std::fs::write("log.txt", text)
+}
+"#,
+    );
+    write_config(
+        dir.path(),
+        "rules:\n  docs.missing-return-doc:\n    options:\n      everyCallable: true\n",
+    );
+    let report = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from(".")],
+            no_baseline: true,
+            ..default_test_options()
+        },
+    )
+    .expect("analysis succeeds");
+    let symbols: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule_id == "docs.missing-return-doc")
+        .filter_map(|finding| finding.symbol.as_deref())
+        .collect();
+    assert_eq!(symbols, ["log_text"], "findings={:?}", report.findings);
 }

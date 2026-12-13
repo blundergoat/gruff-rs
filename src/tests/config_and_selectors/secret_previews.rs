@@ -1,10 +1,11 @@
 //! Legacy secret-preview configuration and finding-containment contracts.
 //!
-//! Users may keep the generated empty list, but every other shape fails before analysis.
+//! Any `allowlists.secretPreviews` value, even an empty list, fails before analysis with a `gruff-rs migrate-config` hint.
 //! No legacy preview can hide a finding, and guidance must not expose its value.
 
 use super::*;
 use crate::config_loader::LEGACY_SECRET_PREVIEWS_ERROR;
+use crate::migrate_config::MIGRATE_CONFIG_HINT;
 
 /// Keep high-entropy guidance clear that preview text cannot suppress user findings.
 #[test]
@@ -58,7 +59,10 @@ allowlists:
 
     let error = load_config(dir.path(), &default_test_options())
         .expect_err("the removed preview key is refused even when empty");
-    assert_eq!(error, LEGACY_SECRET_PREVIEWS_ERROR);
+    assert_eq!(
+        error,
+        format!("{LEGACY_SECRET_PREVIEWS_ERROR} {MIGRATE_CONFIG_HINT}")
+    );
 }
 
 /// Reject the undocumented snake_case spelling so config typos fail closed.
@@ -104,7 +108,11 @@ pub(crate) fn config_secret_previews_rejects_every_value_except_empty_list() {
         let error = load_config(dir.path(), &default_test_options())
             .expect_err("configured secret preview must fail");
 
-        assert_eq!(error, LEGACY_SECRET_PREVIEWS_ERROR, "case={case_name}");
+        assert_eq!(
+            error,
+            format!("{LEGACY_SECRET_PREVIEWS_ERROR} {MIGRATE_CONFIG_HINT}"),
+            "case={case_name}"
+        );
         assert!(
             !error.contains("known-fixture"),
             "diagnostic echoed user preview for case={case_name}: {error}"

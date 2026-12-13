@@ -1,3 +1,8 @@
+//! Rules that check one parsed function block at a time.
+//!
+//! Checks include placeholder function names, `panic!` outside test code, and leftover `todo!` or `unimplemented!` calls.
+//! Each check appends its findings for that function to the caller's list, which feeds the scan's report.
+
 use super::*;
 
 /// Reports an advisory `naming.placeholder-identifier` finding when a function's name is a stock or configured placeholder.
@@ -5,6 +10,7 @@ use super::*;
 /// `file` is the source file the finding points into, and `block` is the parsed function whose `name` is checked.
 /// `config` supplies the rule's `extraPlaceholders` names, matched exactly beside the built-in `foo`, `bar`, `baz` and `qux`.
 /// The finding, with medium confidence and a rename remediation, is appended to `findings`; nothing is added for any other name.
+/// Returns unit.
 pub(crate) fn analyse_placeholder_block_name(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -39,6 +45,7 @@ pub(crate) fn analyse_placeholder_block_name(
 ///
 /// `file` and `block` locate the function, and `searchable_body` is its body text, comments included, which both checks scan.
 /// Findings from either check are appended to `findings`, the panic check's first.
+/// Returns unit.
 pub(crate) fn analyse_error_handling_block(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -56,6 +63,7 @@ pub(crate) fn analyse_error_handling_block(
 /// A `PANIC:` or `INVARIANT:` substring anywhere in the body, found by `has_nearby_invariant_comment`, suppresses the finding.
 ///
 /// The high-confidence finding is appended to `findings`; nothing is added when the function is skipped or passes.
+/// Returns unit.
 pub(crate) fn analyse_panic_block(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -93,6 +101,7 @@ pub(crate) fn analyse_panic_block(
 /// Files on test-infrastructure paths are skipped; comments and matched `quote!` or `quote_spanned!` bodies are masked before matching.
 /// `file` and `block` locate the function, and `searchable_body` is the body text, comments included, that is cleaned and scanned.
 /// The high-confidence finding lists each distinct macro in its `macros` metadata and is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_placeholder_block(
     file: &SourceFile,
     block: &FunctionBlock,

@@ -21,11 +21,11 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 | Field | Value |
 | --- | --- |
-| Release line | Published `0.6.0` package line |
-| Runtime | Prebuilt binary, or Rust `1.90+` when building from source |
+| Release line | Published `0.7.0` package line |
+| Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
-| Rule catalogue | 71 rules across 11 pillars |
+| Rule catalogue | 72 rules across 11 pillars |
 | Primary config | `.gruff-rs.yaml` (requires `schemaVersion: gruff-rs.config.v1`) |
 | Analysis schema | `gruff.analysis.v3` |
 | Baseline schema | `gruff.baseline.v3` |
@@ -36,8 +36,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 ## Requirements
 
-- A prebuilt binary, from a GitHub release archive or `cargo binstall`, needs no Rust compiler.
-- Building from source needs Rust `1.90` or newer.
+- Installing the crate requires Cargo and Rust `1.90` or newer.
 - Git runs only when you pass a Git-backed diff mode such as `--diff` or `--since`.
 
 ## Install
@@ -47,20 +46,11 @@ Install into a repository-local tool directory:
 <!-- gruff-docs:begin install-version -->
 
 ```bash
-cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools
-./.cargo-tools/bin/gruff-rs init
+cargo install gruff-rs --locked --version 0.7.0 --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs summary .
 ```
 
 <!-- gruff-docs:end install-version -->
-
-Prebuilt binary, also into a repository-local tool directory:
-
-```bash
-cargo binstall gruff-rs --root ./.cargo-tools
-./.cargo-tools/bin/gruff-rs init
-./.cargo-tools/bin/gruff-rs summary .
-```
 
 From a source checkout:
 
@@ -69,15 +59,15 @@ cargo install --path . --locked --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs --help
 ```
 
+**Windows (MSVC).** If `cargo install` reports `extra operand` from `link.exe` in Git Bash, run `type -a link.exe`. If Git's `/usr/bin/link.exe` comes first, open Developer PowerShell for Visual Studio and return to the same project directory. Check that `where.exe link.exe` lists the MSVC linker first, then retry the install.
+
 Upgrading from 0.5? A config written by 0.5 `init` and a 0.5 baseline stop the run with exit `2` until you migrate them; [UPGRADING.md](UPGRADING.md) has the commands.
 
 ## Quick Start
 
-```bash
-# Create a starter config.
-./.cargo-tools/bin/gruff-rs init
+Run the first scan from your project root. Gruff uses its built-in defaults when the project has no configuration.
 
-# Review the current finding mix.
+```bash
 ./.cargo-tools/bin/gruff-rs summary .
 
 # Explore without failing because of findings.
@@ -143,7 +133,7 @@ Generic CI command:
 ./.cargo-tools/bin/gruff-rs analyse . --format github --fail-on warning --no-baseline
 ```
 
-The repo ships a composite GitHub Action:
+The composite GitHub Action requires a release with platform archives. For the 0.6.0 release, which has no archives, install with `cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools` in your workflow.
 
 <!-- gruff-docs:begin action-version -->
 
@@ -153,10 +143,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.6.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.6.0
+      # Replace the placeholder with the reviewed commit for v0.7.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.7.0
         with:
-          version: 0.6.0
+          version: 0.7.0
           argv: |
             analyse
             .
@@ -176,6 +166,13 @@ Pin the action to a full 40-character commit SHA and set the matching `version:`
 [CI Integration](docs/ci-integration.md) covers SARIF upload, Windows paths, and baselines in CI, and [`action.yml`](action.yml) lists every input.
 
 ## Configuration
+
+To share rule thresholds, optionally create `.gruff-rs.yaml` in the project root.
+
+```bash
+./.cargo-tools/bin/gruff-rs init
+./.cargo-tools/bin/gruff-rs summary .
+```
 
 `gruff-rs` reads `.gruff-rs.yaml` from the project root. Use `--config <path>` for another YAML file, or `--no-config` to ignore project config. Every config must declare `schemaVersion: gruff-rs.config.v1`, which `init` writes as the first key. Unknown keys, unknown rule IDs, unknown selectors, and invalid threshold shapes fail closed.
 
@@ -242,7 +239,7 @@ exclude:
 
 <!-- gruff-docs:begin rule-catalogue -->
 
-The catalogue contains 71 rules:
+The catalogue contains 72 rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -253,7 +250,7 @@ The catalogue contains 71 rules:
 | `maintainability` | 7 |
 | `modernisation` | 4 |
 | `naming` | 3 |
-| `security` | 21 |
+| `security` | 22 |
 | `sensitive-data` | 9 |
 | `size` | 3 |
 | `test-quality` | 6 |
@@ -359,7 +356,7 @@ Default scans are source-only and local-only. `gruff-rs` does not execute target
 
 <!-- gruff-docs:begin release-line -->
 
-`0.6.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
+`0.7.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
 
 <!-- gruff-docs:end release-line -->
 

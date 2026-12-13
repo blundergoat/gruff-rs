@@ -86,10 +86,10 @@ pub(crate) fn expand_rule_selector_with_custom(
         .or_else(|| prefix_rule_selector(selector, &catalog))
         .ok_or_else(|| {
             // Point users upgrading a 0.5 config (for example `rules.select: [docs.stale-todo]`) straight to `migrate-config`.
-            if is_config_selector_path(path) && crate::migrate_config::is_retired_0_5_rule(selector)
-            {
+            let retired = crate::migrate_config::retired_rule_release(selector);
+            if let Some(release) = retired.filter(|_| is_config_selector_path(path)) {
                 format!(
-                    "unknown selector `{selector}` in `{path}` (retired in 0.6.0). {}",
+                    "unknown selector `{selector}` in `{path}` (retired in {release}). {}",
                     crate::migrate_config::MIGRATE_CONFIG_HINT
                 )
             } else {

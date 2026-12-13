@@ -55,7 +55,7 @@ When NOT to apply: pure analysis modules that have no CLI-edge concerns (e.g. `s
 
 The pattern composes with adding new CLI commands: a new gating command (a) adds itself to the `GATING_COMMANDS` accept-list in `src/config_loader/mod.rs`, (b) consumes the edge helper in `main.rs`, and (c) calls `resolve_fail_on` with its own command name + binary default.
 
-Related: `.goat-flow/decisions/ADR-013-per-command-minimum-severity.md` is the decision record for the M08a/M08b split that introduced this pattern.
+Related: `.goat-flow/learning-loop/decisions/ADR-013-per-command-minimum-severity.md` is the decision record for the M08a/M08b split that introduced this pattern.
 
 ## Pattern: Resolve project context from explicit scan targets
 

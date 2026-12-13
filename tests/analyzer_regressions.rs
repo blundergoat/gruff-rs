@@ -32,6 +32,7 @@ fn json_output(output: &Output) -> Value {
 }
 
 /// Write minimal `Cargo.toml` and `README.md` markers inside `root` so temporary projects anchor their project root cleanly.
+/// Returns unit.
 fn write_project_markers(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),

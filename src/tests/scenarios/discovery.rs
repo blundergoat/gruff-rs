@@ -1,4 +1,78 @@
+//! Scenario tests for source discovery: which files a scan reaches, which it skips, and which it reports as diagnostics.
+//!
+//! Cases cover ignore globs, config ignores under `include_ignored`, invalid UTF-8 text and binary certificate files.
+//! A failure here means a user's scan would analyse, skip, or report the wrong files, or end with the wrong outcome.
+
+use super::stable_identity::write_two_file_baseline_project;
 use super::*;
+
+#[test]
+fn partial_workflow_diff_cannot_resolve_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    fs::remove_file(dir.path().join("b.rs")).expect("remove b");
+    fs::create_dir_all(dir.path().join(".github/workflows")).expect("workflows");
+    fs::write(dir.path().join(".github/workflows/ci.yml"), "name: ci\n").expect("workflow");
+    let path = dir.path().join("scope.patch");
+    fs::write(
+        &path,
+        "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+pub fn one() {}\n",
+    )
+    .expect("patch");
+    for text_only in [false, true] {
+        if text_only {
+            fs::remove_file(dir.path().join("a.rs")).expect("remove a");
+        }
+        let report = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                baseline: Some(PathBuf::from("baseline.json")),
+                diff: Some(DiffSelection::Patch {
+                    path: path.clone(),
+                    scope: ChangedScope::Symbol,
+                }),
+                no_config: true,
+                no_baseline: false,
+                ..default_test_options()
+            },
+        )
+        .expect("diff scan");
+        assert_eq!(report.baseline.expect("baseline").absent_count, 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_root_link_cannot_resolve_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_two_file_baseline_project(dir.path());
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("alias")).expect("link");
+    let report = run_project_analysis(
+        dir.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from("alias")],
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_config: true,
+            no_baseline: false,
+            ..default_test_options()
+        },
+    )
+    .expect("alias scan");
+    assert_eq!(report.baseline.expect("baseline").absent_count, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_external_link_has_an_explanation() {
+    let dir = tempdir().expect("tempdir");
+    let external = tempdir().expect("external");
+    std::os::unix::fs::symlink(external.path(), dir.path().join("linked")).expect("link");
+    let result = discover_paths(dir.path(), &["linked"], true);
+    assert_eq!(result.ignored_paths, ["linked"]);
+    assert!(result.files.is_empty());
+}
 
 #[test]
 pub(crate) fn project_ignore_globs_match_external_hidden_directories() {
@@ -262,6 +336,60 @@ pub(crate) fn explicit_files_bypass_git_and_fallback_but_not_vcs_internals() {
     .is_none());
 }
 
+/// A text file skipped for invalid UTF-8 was never read, so a root scan keeps its reviewed rows rather than resolving them.
+#[test]
+pub(crate) fn root_scan_with_a_skipped_non_utf8_file_preserves_reviewed_rows() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    // Sensitive-data findings are never baselined, so a config text rule supplies the reviewed finding.
+    write_config(
+        dir.path(),
+        "custom_rules:\n  - id: custom.todo-marker\n    pillar: Documentation\n    severity: advisory\n    message: TODO marker\n    scope: text\n    pattern: TODO\n",
+    );
+    fs::write(dir.path().join("README.md"), "# Fixture\n").expect("readme write");
+    fs::write(
+        dir.path().join("notes.txt"),
+        "TODO: rotate the staging token\n",
+    )
+    .expect("notes write");
+    let options = |baseline: AnalysisOptions| AnalysisOptions {
+        no_config: false,
+        ..baseline
+    };
+    let generated = run_project_analysis(
+        dir.path(),
+        options(AnalysisOptions {
+            generate_baseline: Some(PathBuf::from("baseline.json")),
+            ..default_test_options()
+        }),
+    )
+    .expect("baseline generation succeeds");
+    assert!(generated
+        .findings
+        .iter()
+        .any(|finding| finding.file_path == "notes.txt"));
+
+    fs::write(
+        dir.path().join("notes.txt"),
+        b"TODO: rotate the staging token\n\x80\n",
+    )
+    .expect("invalid notes write");
+    let report = run_project_analysis(
+        dir.path(),
+        options(AnalysisOptions {
+            baseline: Some(PathBuf::from("baseline.json")),
+            no_baseline: false,
+            ..default_test_options()
+        }),
+    )
+    .expect("scan report");
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|note| note.diagnostic_type == "read-skip-non-utf8"));
+    assert_eq!(report.baseline.expect("reviewed baseline").absent_count, 0);
+}
+
 #[test]
 pub(crate) fn broad_scan_skips_invalid_utf8_low_risk_text_non_fatally() {
     let _guard = analysis_lock();
@@ -293,21 +421,16 @@ pub(crate) fn broad_scan_skips_invalid_utf8_low_risk_text_non_fatally() {
     );
 }
 
+/// A broad scan that meets invalid UTF-8 in `.env` or a CI workflow fails the run with a `read-error` that does not echo the file's contents.
 #[test]
 pub(crate) fn broad_scan_keeps_invalid_utf8_security_text_fatal() {
     let _guard = analysis_lock();
     let dir = tempdir().expect("tempdir");
-    fs::create_dir_all(dir.path().join("certs")).expect("certs dir");
     fs::write(
         dir.path().join(".env"),
         b"DATABASE_PASSWORD=abc\x80secret\n",
     )
     .expect("invalid env write");
-    fs::write(
-        dir.path().join("certs/private.pem"),
-        b"-----BEGIN PRIVATE KEY-----\nabc\x80secret\n",
-    )
-    .expect("invalid pem write");
     fs::create_dir_all(dir.path().join(".github/workflows")).expect("workflows dir");
     fs::write(
         dir.path().join(".github/workflows/ci.yml"),
@@ -332,7 +455,7 @@ pub(crate) fn broad_scan_keeps_invalid_utf8_security_text_fatal() {
         .iter()
         .map(|diagnostic| (diagnostic.file_path.as_deref().unwrap_or(""), diagnostic))
         .collect();
-    for path in [".env", "certs/private.pem", ".github/workflows/ci.yml"] {
+    for path in [".env", ".github/workflows/ci.yml"] {
         let diagnostic = diagnostics.get(path).expect("diagnostic for security text");
         assert_eq!(diagnostic.diagnostic_type, "read-error");
         assert!(diagnostic.is_failure());
@@ -344,6 +467,53 @@ pub(crate) fn broad_scan_keeps_invalid_utf8_security_text_fatal() {
     assert_eq!(
         RunOutcome::classify(&report, FailThreshold::None, None),
         RunOutcome::DiagnosticsFailed
+    );
+}
+
+/// A directory scan reports each binary certificate or key file as a non-fatal `read-error` and still succeeds.
+///
+/// Naming one of those files as an explicit path turns the same `read-error` into a failed run.
+#[test]
+pub(crate) fn directory_scans_report_binary_certificate_files_and_continue() {
+    let _guard = analysis_lock();
+    let directory = tempdir().expect("temporary project");
+    fs::write(directory.path().join("lib.rs"), "fn ready() {}\n").expect("Rust source");
+    let certificates = ["sample.CRT", "sample.key", "sample.pem"];
+    for certificate in certificates {
+        fs::write(directory.path().join(certificate), b"\x30\x82\x04\xa4")
+            .expect("binary certificate fixture");
+    }
+
+    let report = analyse_project_paths(directory.path(), vec![PathBuf::from(".")]);
+    let machine = serde_json::to_value(&report).expect("serialize report");
+    assert_eq!(machine["paths"]["analysedFiles"], 1);
+    assert_eq!(machine["summary"]["discoveredFiles"], 4);
+    assert_eq!(
+        diagnostic_types(&report),
+        vec!["read-error"; certificates.len()]
+    );
+    for certificate in certificates {
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.file_path.as_deref() == Some(certificate))
+            .expect("directory diagnostic names the certificate");
+        assert_eq!(diagnostic.invalidates_run, Some(false));
+
+        let explicit = analyse_project_paths(directory.path(), vec![PathBuf::from(certificate)]);
+        assert_eq!(diagnostic_types(&explicit), vec!["read-error"]);
+        assert_eq!(
+            explicit.diagnostics[0].file_path.as_deref(),
+            Some(certificate)
+        );
+        assert_eq!(
+            RunOutcome::classify(&explicit, FailThreshold::None, None),
+            RunOutcome::DiagnosticsFailed
+        );
+    }
+    assert_eq!(
+        RunOutcome::classify(&report, FailThreshold::None, None),
+        RunOutcome::Success
     );
 }
 
@@ -630,6 +800,7 @@ pub(crate) fn include_ignored_still_honours_config_ignore() {
 ///
 /// `root` is the directory each of the `paths` is joined to; every file gets the same `pub fn copied() {}` body, overwriting any existing file.
 /// It panics if a directory or file cannot be written.
+/// Returns unit.
 fn write_rust_files(root: &Path, paths: &[&str]) {
     for path in paths {
         let absolute = root.join(path);
@@ -657,7 +828,7 @@ fn discover_paths(root: &Path, paths: &[&str], include_ignored: bool) -> Discove
     )
 }
 
-/// FAMILY-CONTRACT.md section 7 (precision-floor M04): copied, built and minified code is skipped at any depth and in any
+/// FAMILY-CONTRACT.md section 7: copied, built and minified code is skipped at any depth and in any
 /// ASCII case even under a governing .gitignore, and each skip is listed with its lowercase pattern.
 #[test]
 pub(crate) fn third_party_classes_skip_whatever_the_gitignore_says() {

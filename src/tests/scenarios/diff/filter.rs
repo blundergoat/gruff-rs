@@ -464,6 +464,9 @@ fn function_block(
     crate::built_in_rules::FunctionBlock {
         name: name.to_string(),
         param_count: 0,
+        is_trait_impl: false,
+        body_range: 0..0,
+        infallible_error: false,
         start_line,
         declaration_line: start_line,
         line_count,
@@ -476,6 +479,7 @@ fn function_block(
         is_async: false,
         returns_result: false,
         ignore_without_reason: false,
+        ignore_comment_line: None,
         unpinned_should_panic: false,
         body_is_declarative_literal: false,
         complexity: crate::built_in_rules::SyntaxComplexity::default(),

@@ -22,7 +22,7 @@ pub(crate) const WASTE_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::Medium,
         None,
-        "Flags unwrap and expect calls outside test attributes.",
+        "Flags runtime unwrap and expect calls outside test code. Compile-time const and static initializers are exempt.",
         false_positives: &[
             FalsePositiveShape {
                 shape: "Owned values consumed via `.unwrap_or_default()` or other infallible variants the regex cannot distinguish from `.unwrap()`.",

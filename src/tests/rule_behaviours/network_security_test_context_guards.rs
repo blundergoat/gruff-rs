@@ -50,6 +50,7 @@ const SEMANTIC_NEGATIVE_SOURCE: &str = concat!(
 ///
 /// `root` is the project directory, `relative_path` is joined onto it to place the file, and `source` is the text written there.
 /// Creates missing parent directories first and panics if the path has no parent or either filesystem call fails.
+/// Returns unit.
 fn write_policy_source(root: &Path, relative_path: &str, source: &str) {
     let source_path = root.join(relative_path);
     let parent = source_path
@@ -75,9 +76,9 @@ fn finding_paths_for_rule<'a>(report: &'a AnalysisReport, rule_id: &str) -> Vec<
     finding_paths
 }
 
-/// Regression guard: these sinks often cannot infer their type parameter, so the turbofish spelling
-/// is the common one. Matching only the bare call left `serde_yaml::from_str::<Config>(body)` and
-/// its siblings unreported, which is the dominant form of the pattern the rule exists to find.
+/// Deserialization sinks called with a turbofish, such as `serde_yaml::from_str::<Config>(body)`, report like the bare call.
+///
+/// These sinks often cannot infer their type parameter, so the turbofish spelling is the most common form of the pattern.
 #[test]
 pub(crate) fn unsafe_deserialization_reports_turbofish_sinks() {
     let _guard = analysis_lock();
@@ -429,5 +430,23 @@ pub(crate) fn bind_all_interfaces_preserves_listeners_and_excludes_non_listener_
             .map(|finding| finding.metadata["address"].as_str().expect("bind address"))
             .collect();
         assert_eq!(&addresses, expected, "{name}");
+    }
+}
+
+/// Every port reads the same test-file names (FAMILY-CONTRACT.md section 13a), including the `.mts` and `.cts` scripts gruff-ts analyses.
+#[test]
+fn built_in_test_file_names_match_the_family_list() {
+    for (path, expected) in [
+        ("web/login.spec.mts", true),
+        ("web/keys.test.cts", true),
+        ("src/keys_test.go", true),
+        ("web/login.mts", false),
+        ("web/login.spec.vue", false),
+    ] {
+        assert_eq!(
+            crate::analysis::is_built_in_test_path(path),
+            expected,
+            "{path}"
+        );
     }
 }

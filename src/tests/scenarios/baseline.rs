@@ -96,9 +96,9 @@ pub(crate) fn a_generated_baseline_stores_one_line_free_row_per_identity() {
     assert_eq!(document["sensitive"]["eligible"], false);
 }
 
-/// A raw identifier names the same item as its plain form, so `r#match` is baselined as `match`: generation no
-/// longer aborts on its `#`, the two spellings rank as one name in the file, and a raw path segment is read the
-/// same way.
+/// A raw identifier names the same item as its plain form, so `r#match` is baselined as `match`.
+///
+/// Baseline generation does not abort on the `#`, the two spellings rank as one name in the file, and a raw path segment is read the same way.
 #[test]
 pub(crate) fn a_raw_identifier_is_baselined_under_its_plain_name() {
     let dir = tempdir().expect("tempdir");
@@ -687,10 +687,11 @@ pub(crate) fn baseline_tri_state_counts_classify_new_unchanged_absent() {
     )
     .expect("baseline rewrite");
 
+    // Only a whole-project scan may count the ghost row resolved, so this run scans the project root.
     let mixed = run_project_analysis(
         dir.path(),
         AnalysisOptions {
-            paths: vec![PathBuf::from("sample.rs")],
+            paths: vec![PathBuf::from(".")],
             baseline: Some(PathBuf::from("baseline.json")),
             no_config: true,
             no_baseline: false,
@@ -796,10 +797,11 @@ pub(crate) fn baseline_run_emits_per_rule_deltas_with_introduced_and_removed_cou
     )
     .expect("baseline rewrite");
 
+    // Only a whole-project scan may count the ghost row removed, so this run scans the project root.
     let report = run_project_analysis(
         dir.path(),
         AnalysisOptions {
-            paths: vec![PathBuf::from("sample.rs")],
+            paths: vec![PathBuf::from(".")],
             baseline: Some(PathBuf::from("baseline.json")),
             no_config: true,
             no_baseline: false,

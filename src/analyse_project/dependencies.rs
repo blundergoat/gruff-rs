@@ -1,3 +1,9 @@
+//! Dependency rules for a Rust project's Cargo manifest and lockfile.
+//!
+//! They run over the parsed manifest and lockfile summaries; when either is absent, the rules that need it are skipped.
+//! Manifest checks cover missing package metadata, git sources, unpinned git revisions and wildcard version requirements.
+//! The lockfile check reports each package locked at more distinct versions than the configured threshold allows.
+
 use super::*;
 
 /// Run the dependency rules over a project's Cargo manifest and lockfile and append every finding they raise.
@@ -5,6 +11,7 @@ use super::*;
 /// `context` supplies the parsed manifest and lockfile summaries; when either is absent, the rules that need it are skipped.
 /// `config` decides which dependency rules run and supplies the duplicate-version threshold.
 /// `findings` receives each new finding after its existing entries.
+/// Returns unit.
 pub(crate) fn analyse_dependency_rules(
     context: &ProjectContext,
     config: &Config,
@@ -26,6 +33,7 @@ pub(crate) fn analyse_dependency_rules(
 ///
 /// `manifest` supplies the package name, metadata, file path and package line; an unnamed package is reported as `package`.
 /// `config` must enable the rule or nothing is checked, and `findings` receives at most one advisory finding listing the missing fields.
+/// Returns unit.
 pub(crate) fn analyse_manifest_metadata(
     manifest: &ManifestSummary,
     config: &Config,
@@ -74,6 +82,7 @@ pub(crate) fn analyse_manifest_metadata(
 ///
 /// `manifest` supplies the file path for findings, and `dependency` is the declaration checked by all three rules.
 /// `config` enables each rule independently, and `findings` receives every finding the checks raise.
+/// Returns unit.
 pub(crate) fn analyse_manifest_dependency(
     manifest: &ManifestSummary,
     dependency: &DependencySummary,
@@ -89,6 +98,7 @@ pub(crate) fn analyse_manifest_dependency(
 ///
 /// `manifest` supplies the file path reported, and `dependency` supplies the git source, name, section and line.
 /// `config` must enable the rule, and `findings` receives at most one warning for the dependency.
+/// Returns unit.
 pub(crate) fn analyse_git_dependency(
     manifest: &ManifestSummary,
     dependency: &DependencySummary,
@@ -123,6 +133,7 @@ pub(crate) fn analyse_git_dependency(
 ///
 /// `manifest` supplies the file path reported, and `dependency` supplies the git source, `rev`, name, section and line.
 /// `config` must enable the rule, and `findings` receives at most one warning for the dependency.
+/// Returns unit.
 pub(crate) fn analyse_unpinned_git_dependency(
     manifest: &ManifestSummary,
     dependency: &DependencySummary,
@@ -157,6 +168,7 @@ pub(crate) fn analyse_unpinned_git_dependency(
 ///
 /// `manifest` supplies the file path reported, and `dependency` supplies the requirement, name, section and line; no requirement means no check.
 /// `config` must enable the rule, and `findings` receives at most one warning for the dependency.
+/// Returns unit.
 pub(crate) fn analyse_wildcard_dependency(
     manifest: &ManifestSummary,
     dependency: &DependencySummary,
@@ -189,6 +201,7 @@ pub(crate) fn analyse_wildcard_dependency(
 ///
 /// `lockfile` supplies the locked packages and the reported file path; `config` must enable the rule and sets the allowed version count.
 /// `findings` receives one finding per package over the threshold, in package-name order, located at that package's earliest line.
+/// Returns unit.
 pub(crate) fn analyse_lockfile_duplicates(
     lockfile: &LockfileSummary,
     config: &Config,

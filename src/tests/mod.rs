@@ -9,12 +9,12 @@ use tempfile::tempdir;
 
 mod calibration;
 mod config_and_selectors;
-mod m06_contract;
 mod parser;
 mod project_tests;
 mod renderers;
 mod rule_behaviours;
 mod scenarios;
+mod scoring_contract;
 
 pub(crate) use calibration::*;
 
@@ -224,6 +224,7 @@ fn rule_ids(report: &AnalysisReport) -> BTreeSet<&str> {
 /// Asserts that at least one finding in `report` carries the rule id `rule_id`.
 ///
 /// Panics otherwise, listing the rule ids the report does contain.
+/// Returns unit.
 fn assert_has_rule(report: &AnalysisReport, rule_id: &str) {
     assert!(
         report
@@ -249,6 +250,7 @@ fn diagnostic_types(report: &AnalysisReport) -> Vec<&str> {
 /// Asserts that `report` has exactly one diagnostic and that its type is `partial-context-rule-suppressed`.
 ///
 /// Panics otherwise, printing the report's diagnostics.
+/// Returns unit.
 fn assert_only_partial_context_diagnostic(report: &AnalysisReport) {
     assert_eq!(
         diagnostic_types(report),
@@ -261,6 +263,7 @@ fn assert_only_partial_context_diagnostic(report: &AnalysisReport) {
 /// Asserts that no finding in `report` carries the rule id `rule_id`.
 ///
 /// Panics otherwise, listing the rule ids the report contains.
+/// Returns unit.
 fn assert_missing_rule(report: &AnalysisReport, rule_id: &str) {
     assert!(
         !report
@@ -299,6 +302,7 @@ fn default_test_options() -> AnalysisOptions {
 ///
 /// A `body` starting with a brace gets the version as its first JSON key; any other `body` gets a YAML version line prepended.
 /// `dir` is the project directory and must already exist; any existing config there is replaced, and a failed write panics.
+/// Returns unit.
 fn write_config(dir: &Path, body: &str) {
     let trimmed = body.trim_start();
     let body = if body.contains("schemaVersion") {
@@ -314,6 +318,7 @@ fn write_config(dir: &Path, body: &str) {
 /// Writes a config to `dir` that enables the built-in rule `rule_id`, replacing any existing `.gruff-rs.yaml` there.
 ///
 /// Panics when the config file cannot be written.
+/// Returns unit.
 fn enable_builtin_rule(dir: &Path, rule_id: &str) {
     write_config(dir, &format!("rules:\n  {rule_id}:\n    enabled: true\n"));
 }
@@ -333,5 +338,9 @@ fn project_context_for_test(project_root: &Path) -> ProjectContext {
     let discovery = discover_sources(project_root, &options, &Config::default());
     let (parsed_sources, read_diagnostics) = read_and_parse_sources(&discovery.files);
     assert!(read_diagnostics.is_empty(), "{read_diagnostics:?}");
-    build_project_context(project_root, &parsed_sources, ProjectCoverage::default())
+    let parts = parsed_sources
+        .iter()
+        .filter_map(crate::project::project_index_part)
+        .collect();
+    build_project_context(project_root, parts, ProjectCoverage::default())
 }

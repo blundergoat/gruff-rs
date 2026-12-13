@@ -11,6 +11,9 @@ mod network_security_test_context_guards;
 #[path = "shared_entropy_policy.rs"]
 mod shared_entropy_policy;
 
+#[path = "security_rubric_guards.rs"]
+mod security_rubric_guards;
+
 /// Regression guard: `waste.unnecessary-clone-candidate` must skip clones
 /// whose result is immediately consumed by ownership-taking calls
 /// (`unwrap_or_else`, `unwrap_or`, `unwrap_or_default`, `into`, `into_iter`,

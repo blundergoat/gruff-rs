@@ -96,6 +96,7 @@ pub(crate) fn run_init(args: InitArgs, writer: OutputWriter) -> ExitCode {
 /// `project_root` is the resolved project directory that would hold `.gruff-rs.yaml`; `None` skips the prompt entirely.
 /// `config_override` is an explicit config path, and `no_config` and `no_interaction` are the user's opt-outs from config and prompts.
 /// These three are passed to `prompt_when_config_missing` with the root, where setting any of them suppresses the prompt.
+/// Returns unit.
 pub(crate) fn prompt_for_command(
     project_root: Option<&Path>,
     config_override: Option<&Path>,
@@ -114,6 +115,7 @@ pub(crate) fn prompt_for_command(
 /// `project_root` is the directory whose `.gruff-rs.yaml` is checked and, after a `y` or `yes` answer, written with the default config.
 /// `config_override` is an explicit config path, and `no_config` and `no_interaction` are the user's opt-outs from config and prompts.
 /// Setting any of them skips the prompt, as does an existing config file or a stdin or stderr that is not a terminal.
+/// Returns unit.
 pub(crate) fn prompt_when_config_missing(
     project_root: &Path,
     config_override: Option<&Path>,
@@ -184,6 +186,7 @@ fn should_write_default_config(project_root: &Path) -> bool {
 /// Failures stay non-panicking because a permission change can occur after the user accepts the prompt.
 ///
 /// `target` is the config file to write; any ignores, `failOn` thresholds, and deep-scan budget already in it are kept in the new content.
+/// Returns unit.
 fn write_default_config_at(target: &Path) {
     let mut stderr = std::io::stderr();
     let preserved = PreservedInitSettings::read(target);
@@ -275,6 +278,7 @@ fn render_default_config_with_budget(
 ///
 /// `out` is the config text being built and gains the block plus a trailing blank line.
 /// `budget` supplies the `enabled`, `maxLines`, and `maxBytes` values written into the block.
+/// Returns unit.
 fn append_deep_scan_budget_section(out: &mut String, budget: &DeepScanBudget) {
     out.push_str("# Bound only deep Rust analysis; text-level safety and size checks still run.\n");
     out.push_str("# CLI --deep-scan-budget LINES:BYTES|off overrides this block.\n");
@@ -287,6 +291,7 @@ fn append_deep_scan_budget_section(out: &mut String, budget: &DeepScanBudget) {
 /// Append the schema value that tells the loader how to interpret the generated user config.
 ///
 /// `out` is the config text being built and gains the `schemaVersion` line plus a trailing blank line.
+/// Returns unit.
 fn append_schema_version_section(out: &mut String) {
     out.push_str(&format!("schemaVersion: {SCHEMA_VERSION}\n\n"));
 }
@@ -296,6 +301,7 @@ fn append_schema_version_section(out: &mut String) {
 ///
 /// `out` is the config text being built and gains the `failOn` block plus a trailing blank line.
 /// `preserved` maps command names to thresholds kept from an existing config; only its `analyse` and `report` entries are read.
+/// Returns unit.
 fn append_minimum_severity_section(out: &mut String, preserved: &BTreeMap<String, FailThreshold>) {
     out.push_str("# failOn controls per-subcommand fail thresholds.\n");
     out.push_str("# Uncomment and edit to override the binary defaults. Valid values:\n");
@@ -312,6 +318,7 @@ fn append_minimum_severity_section(out: &mut String, preserved: &BTreeMap<String
 /// `out` is the config text being built, and `command` is the `failOn` key written for this line, such as `analyse` or `report`.
 /// `preserved` is the user's kept threshold, written as an active entry when present.
 /// `placeholder` is the default value shown in the commented example when `preserved` is `None`.
+/// Returns unit.
 fn append_minimum_severity_entry(
     out: &mut String,
     command: &str,
@@ -332,6 +339,7 @@ fn append_minimum_severity_entry(
 /// `out` is the config text being built and gains the `paths:` block with its `ignore` list plus a trailing blank line.
 /// `extra_ignores` holds user patterns appended after the defaults, skipping any pattern already emitted.
 /// Every entry passes through `yaml_string`, which quotes only the patterns that `needs_quoting` flags.
+/// Returns unit.
 fn append_paths_section(out: &mut String, extra_ignores: &[String]) {
     out.push_str("paths:\n");
     out.push_str("  # Discovery-time do-not-read patterns. Use this for generated\n");
@@ -363,6 +371,7 @@ fn append_paths_section(out: &mut String, extra_ignores: &[String]) {
 /// Append the naming seeds users retain when extending the replacement allowlist.
 ///
 /// `out` is the config text being built and gains the `acceptedAbbreviations` list of `DEFAULT_ABBREVIATIONS` plus a trailing blank line.
+/// Returns unit.
 fn append_allowlists_section(out: &mut String) {
     out.push_str("allowlists:\n");
     out.push_str(
@@ -382,6 +391,9 @@ fn append_allowlists_section(out: &mut String) {
 
 /// Append the commented sensitive-data suppression section so users can discover and copy it.
 /// The section ships commented out because every entry must be written and reviewed by hand.
+///
+/// `out` is the config text being built and gains the commented `sensitiveExclusions` section.
+/// Returns unit.
 fn append_sensitive_exclusions_section(out: &mut String) {
     out.push_str("# sensitiveExclusions suppresses reviewed sensitive-data findings, and only\n");
     out.push_str("# those. Each entry names one exact sensitive-data rule id, one project-\n");
@@ -410,6 +422,7 @@ fn append_sensitive_exclusions_section(out: &mut String) {
 /// `out` is the config text being built and gains this rule's commented description and settings under `rules:`.
 /// `definition` supplies the ID, description, enabled state, and any threshold and severity defaults.
 /// Named limits appear under `thresholds` and configurable boolean defaults under `options`.
+/// Returns unit.
 fn append_rule_entry(out: &mut String, definition: &RuleDefinition) {
     out.push_str(&format!("  # {}\n", definition.description));
     out.push_str(&format!("  {}:\n", definition.id));

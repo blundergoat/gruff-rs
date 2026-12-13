@@ -134,6 +134,7 @@ pub(super) fn render_markdown(report: &AnalysisReport) -> String {
 /// Append one-line baseline and suppression audit notes to `output` when `report` has baseline or suppression entries.
 ///
 /// Keeps Markdown consistent with `FAMILY-CONTRACT.md` section 13a so suppressions are never silent.
+/// Returns unit.
 fn render_markdown_baseline_and_suppressions(output: &mut String, report: &AnalysisReport) {
     // A run that used or wrote a baseline says so, so the reader knows reviewed findings may be hidden.
     if let Some(baseline) = &report.baseline {
@@ -176,6 +177,7 @@ fn render_markdown_baseline_and_suppressions(output: &mut String, report: &Analy
 /// Append a Diagnostics section to `output` listing each diagnostic of `report`, or write nothing when the report has no diagnostics.
 ///
 /// Each entry shows the diagnostic type and any file path as code spans, with line one when no line is recorded, then the plain-text message.
+/// Returns unit.
 fn render_diagnostics_section(output: &mut String, report: &AnalysisReport) {
     if report.diagnostics.is_empty() {
         return;
@@ -199,6 +201,7 @@ fn render_diagnostics_section(output: &mut String, report: &AnalysisReport) {
 ///
 /// `output` receives one appended line per non-empty direction, improvements first, each listing up to five rules.
 /// `report` supplies `per_rule_deltas`; when it is `None` or no rule's net count changed, nothing is appended.
+/// Returns unit.
 fn render_rule_delta_blocks(output: &mut String, report: &AnalysisReport) {
     // A full-tree scan has no comparison context, so no delta block is shown.
     let Some(deltas) = report.per_rule_deltas.as_ref() else {
@@ -256,6 +259,7 @@ fn rule_delta_entries(deltas: &[RuleDelta], predicate: impl Fn(&RuleDelta) -> bo
 ///
 /// `output` receives a Pillars heading followed by the table, or by a no-pillars message when `pillars` is empty.
 /// `pillars` holds the already-ranked pillar digests, written one row each in the given order.
+/// Returns unit.
 fn render_pillars_section(output: &mut String, pillars: &[crate::summary::PillarDigest]) {
     output.push_str("\n## Pillars\n\n");
     // No applicable pillars gives the user an explicit empty state instead of a blank section.

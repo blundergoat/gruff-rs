@@ -41,11 +41,11 @@ and one emitted severity per rubric.
 
 The gruff-php reference implementation introduced a `SeverityThreshold` object
 that couples one numeric threshold with the severity it emits
-(`/home/devgoat/projects/gruff-workspace/gruff-php/src/Config/SeverityThreshold.php`,
-search: `public int|float $threshold`). Its config applier requires `threshold`
+(gruff-php's `src/Config/SeverityThreshold.php` declares
+`public int|float $threshold`). Its config applier requires `threshold`
 and `severity` together for that single-threshold path
-(`/home/devgoat/projects/gruff-workspace/gruff-php/src/Config/RuleConfigApplier.php`,
-search: `severityThreshold`).
+(gruff-php's `src/Config/RuleConfigApplier.php`, which uses
+`severityThreshold`).
 
 gruff-rs now applies the same contract more strictly: `src/main.rs` validates
 the paired keys in `fn apply_rule_thresholds`, and `src/rules.rs` exposes a

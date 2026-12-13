@@ -32,7 +32,7 @@ count`, capped at `2^20`, against a default threshold of 100. The rubric audit
 3. **Crude and saturating.** The `2^keywords` approximation cannot distinguish
    flat sequences (trivially testable) from deep interaction (combinatorially
    hard), saturates at `2^20`, and counted control-flow keywords inside comments
-   (see `.goat-flow/footguns/analyzer.md`) — which, because npath exponentiates,
+   (see `.goat-flow/learning-loop/footguns/analyzer.md`) — which, because npath exponentiates,
    made it false-fire where `complexity.cyclomatic` (additive) stayed silent.
 
 A cross-port (TypeScript) review proposed keeping npath at a higher threshold
@@ -61,7 +61,7 @@ problem.
 - A future path-explosion / testability signal, if wanted, is a NEW AST-based
   rule — not a revived `2^keywords` approximation.
 - The comment-keyword inflation npath exposed still affects
-  cyclomatic/cognitive/nesting; tracked in `.goat-flow/footguns/analyzer.md` and
+  cyclomatic/cognitive/nesting; tracked in `.goat-flow/learning-loop/footguns/analyzer.md` and
   ADR-015's known-divergences list.
 
 ## Reversibility

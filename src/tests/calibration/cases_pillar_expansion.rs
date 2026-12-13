@@ -177,6 +177,52 @@ pub(crate) fn cases() -> Vec<CalibrationCase> {
                 )
             }),
         ),
+        // ----- security: digest, JWT and transport rubrics -----
+        case(
+            "security.timing-safe-comparison",
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn check(key: &ring::hmac::Key, body: &[u8], sent: &[u8]) -> bool {\n    ring::hmac::sign(key, body).as_ref() == sent\n}\n",
+                )
+            }),
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn check(key: &ring::hmac::Key, body: &[u8], sent: &[u8]) -> bool {\n    ring::hmac::verify(key, body, sent).is_ok()\n}\n",
+                )
+            }),
+        ),
+        case(
+            "security.jwt-verify-bypass",
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn subject(token: &str) -> String {\n    jsonwebtoken::dangerous::insecure_decode::<Claims>(token).unwrap().claims.sub\n}\n",
+                )
+            }),
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn subject(token: &str, key: &DecodingKey, rules: &Validation) -> String {\n    jsonwebtoken::decode::<Claims>(token, key, rules).unwrap().claims.sub\n}\n",
+                )
+            }),
+        ),
+        case(
+            "security.plaintext-transport-literal",
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn fetch() {\n    let _ = reqwest::blocking::get(\"http://api.example.com/items\");\n}\n",
+                )
+            }),
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    "/// Probe.\npub fn fetch() {\n    let _ = reqwest::blocking::get(\"https://api.example.com/items\");\n}\n",
+                )
+            }),
+        ),
         // ----- sensitive-data: pii-test-fixture -----
         case(
             "sensitive-data.pii-test-fixture",

@@ -305,6 +305,7 @@ assert_remote_draft_contract() {
 run_release_workflow_suite() {
   [[ -x $RELEASE_CONTRACT && -x $TARGET_CONTRACT ]] \
     || fail_release_test "release contract scripts are not executable"
+  python3 -I "$SCRIPT_DIR/test-release-windows.py"
   # A developer without TMPDIR still gets an isolated local candidate simulation.
   WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gruff-rs-release-workflow.XXXXXX")
   trap cleanup_release_test EXIT

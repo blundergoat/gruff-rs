@@ -91,15 +91,29 @@ fn advance_mask_block_comment(
     index + 1
 }
 
-/// Lightweight comment record: line of the comment opener, the trimmed
-/// payload text (with marker bytes stripped), and whether the comment is a
-/// rustdoc form (`///` or `//!` for line, `/**` for block). Block comments
-/// keep their first-line index so findings point to the opening byte.
+/// One comment from `extract_rust_comments`: its opener's line, its trimmed text without marker bytes, and whether it is rustdoc.
+///
+/// Rustdoc forms are `///` or `//!` for line comments and `/**` for block comments.
+/// Block comments keep their first-line index so findings point to the opening byte.
 #[derive(Debug)]
 pub(crate) struct RustComment {
+    pub(crate) span: std::ops::Range<usize>,
     pub(crate) line: usize,
     pub(crate) text: String,
     pub(crate) is_doc: bool,
+}
+
+impl RustComment {
+    /// Return the lines of this comment from the masked `source`, preserving blank lines for diagnostics.
+    /// The block delimiters are removed so the closing delimiter cannot become part of a rule ID.
+    pub(crate) fn lines<'a>(&self, source: &'a str) -> std::str::Lines<'a> {
+        let lexeme = &source[self.span.clone()];
+        lexeme
+            .strip_prefix("/*")
+            .and_then(|body| body.strip_suffix("*/"))
+            .unwrap_or(lexeme)
+            .lines()
+    }
 }
 
 /// Walks the string-masked Rust source and returns every comment span.
@@ -124,6 +138,7 @@ pub(crate) fn extract_rust_comments(masked_source: &str) -> Vec<RustComment> {
 /// A newline that is the last byte of an unterminated block comment is skipped without being counted.
 ///
 /// Panics if `index` is past the end of `bytes`.
+/// Returns unit.
 fn advance_comment_extraction(
     bytes: &[u8],
     comments: &mut Vec<RustComment>,
@@ -176,7 +191,15 @@ fn consume_line_comment(bytes: &[u8], index: usize, line: usize) -> (RustComment
         .unwrap_or("")
         .trim()
         .to_string();
-    (RustComment { line, text, is_doc }, end)
+    (
+        RustComment {
+            span: index..end,
+            line,
+            text,
+            is_doc,
+        },
+        end,
+    )
 }
 
 /// Read one `/* ... */` block comment from string-masked source, following nested comments to the matching close.
@@ -195,7 +218,16 @@ fn consume_block_comment(bytes: &[u8], index: usize, line: usize) -> (RustCommen
         .trim()
         .to_string();
     let next_index = (end + 2).min(bytes.len());
-    (RustComment { line, text, is_doc }, next_index, current_line)
+    (
+        RustComment {
+            span: index..next_index,
+            line,
+            text,
+            is_doc,
+        },
+        next_index,
+        current_line,
+    )
 }
 
 /// Finds where a possibly nested block comment ends, counting the newlines inside it.
@@ -255,10 +287,10 @@ fn block_comment_token(bytes: &[u8], index: usize) -> BlockCommentToken {
     }
 }
 
-/// If `index` starts a `//` or `/* */` Rust comment, returns the byte index
-/// just past the comment so the string-mask pass can hand the bytes through
-/// unchanged. Without this, a comment like `/// \"` would flip the string
-/// masker into string mode and consume real code until the next `"`.
+/// Find the end of a `//` or `/* */` Rust comment starting at `index`, so the string-mask pass can hand its bytes through unchanged.
+///
+/// Without this, a comment like `/// \"` would flip the string masker into string mode and consume real code until the next `"`.
+/// Returns the byte index just past the comment when `index` starts one.
 pub(super) fn comment_passthrough_end(bytes: &[u8], index: usize) -> Option<usize> {
     if starts_with_two(bytes, index, b'/', b'/') {
         return Some(line_comment_end(bytes, index));

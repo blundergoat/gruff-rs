@@ -36,6 +36,57 @@ fn rows(output: &Output, key: &str) -> Vec<Value> {
     })
 }
 
+/// A NUL byte in source makes `hook` exit 2 with a fatal `parse-error`; retired or misspelled IDs in suppression comments only warn.
+///
+/// Those `suppression-unknown-rule` warnings leave the default exit at 0, and `--fail-on-diagnostics` makes the same run exit 1.
+/// Returns unit after checking the hook's default and diagnostic-gated exits.
+#[test]
+fn hook_checks_source_bytes_and_suppression_ids() {
+    let root = unwrap_project();
+    fs::write(root.path().join("bad.rs"), b"//! Bad source.\n// raw: \0\n").expect("source");
+    let fatal = run(
+        root.path(),
+        "hook bad.rs --no-config --format json --deep-scan-budget 1:1",
+    );
+    assert_eq!(fatal.status.code(), Some(2));
+    assert!(rows(&fatal, "diagnostics").iter().any(|note| {
+        note["type"] == "parse-error" && note["severity"] == "fatal" && note["file"] == "bad.rs"
+    }));
+
+    fs::write(
+        root.path().join("good.rs"),
+        "//! Probe.\n// gruff: disable=complexity.npath, docs.missing-retun-doc, docs.missing-return-doc -- fixture\n\
+         // gruff: disable=docs.malformed-list, -- invalid list fixture\n\
+         /*\n gruff: disable=docs.missing-return-doc\n gruff: disable=docs.block-typo */\n\
+         pub const DECOY: &str = \"// gruff: disable=docs.decoy-rule\";\n",
+    )
+    .expect("source");
+    let control = run(root.path(), "hook good.rs --no-config --format json");
+    assert_eq!(control.status.code(), Some(0));
+    let warnings: Vec<Value> = rows(&control, "diagnostics")
+        .into_iter()
+        .filter(|note| note["type"] == "suppression-unknown-rule")
+        .collect();
+    assert_eq!(warnings.len(), 3);
+    assert!(warnings.iter().any(|note| note["line"] == 6
+        && note["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("docs.block-typo"))));
+    assert!(warnings
+        .iter()
+        .all(|note| note["severity"] == "warning" && note["file"] == "good.rs"));
+    for id in ["complexity.npath", "docs.missing-retun-doc"] {
+        assert!(warnings.iter().any(|note| note["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(id))));
+    }
+    let gated = run(
+        root.path(),
+        "hook good.rs --no-config --format json --fail-on-diagnostics",
+    );
+    assert_eq!(gated.status.code(), Some(1));
+}
+
 /// Create a temporary project with package metadata, a README, and `src/lib.rs` holding `UNWRAP_SOURCE`.
 /// Returns the directory, which deletes the project when dropped.
 fn unwrap_project() -> TempDir {
@@ -51,6 +102,7 @@ fn unwrap_project() -> TempDir {
 }
 
 /// Record everything in `root` as the first commit of a new Git repository, panicking with Git's stderr on failure.
+/// Returns unit.
 fn commit_all(root: &Path) {
     let steps = [
         "init -q",
@@ -128,13 +180,9 @@ fn hook_baseline_fail_on_new_blocks_a_sensitive_finding_no_baseline_can_review()
     assert_eq!(findings[0]["baselineStatus"], "notEligible");
 }
 
-/// A hook run publishes informational diagnostics as warnings, never as fatal, and still exits 0.
-///
-/// `.goat-flow/hooks/gruff/feedback.mjs` runs `hook --format json <file>` after each edit and reports any fatal row as
-/// `analyzer-failed`, dropping the findings. A one-file scan of a larger project always emits `partial-context-rule-suppressed`,
-/// and a `--changed-ranges` run always emits `patch-filter`; neither sets `invalidatesRun`.
+/// Returns unit after checking hook severity, retained findings and the opt-in diagnostic exit.
 #[test]
-fn hook_publishes_informational_diagnostics_as_warnings() {
+fn hook_reports_scope_notices_as_info_and_budget_limits_as_warnings() {
     let project = unwrap_project();
     let root = project.path();
     fs::write(root.join("src/other.rs"), "/// Other.\npub fn other() {}\n").expect("other");
@@ -142,25 +190,38 @@ fn hook_publishes_informational_diagnostics_as_warnings() {
         (
             "hook --format json src/lib.rs --no-config",
             "partial-context-rule-suppressed",
+            "info",
         ),
         (
             "hook src/lib.rs --no-config --changed-ranges 2-2 --changed-scope hunk",
             "patch-filter",
+            "info",
+        ),
+        (
+            "hook src/lib.rs --no-config --deep-scan-budget 1:10",
+            "bounded-deep-scan",
+            "warning",
         ),
     ];
-    for (command, informational) in cases {
+    for (command, kind, severity) in cases {
         let output = run(root, command);
         assert_eq!(output.status.code(), Some(0), "{command}");
-        assert!(!rows(&output, "findings").is_empty(), "{command}");
         let diagnostics = rows(&output, "diagnostics");
-        let severities: Vec<(&Value, &Value)> = diagnostics
-            .iter()
-            .map(|row| (&row["type"], &row["severity"]))
-            .collect();
-        let expected = (&Value::from(informational), &Value::from("warning"));
-        assert!(severities.contains(&expected), "{command}: {severities:?}");
-        let fatal = severities.iter().any(|(_, severity)| *severity == "fatal");
-        assert!(!fatal, "{command}: {severities:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|row| row["type"] == kind && row["severity"] == severity),
+            "{command}: {diagnostics:?}"
+        );
+        let findings = rows(&output, "findings");
+        if severity == "info" {
+            assert!(!findings.is_empty(), "{command}");
+        }
+
+        let gated = run(root, &format!("{command} --fail-on-diagnostics"));
+        assert_eq!(gated.status.code(), Some(1), "{command}");
+        assert_eq!(rows(&gated, "diagnostics"), diagnostics);
+        assert_eq!(rows(&gated, "findings"), findings);
     }
 }
 

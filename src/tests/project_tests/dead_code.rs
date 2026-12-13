@@ -1,3 +1,8 @@
+//! Tests for the dead-code rules, such as `dead-code.unused-private-item-candidate`, and the cross-file evidence they need before reporting.
+//!
+//! Each fixture is a small temporary crate with its own `Cargo.toml`, `README.md` and `src/` files.
+//! Some runs check for a partial-context diagnostic that names `dead-code.unused-private-item-candidate`.
+
 use super::*;
 
 #[test]
@@ -624,6 +629,7 @@ fn has_partial_context_diagnostic(report: &AnalysisReport) -> bool {
 /// Writes a two-file crate whose private `helper_used_by_child` in `src/lib.rs` is called only from `src/child.rs`.
 ///
 /// `root` is the project directory that receives `Cargo.toml`, `README.md`, `src/lib.rs` and `src/child.rs`; any write failure panics.
+/// Returns unit.
 fn write_cross_file_dead_code_fixture(root: &Path) {
     fs::create_dir_all(root.join("src")).expect("src dir");
     fs::write(root.join("README.md"), "# Fixture\n").expect("readme write");

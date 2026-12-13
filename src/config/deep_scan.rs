@@ -1,4 +1,8 @@
 //! Define the paired deep-scan budget and its command-line override.
+//!
+//! Either the line limit or the byte limit alone is enough to degrade the expensive analysis of a Rust source file.
+//! Built-in defaults apply first, the `deepScanBudget` config section can override them, and a command-line override wins over both.
+//! The non-fatal diagnostic carries an override label naming which of those layers chose the limits.
 
 use super::Config;
 
@@ -92,6 +96,7 @@ impl Config {
     /// `override_value` is the parsed command-line override, or `None` to leave `self.deep_scan_budget` unchanged.
     /// `Disabled` turns the budget off but keeps the current `max_lines` and `max_bytes`; `Limits` replaces the budget with an enabled one.
     /// Either variant sets the budget's `override_state` to "cli".
+    /// Returns unit.
     pub(crate) fn apply_deep_scan_budget_override(
         &mut self,
         override_value: Option<&DeepScanBudgetOverride>,

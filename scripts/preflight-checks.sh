@@ -947,7 +947,7 @@ focused_github_metadata_scan() {
   local workflow_path
   local expected_file_count
   local actual_file_count
-  local github_rule_pattern='"ruleId": "(ci\.github-event-shell-interpolation|security\.github-actions-(broad-permissions|pull-request-target|remote-shell|secrets-in-pr|unpinned-action))"'
+  local github_rule_pattern='"ruleId": "security\.github-actions-(broad-permissions|pull-request-target|remote-shell|secrets-in-pr|unpinned-action)"'
 
   shopt -s nullglob
   workflow_paths=(.github/workflows/*.yml .github/workflows/*.yaml)
@@ -973,13 +973,11 @@ focused_github_metadata_scan() {
 
   # Package verification can leave a same-version binary built from target/package sources.
   # A distinct fingerprint makes this security scan compile the live contributor workspace.
-  # Explicitly include all six GitHub metadata rules so default-off checks
-  # (`ci.github-event-shell-interpolation` and `security.github-actions-broad-permissions`)
-  # execute against checked-in automation alongside the four default-on rules.
+  # Explicitly include all five GitHub metadata rules so the scan does not
+  # depend on any config that could turn one off.
   CARGO_INCREMENTAL=0 cargo run --quiet -- analyse "${metadata_paths[@]}" \
     --no-config \
     --no-baseline \
-    --include-rule ci.github-event-shell-interpolation \
     --include-rule security.github-actions-broad-permissions \
     --include-rule security.github-actions-pull-request-target \
     --include-rule security.github-actions-remote-shell \
@@ -1420,7 +1418,7 @@ release_docs_drift_check() {
     return 1
   fi
 
-  # Decision namespace (M09 task 16): every ADR the documentation cites must exist in this
+  # Decision namespace: every ADR the documentation cites must exist in this
   # port's decisions directory, so a reader is never sent to a record another port carries. A
   # citation that carries a slug must name that exact record, so a number borrowed from another
   # port or from the family cannot pass against an unrelated local record with the same number.
@@ -1675,7 +1673,7 @@ docs_drift_fixture_harness() {
   expect_docs_drift_failure phantom-marked-rule 'marked rule ID' \
     "$phantom_rule_root" "$catalogue_file" "$package_version" || return $?
 
-  # A decision this port does not carry cannot be cited (M09 task 16, decision-namespace).
+  # A decision this port does not carry cannot be cited.
   local stale_decision_root="$harness_root/stale-decision"
   copy_docs_drift_fixture "$valid_root" "$stale_decision_root"
   printf '\nSee ADR-999 for the rationale.\n' >>"$stale_decision_root/README.md"

@@ -122,6 +122,8 @@ Each `rules.<id>` entry can set `enabled`, `severity`, `excludeFromScore`
 as `everyCallable`. A thresholded rule takes one `threshold` paired with its
 `severity`.
 
+The default `docs.missing-return-doc.options.everyCallable: true` checks documented callables with unit or diverging returns, as well as value returns. Set it to `false` to check only public value-returning functions and skip `Result` returns.
+
 A detector with independent knobs takes a `thresholds` map of named parameters
 instead, and only `sensitive-data.high-entropy-string` has one: `minLength`, a
 whole number from 1 to 65535 (default 32), and `entropy`, a number of zero or

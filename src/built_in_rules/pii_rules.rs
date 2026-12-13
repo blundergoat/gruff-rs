@@ -1,3 +1,9 @@
+//! The `sensitive-data.pii-test-fixture` rule: realistic personal data in fixture and sample files.
+//!
+//! `analyse_pii_test_fixture` scans only files with a fixture-like path segment, skipping obvious placeholder values.
+//! It reports realistic emails, SSN-shaped strings and dash-separated phone numbers, one finding per match.
+//! Each finding names only the kind of value, never the matched characters.
+
 use super::*;
 
 static PII_EMAIL_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -9,6 +15,7 @@ static PII_PHONE_REGEX: OnceLock<Regex> = OnceLock::new();
 ///
 /// `unit` is the file to scan; nothing is reported unless `path_is_test_fixture` accepts its display path.
 /// Findings are appended to `findings`, one per realistic match, in email, SSN, then phone order.
+/// Returns unit.
 pub(crate) fn analyse_pii_test_fixture(unit: &SourceUnit<'_>, findings: &mut Vec<Finding>) {
     if !path_is_test_fixture(&unit.file.display_path) {
         return;
@@ -48,6 +55,7 @@ fn path_is_test_fixture(display_path: &str) -> bool {
 ///
 /// `unit` supplies the source text and `starts` its line starts, used to turn each match offset into a line number.
 /// Each finding of kind `email` is appended to `findings`.
+/// Returns unit.
 fn push_pii_email_findings(unit: &SourceUnit<'_>, starts: &[usize], findings: &mut Vec<Finding>) {
     let regex = static_regex(
         &PII_EMAIL_REGEX,
@@ -70,6 +78,7 @@ fn push_pii_email_findings(unit: &SourceUnit<'_>, starts: &[usize], findings: &m
 ///
 /// `unit` supplies the source text and `starts` its line starts, used to turn each match offset into a line number.
 /// Each finding of kind `ssn` is appended to `findings`.
+/// Returns unit.
 fn push_pii_ssn_findings(unit: &SourceUnit<'_>, starts: &[usize], findings: &mut Vec<Finding>) {
     let regex = static_regex(&PII_SSN_REGEX, r"\b\d{3}-\d{2}-\d{4}\b");
     for capture in regex.find_iter(unit.source) {
@@ -89,6 +98,7 @@ fn push_pii_ssn_findings(unit: &SourceUnit<'_>, starts: &[usize], findings: &mut
 ///
 /// `unit` supplies the source text and `starts` its line starts, used to turn each match offset into a line number.
 /// Each finding of kind `phone` is appended to `findings`.
+/// Returns unit.
 fn push_pii_phone_findings(unit: &SourceUnit<'_>, starts: &[usize], findings: &mut Vec<Finding>) {
     let regex = static_regex(&PII_PHONE_REGEX, r"\b\d{3}-\d{3}-\d{4}\b");
     for capture in regex.find_iter(unit.source) {
@@ -146,10 +156,10 @@ fn email_is_obvious_placeholder(address: &str) -> bool {
 ///
 /// Returns a high-confidence finding at the rule's built-in severity, with a remediation pointing to placeholder values.
 fn pii_finding(unit: &SourceUnit<'_>, line: usize, kind: &str) -> Finding {
-    // The detector-owned category is the only classification a report may carry: the matched
-    // characters and their count are forbidden by FAMILY-CONTRACT section 5. Masking the message
-    // collapses two occurrences of one kind in one file onto one stableIdentity, which the hook
-    // already resolves by counting identical identities.
+    // FAMILY-CONTRACT section 5 lets a report carry only the detector-owned category, never the matched characters or their count.
+    //
+    // Masking the message gives two values of one kind in one file the same stableIdentity.
+    // The hook already resolves that by counting identical identities.
     let display_marker = SensitiveDisplayMarker::ProtectedIdentifier(kind).render();
     Finding::new(FindingDescriptor {
         rule_id: "sensitive-data.pii-test-fixture".to_string(),

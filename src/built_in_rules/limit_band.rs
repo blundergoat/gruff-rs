@@ -1,7 +1,8 @@
-//! Size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size and complexity findings
-//! in two bands`). A unit over its limit but under one and a half times it gets an advisory notice not to grow; at that
-//! ratio or above it keeps its severity and the advice to split or simplify. The message never changes between bands,
-//! so a finding keeps its identity when its unit crosses the boundary.
+//! Size and complexity findings report in two bands (FAMILY-CONTRACT section 12, search `Size and complexity findings in two bands`).
+//!
+//! A unit over its limit but under one and a half times it gets an advisory notice not to grow.
+//! At that ratio or above, the finding keeps its severity and the advice to split or simplify.
+//! The message never changes between bands, so a finding keeps its identity when its unit crosses the boundary.
 
 use super::*;
 
@@ -55,6 +56,7 @@ pub(crate) fn is_lower_band(finding: &Finding) -> bool {
 ///
 /// `finding` is changed in place: its remediation becomes that advice, and in the lower band its severity becomes advisory.
 /// The band name is written under `limitBand` only when the metadata of `finding` is a JSON object.
+/// Returns unit.
 pub(crate) fn apply_limit_band(
     finding: &mut Finding,
     measured: usize,

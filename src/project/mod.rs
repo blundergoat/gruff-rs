@@ -9,9 +9,7 @@ mod items;
 mod lockfile;
 mod manifest;
 
-pub(crate) use items::{
-    collect_project_rust_index, has_export_attr, inferred_file_module_path, ProjectIndexBuilders,
-};
+pub(crate) use items::{has_export_attr, project_index_part, ProjectIndexPart};
 pub(crate) use lockfile::read_lockfile_summary;
 pub(crate) use manifest::read_manifest_summary;
 
@@ -21,50 +19,72 @@ pub(crate) use manifest::read_manifest_summary;
 pub(crate) fn read_and_parse_sources(
     files: &[SourceFile],
 ) -> (Vec<ParsedSource>, Vec<RunDiagnostic>) {
-    read_and_parse_sources_with_options(files, true, &DeepScanBudget::default())
-}
-
-/// Read and parse each selected source file, reporting files that cannot be read as run diagnostics instead of stopping the scan.
-///
-/// `files` lists the source files to read, and `parse_rust` set to false keeps Rust files as text without a syntax tree.
-/// `deep_scan_budget` marks Rust files over its enabled line or byte limit as bounded deep scans instead of parsing them.
-///
-/// Returns the parsed sources in input order and the read diagnostics, including non-UTF-8 skips.
-/// Rust parse errors and budget notes stay on each parsed source instead.
-pub(crate) fn read_and_parse_sources_with_options(
-    files: &[SourceFile],
-    parse_rust: bool,
-    deep_scan_budget: &DeepScanBudget,
-) -> (Vec<ParsedSource>, Vec<RunDiagnostic>) {
     let mut parsed_sources = Vec::with_capacity(files.len());
     let mut diagnostics = Vec::new();
-
     for source_file in files {
-        match read_source_text(source_file) {
-            Ok(source) => parsed_sources.push(parse_source_file(
-                source_file,
-                source,
-                parse_rust,
-                deep_scan_budget,
-            )),
+        match read_and_parse_source(source_file, true, &DeepScanBudget::default()) {
+            Ok(parsed) => parsed_sources.push(parsed),
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
     }
-
     (parsed_sources, diagnostics)
+}
+
+/// Read and parse one selected source file, reporting a file that cannot be read as a run diagnostic instead of stopping the scan.
+///
+/// `source_file` is the file to read, and `parse_rust` set to false keeps a Rust file as text without a syntax tree.
+/// `deep_scan_budget` marks a Rust file over its enabled line or byte limit as a bounded deep scan instead of parsing it.
+///
+/// Returns the parsed source, or Err with the read diagnostic, which includes a non-UTF-8 skip.
+/// A Rust parse error or a budget note stays on the parsed source instead.
+pub(crate) fn read_and_parse_source(
+    source_file: &SourceFile,
+    parse_rust: bool,
+    deep_scan_budget: &DeepScanBudget,
+) -> Result<ParsedSource, RunDiagnostic> {
+    read_source_text(source_file)
+        .map(|source| parse_source_file(source_file, source, parse_rust, deep_scan_budget))
 }
 
 /// Read one source file and decode it as UTF-8 text.
 ///
 /// `source_file` supplies the absolute path to read and the display path that diagnostics name.
 /// Returns the file text, or Err with a `read-error` diagnostic when the file cannot be read or is not valid UTF-8.
+///
+/// A certificate or key found by a directory scan gives a nonfatal `read-error` when it is not valid UTF-8.
 /// A file that `invalid_utf8_can_be_skipped` accepts gets a `read-skip-non-utf8` diagnostic instead of the UTF-8 error.
+/// A Rust source file containing a NUL byte gives a fatal `parse-error` at the first NUL.
 fn read_source_text(source_file: &SourceFile) -> Result<String, RunDiagnostic> {
     let bytes = fs::read(&source_file.absolute_path).map_err(|error| {
         read_error_diagnostic(source_file, format!("Unable to read file: {error}"))
     })?;
+    if source_file.is_rust {
+        if let Some(offset) = bytes.iter().position(|byte| *byte == 0) {
+            return Err(RunDiagnostic {
+                diagnostic_type: "parse-error".to_string(),
+                message: "Rust source contains a NUL byte.".to_string(),
+                file_path: Some(source_file.display_path.clone()),
+                line: Some(
+                    bytes[..offset]
+                        .iter()
+                        .filter(|byte| **byte == b'\n')
+                        .count()
+                        + 1,
+                ),
+                invalidates_run: None,
+            });
+        }
+    }
     match String::from_utf8(bytes) {
         Ok(source) => Ok(source),
+        // A binary `.crt`, `.key` or `.pem` found by a directory walk lands here, and its `read-error` does not invalidate the run.
+        Err(_) if is_directory_certificate(source_file) => Err(RunDiagnostic {
+            invalidates_run: Some(false),
+            ..read_error_diagnostic(
+                source_file,
+                "Skipped certificate or key file because it is not valid UTF-8.".to_string(),
+            )
+        }),
         Err(_) if invalid_utf8_can_be_skipped(source_file) => Err(RunDiagnostic {
             diagnostic_type: "read-skip-non-utf8".to_string(),
             message: "Skipped supported text file because it is not valid UTF-8.".to_string(),
@@ -77,6 +97,23 @@ fn read_source_text(source_file: &SourceFile) -> Result<String, RunDiagnostic> {
             "Unable to read supported text as UTF-8; explicit inputs and security-relevant text must be valid UTF-8.".to_string(),
         )),
     }
+}
+
+/// Decide whether an invalid UTF-8 file is a directory-walk certificate or key, skipped with a `read-error` that does not invalidate the run.
+///
+/// `source_file` is the file whose bytes failed to decode.
+/// Returns true for a `SourceOrigin::Directory` file whose extension is `crt`, `key` or `pem` in any letter case.
+fn is_directory_certificate(source_file: &SourceFile) -> bool {
+    source_file.origin == SourceOrigin::Directory
+        && source_file
+            .absolute_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["crt", "key", "pem"]
+                    .iter()
+                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+            })
 }
 
 /// Decide whether a file that is not valid UTF-8 is skipped with a `read-skip-non-utf8` diagnostic rather than reported as a read error.
@@ -149,7 +186,7 @@ pub(crate) fn parse_source_file(
 /// `file` is the Rust source file, and `source` is its full text.
 /// Returns the parsed source with its syntax tree, or with none and a `parse-error` diagnostic at the failing line when parsing fails.
 fn parse_rust_source(file: SourceFile, source: String) -> ParsedSource {
-    match syn::parse_file(&source) {
+    match parse_rust_file(&source) {
         Ok(ast) => parsed_source(file, source, Some(ast), false, Vec::new()),
         Err(error) => {
             let display_path = file.display_path.clone();
@@ -168,6 +205,83 @@ fn parse_rust_source(file: SourceFile, source: String) -> ParsedSource {
             )
         }
     }
+}
+
+/// Deepest bracket nesting handed to `syn`, whose parser recurses once per level.
+/// A fixed limit makes a deeper file a parse error instead of leaving the outcome to the stack size the platform gives.
+const MAX_RUST_BRACKET_NESTING: usize = 256;
+
+/// Parse Rust text as `syn::parse_file` does, after refusing text whose brackets nest deeper than `MAX_RUST_BRACKET_NESTING`.
+///
+/// `source` is a file's full text; a byte-order mark and a leading shebang line are handled exactly as `syn::parse_file` handles them.
+/// Returns the syntax tree, or Err at the first bracket past the limit, or syn's own lex or parse error.
+pub(crate) fn parse_rust_file(source: &str) -> syn::Result<syn::File> {
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if text.starts_with("#!") && !text.starts_with("#![") {
+        // syn reads this first line as a shebang or as an inner attribute, so both readings are measured before syn chooses.
+        check_text_bracket_nesting(text)?;
+        if let Some(newline) = text.find('\n') {
+            check_text_bracket_nesting(&text[newline..])?;
+        }
+        return syn::parse_file(source);
+    }
+    // Text that does not lex never reaches syn's recursive parser, because syn stops at the same lex error.
+    let Ok(tokens) = text.parse::<proc_macro2::TokenStream>() else {
+        return syn::parse_file(source);
+    };
+    check_bracket_nesting(&tokens)?;
+    syn::parse2(tokens)
+}
+
+/// Parse Rust text that a rule built from part of a file, as `syn::parse_str` does, after the same nesting check.
+///
+/// `text` was never measured with its file: removing a line from a block comment can expose brackets the comment hid.
+/// Returns the parsed `T`, or Err at the first bracket past the limit, or syn's own lex or parse error.
+pub(crate) fn parse_rust_fragment<T: syn::parse::Parse>(text: &str) -> syn::Result<T> {
+    let tokens = text.parse::<proc_macro2::TokenStream>()?;
+    check_bracket_nesting(&tokens)?;
+    syn::parse2(tokens)
+}
+
+/// Lex `text` the way `syn` does and check its bracket nesting.
+///
+/// Returns Ok when the text does not lex, since syn then stops at the lex error, or when every bracket is within the limit.
+/// Returns Err at the first bracket nested deeper than `MAX_RUST_BRACKET_NESTING`.
+/// Returns unit on success.
+fn check_text_bracket_nesting(text: &str) -> syn::Result<()> {
+    match text.parse::<proc_macro2::TokenStream>() {
+        Ok(tokens) => check_bracket_nesting(&tokens),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Walk `tokens` with an explicit stack, so this check cannot overflow on the nesting it guards against.
+///
+/// Brackets inside string literals and comments are not tokens, so they never count.
+/// Returns Ok when no group nests deeper than `MAX_RUST_BRACKET_NESTING`, otherwise Err at the first such group's opening bracket.
+fn check_bracket_nesting(tokens: &proc_macro2::TokenStream) -> syn::Result<()> {
+    let mut open_groups = vec![tokens.clone().into_iter()];
+    while let Some(innermost) = open_groups.last_mut() {
+        match innermost.next() {
+            Some(proc_macro2::TokenTree::Group(group)) => {
+                // `open_groups.len()` is this group's own depth: a top-level group sits at depth 1.
+                if open_groups.len() > MAX_RUST_BRACKET_NESTING {
+                    return Err(syn::Error::new(
+                        group.span_open(),
+                        format!(
+                            "brackets nest more than {MAX_RUST_BRACKET_NESTING} levels deep, so gruff-rs does not parse this file"
+                        ),
+                    ));
+                }
+                open_groups.push(group.stream().into_iter());
+            }
+            Some(_) => {}
+            None => {
+                open_groups.pop();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Assemble a parsed source from its file, text, optional syntax tree, budget flag and diagnostics.
@@ -232,28 +346,25 @@ pub(crate) fn line_from_span(position: LineColumn) -> usize {
 
 /// Build the project context: coverage, manifest, lockfile and a sorted index of the parsed Rust sources.
 ///
-/// `project_root` is where `Cargo.toml` and the lockfile are read, and `sources` are the parsed files to index.
+/// `project_root` is where `Cargo.toml` and the lockfile are read.
+/// `parts` holds the index part of each Rust file with a syntax tree, in the order the files were selected.
 /// `coverage` arrives with the selected Rust files, which are replaced by those with a syntax tree; any left out sets `parse_incomplete`.
 ///
 /// Returns the context, with the diagnostics from reading the manifest and lockfile in its `diagnostics`.
 /// Its `manifest` is None when `Cargo.toml` is absent, unreadable or invalid TOML.
 pub(crate) fn build_project_context(
     project_root: &Path,
-    sources: &[ParsedSource],
+    parts: Vec<ProjectIndexPart>,
     mut coverage: ProjectCoverage,
 ) -> ProjectContext {
     // A file that could not be read or parsed might contain a reference. Cross-file dead-code checks need complete parsed coverage.
     let selected_rust_files = std::mem::take(&mut coverage.analysed_rust_files);
-    coverage.analysed_rust_files = sources
-        .iter()
-        .filter(|source| source.file.is_rust && source.rust_ast.is_some())
-        .map(|source| source.file.display_path.clone())
-        .collect();
+    coverage.analysed_rust_files = parts.iter().map(|part| part.file_path.clone()).collect();
     coverage.parse_incomplete |= !selected_rust_files.is_subset(&coverage.analysed_rust_files);
     let mut diagnostics = Vec::new();
     let manifest = read_manifest_summary(project_root, &mut diagnostics);
     let lockfile = read_lockfile_summary(project_root, &mut diagnostics);
-    let mut index = project_index(sources);
+    let mut index = project_index(parts);
     sort_project_index(&mut index);
 
     ProjectContext {
@@ -282,53 +393,38 @@ pub(crate) struct ProjectIndex {
     call_names: Vec<CallNameSummary>,
 }
 
-/// Index the parsed Rust sources into identifier counts, a file list, modules, items and call names.
+/// Join the files' parts into one index of identifier counts, a file list, modules, items and call names.
 ///
-/// `sources` are the parsed files; only those with a Rust syntax tree contribute.
+/// `parts` holds one part for each Rust file with a syntax tree, in the order the files were selected.
 ///
-/// Returns the index in input order, before `sort_project_index` sorts it.
-/// Identifier counts come from each file's `rust_code_reference_source` text rather than its raw text.
-pub(crate) fn project_index(sources: &[ParsedSource]) -> ProjectIndex {
-    let mut rust_sources = Vec::with_capacity(sources.len());
-    let mut identifier_counts = BTreeMap::new();
-    let mut modules = Vec::with_capacity(sources.len());
-    let mut items = Vec::with_capacity(sources.len().saturating_mul(4));
-    let mut call_names = Vec::with_capacity(sources.len().saturating_mul(8));
-
-    for source in sources {
-        if let Some(ast) = &source.rust_ast {
-            let reference_source = rust_code_reference_source(&source.source);
-            count_rust_identifiers(&reference_source, &mut identifier_counts);
-            rust_sources.push(RustSourceSummary {
-                file_path: source.file.display_path.clone(),
-            });
-            let module_path = inferred_file_module_path(&source.file);
-            collect_project_rust_index(
-                &source.file,
-                &source.source,
-                ast,
-                &module_path,
-                ProjectIndexBuilders {
-                    modules: &mut modules,
-                    items: &mut items,
-                    call_names: &mut call_names,
-                },
-            );
+/// Returns the index in that order, before `sort_project_index` sorts it, with each identifier's counts added up across the files.
+pub(crate) fn project_index(parts: Vec<ProjectIndexPart>) -> ProjectIndex {
+    let mut index = ProjectIndex {
+        rust_sources: Vec::with_capacity(parts.len()),
+        identifier_counts: BTreeMap::new(),
+        modules: Vec::with_capacity(parts.len()),
+        items: Vec::with_capacity(parts.len().saturating_mul(4)),
+        call_names: Vec::with_capacity(parts.len().saturating_mul(8)),
+    };
+    for part in parts {
+        index.rust_sources.push(RustSourceSummary {
+            file_path: part.file_path,
+        });
+        for (identifier, count) in part.identifier_counts {
+            *index.identifier_counts.entry(identifier).or_default() += count;
         }
+        index.modules.extend(part.modules);
+        index.items.extend(part.items);
+        index.call_names.extend(part.call_names);
     }
-    ProjectIndex {
-        rust_sources,
-        identifier_counts,
-        modules,
-        items,
-        call_names,
-    }
+    index
 }
 
 /// Sort every list in the project index into a stable order, dropping repeated call names.
 ///
 /// `index` is sorted in place: modules and items by their full summary keys, and Rust sources by file path.
 /// Call names are sorted by file, name and line, then repeated entries are removed.
+/// Returns unit.
 pub(crate) fn sort_project_index(index: &mut ProjectIndex) {
     sort_project_modules(&mut index.modules);
     sort_project_items(&mut index.items);
@@ -349,6 +445,7 @@ pub(crate) fn sort_project_index(index: &mut ProjectIndex) {
 ///
 /// `source` is the text to scan, and `counts` maps each word to its count and is increased in place.
 /// Keywords count too, since any ASCII word starting with a letter or underscore matches.
+/// Returns unit.
 pub(crate) fn count_rust_identifiers(source: &str, counts: &mut BTreeMap<String, usize>) {
     static IDENTIFIER_REGEX: OnceLock<Regex> = OnceLock::new();
     let identifier_regex = static_regex(&IDENTIFIER_REGEX, r"\b[A-Za-z_][A-Za-z0-9_]*\b");
@@ -360,6 +457,7 @@ pub(crate) fn count_rust_identifiers(source: &str, counts: &mut BTreeMap<String,
 /// Sort module summaries into a stable order by file, module path, line, inline flag and cfg gate.
 ///
 /// `modules` holds the module summaries and is sorted in place.
+/// Returns unit.
 pub(crate) fn sort_project_modules(modules: &mut [ModuleSummary]) {
     modules.sort_by(|left, right| {
         (
@@ -382,6 +480,7 @@ pub(crate) fn sort_project_modules(modules: &mut [ModuleSummary]) {
 /// Sort item summaries into a stable order by file, module path, name, kind, container, line and their flag fields.
 ///
 /// `items` holds the item summaries and is sorted in place; an item without a container sorts as an empty one.
+/// Returns unit.
 pub(crate) fn sort_project_items(items: &mut [ItemSummary]) {
     items.sort_by(|left, right| {
         (
@@ -554,6 +653,7 @@ pub(crate) fn is_test_module(item_mod: &syn::ItemMod) -> bool {
 ///
 /// `file` supplies the display path recorded with each name, `source` is the text to scan, and `call_names` gets the matches appended.
 /// Comments and strings are not excluded here; the regex runs over whatever text `source` holds.
+/// Returns unit.
 pub(crate) fn collect_call_names(
     file: &SourceFile,
     source: &str,
@@ -588,6 +688,7 @@ pub(crate) fn is_call_name_candidate(name: &str) -> bool {
 ///
 /// `file` supplies the display path, and `source_len` caps the match's byte offset before the line lookup.
 /// `line_starts` holds each line's starting byte offset, `name` is the regex match, and `call_names` receives the new entry.
+/// Returns unit.
 pub(crate) fn push_call_name(
     file: &SourceFile,
     source_len: usize,

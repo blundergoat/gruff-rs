@@ -12,6 +12,7 @@ use super::*;
 ///
 /// `file` supplies the display path each finding carries, and `ast` is the parsed file whose bindings are walked.
 /// `config` supplies extra placeholder names and accepted abbreviations; every naming finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_naming_patterns(
     file: &SourceFile,
     ast: &syn::File,
@@ -41,6 +42,7 @@ fn collect_same_file_free_fns(ast: &syn::File) -> BTreeSet<String> {
 /// Insert the name of every free `fn` in `items` into `names`, recursing into inline `mod` bodies.
 ///
 /// Other item kinds, including `impl` blocks and out-of-line `mod` declarations, add nothing to `names`.
+/// Returns unit.
 fn collect_free_fns_in_items(items: &[syn::Item], names: &mut BTreeSet<String>) {
     for item in items {
         match item {
@@ -74,6 +76,7 @@ impl NamingPatternVisitor<'_> {
     /// Check the identifiers that `walk_pat_idents` reaches in `pat` against the placeholder and short-variable naming rules.
     ///
     /// `binding_lifetime` decides whether the short-variable rule applies; findings are pushed onto the visitor's list.
+    /// Returns unit.
     fn visit_pat_idents(&mut self, pat: &syn::Pat, binding_lifetime: BindingLifetime) {
         walk_pat_idents(pat, &mut |ident| {
             let name = ident.to_string();
@@ -85,6 +88,7 @@ impl NamingPatternVisitor<'_> {
     /// Report a `let` binding whose name matches its initialiser's last callee segment and a same-file free function name.
     ///
     /// `local` is the visited `let` statement; a match pushes one `naming.identifier-shadow` finding.
+    /// Returns unit.
     fn check_identifier_shadow(&mut self, local: &syn::Local) {
         let Some(shadow) = shadow_candidate(local, self.same_file_free_fns) else {
             return;
@@ -97,6 +101,7 @@ impl NamingPatternVisitor<'_> {
     ///
     /// `name` is the identifier text and `line` is the source line recorded on each finding.
     /// The short-variable check runs only when `binding_lifetime` is `BindingLifetime::Durable`.
+    /// Returns unit.
     fn check_name(&mut self, name: &str, line: usize, binding_lifetime: BindingLifetime) {
         if self.name_is_placeholder(name) {
             self.findings.push(placeholder_identifier_finding(
@@ -263,6 +268,7 @@ impl<'ast> Visit<'ast> for NamingPatternVisitor<'_> {
     /// Check the `let` bindings that `walk_pat_idents` reaches as durable, then test the statement for function shadowing.
     ///
     /// `local` is the visited statement; the walk then continues into its pattern and initialiser.
+    /// Returns unit.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         self.visit_pat_idents(&local.pat, BindingLifetime::Durable);
         self.check_identifier_shadow(local);
@@ -272,6 +278,7 @@ impl<'ast> Visit<'ast> for NamingPatternVisitor<'_> {
     /// Check the names `walk_pat_idents` reaches in a typed function parameter as durable, skipping a conventional `cx` context parameter.
     ///
     /// `arg` is the visited parameter; a `self` receiver is not checked, and the walk then continues into `arg`.
+    /// Returns unit.
     fn visit_fn_arg(&mut self, arg: &'ast syn::FnArg) {
         // Rust poll and lint APIs conventionally pair `cx` with a typed context parameter.
         if let syn::FnArg::Typed(pat_type) = arg {
@@ -285,6 +292,7 @@ impl<'ast> Visit<'ast> for NamingPatternVisitor<'_> {
     /// Check the names `walk_pat_idents` reaches in a `for` loop pattern as short-lived, so only the placeholder rule applies to them.
     ///
     /// `expression` is the visited loop; the walk then continues into its pattern, iterable and body.
+    /// Returns unit.
     fn visit_expr_for_loop(&mut self, expression: &'ast syn::ExprForLoop) {
         self.visit_pat_idents(&expression.pat, BindingLifetime::ShortLived);
         syn::visit::visit_expr_for_loop(self, expression);
@@ -293,6 +301,7 @@ impl<'ast> Visit<'ast> for NamingPatternVisitor<'_> {
     /// Check the names `walk_pat_idents` reaches in each closure parameter as short-lived, so only the placeholder rule applies to them.
     ///
     /// `expression` is the visited closure; the walk then continues into its parameters and body.
+    /// Returns unit.
     fn visit_expr_closure(&mut self, expression: &'ast syn::ExprClosure) {
         for input in &expression.inputs {
             self.visit_pat_idents(input, BindingLifetime::ShortLived);
@@ -334,6 +343,7 @@ fn is_context_type(parameter_type: &syn::Type) -> bool {
 ///
 /// Covers tuples, tuple-structs, struct fields, slices, references, or-patterns, and typed patterns.
 /// Variants that bind no name (`Pat::Lit`, `Pat::Wild`, and similar) are skipped cleanly.
+/// Returns unit.
 fn walk_pat_idents<F: FnMut(&syn::Ident)>(pat: &syn::Pat, callback: &mut F) {
     if should_recurse_walk_pat(pat, callback) {
         return;
@@ -366,6 +376,7 @@ fn should_recurse_walk_pat<F: FnMut(&syn::Ident)>(pat: &syn::Pat, callback: &mut
 /// Walk the immediate sub-patterns of a supported compound `pat` through `walk_pat_idents`, passing each `syn::Ident` reached to `callback`.
 ///
 /// Tuple, tuple-struct, slice, or-pattern and struct field patterns are handled; any other shape is ignored.
+/// Returns unit.
 fn walk_compound_pat<F: FnMut(&syn::Ident)>(pat: &syn::Pat, callback: &mut F) {
     match pat {
         syn::Pat::Tuple(pat_tuple) => walk_each(pat_tuple.elems.iter(), callback),
@@ -381,6 +392,7 @@ fn walk_compound_pat<F: FnMut(&syn::Ident)>(pat: &syn::Pat, callback: &mut F) {
 }
 
 /// Run `walk_pat_idents` over each pattern in `pats`, sharing one `callback` that receives every `syn::Ident` the walker reaches.
+/// Returns unit.
 fn walk_each<'a, I, F>(pats: I, callback: &mut F)
 where
     I: IntoIterator<Item = &'a syn::Pat>,

@@ -45,7 +45,7 @@ fn test_no_assert() {
         .iter()
         .map(|finding| finding.rule_id.as_str())
         .collect();
-    assert!(!rule_ids.contains("security.process-command"));
+    assert!(rule_ids.contains("security.process-command"));
     assert!(rule_ids.contains("size.parameter-count"));
     assert!(!rule_ids.contains("test-quality.sleep-in-test"));
 }
@@ -58,7 +58,7 @@ pub(crate) fn fixture_scan_contract_preserves_existing_sample_findings() {
 
     assert_only_partial_context_diagnostic(&report);
     assert_eq!(report.summary.total, report.findings.len());
-    // The fixture secret is counted as skipped; the opt-in process rule stays disabled.
+    // Security rules skip the fixtures path, so the sample's secret and shell command are counted as skipped.
     assert_eq!(
         report
             .findings
@@ -73,7 +73,13 @@ pub(crate) fn fixture_scan_contract_preserves_existing_sample_findings() {
         .filter(|row| row.config_key == "builtInTestPath" && row.paths == ["fixtures/sample.rs"])
         .map(|row| (row.rule.as_str(), row.suppressed))
         .collect();
-    assert_eq!(skipped_rules, vec![("sensitive-data.aws-access-key", 1)]);
+    assert_eq!(
+        skipped_rules,
+        vec![
+            ("security.process-command", 1),
+            ("sensitive-data.aws-access-key", 1)
+        ]
+    );
 
     let expected = [
         (
@@ -133,7 +139,7 @@ pub(crate) fn block_findings_anchor_on_the_item_not_the_blank_line_above_it() {
     let dir = tempdir().expect("tempdir");
     let rust_file = dir.path().join("anchors.rs");
 
-    // Two items separated by a blank line, the layout every Rust file uses. Before M07's repair the prefix
+    // Two items separated by a blank line, the layout every Rust file uses. The old prefix
     // walk crossed that separator and reported the blank line, which belongs to the function above.
     let source = r#"pub fn first() -> usize {
     1
@@ -281,6 +287,126 @@ pub(crate) fn invalid_rust_reports_parse_error_and_keeps_text_rules() {
         .collect();
     assert!(rule_ids.contains("sensitive-data.aws-access-key"));
     assert!(!rule_ids.contains("size.function-length"));
+}
+
+/// Writes each `(name, text)` pair under `src/` in a fresh project and analyses those files.
+///
+/// `files` names each file and gives its full text.
+/// Returns the analysis report; panics when a file cannot be written or the analysis fails.
+fn analyse_written_sources(files: &[(&str, String)]) -> AnalysisReport {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("src directory");
+    for (name, text) in files {
+        fs::write(dir.path().join("src").join(name), text).expect("write source");
+    }
+    let paths = files
+        .iter()
+        .map(|(name, _)| PathBuf::from("src").join(name))
+        .collect();
+    analyse_project_paths(dir.path(), paths)
+}
+
+/// Report a Rust file whose brackets nest past the parser limit as a parse error, so syn never recurses that deep.
+#[test]
+pub(crate) fn bracket_nesting_past_the_limit_reports_parse_error() {
+    let _guard = analysis_lock();
+    let nested = format!("const X: i64 = {}1{};\n", "(".repeat(257), ")".repeat(257));
+    // syn strips a first line it reads as a shebang, so the brackets after a shebang that does not lex must still count.
+    let report = analyse_written_sources(&[
+        ("plain.rs", nested.clone()),
+        (
+            "shebang.rs",
+            format!("#!/usr/bin/env \"unterminated\n{nested}"),
+        ),
+    ]);
+
+    let parse_errors: Vec<(&str, &str)> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .map(|diagnostic| {
+            let path = diagnostic.file_path.as_deref().unwrap_or_default();
+            (path, diagnostic.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        parse_errors
+            .iter()
+            .map(|(path, _)| *path)
+            .collect::<Vec<_>>(),
+        vec!["src/plain.rs", "src/shebang.rs"],
+        "{parse_errors:?}"
+    );
+    assert!(parse_errors
+        .iter()
+        .all(|(_, message)| message.contains("more than 256 levels deep")));
+}
+
+/// Brackets nested exactly at the limit, and generics deep enough to overflow a 2 MiB debug stack, analyse without a `parse-error`.
+#[test]
+pub(crate) fn deep_nesting_within_the_limit_analyses_without_parse_error() {
+    let _guard = analysis_lock();
+    // The function body is the first of the 256 nested braces.
+    let blocks = format!("fn f() {}{}\n", "{".repeat(256), "}".repeat(256));
+    let generics = format!(
+        "type T = {}u8{};\n",
+        "Vec<".repeat(1_000),
+        ">".repeat(1_000)
+    );
+    let report = analyse_written_sources(&[("blocks.rs", blocks), ("generics.rs", generics)]);
+
+    let parse_errors: Vec<&RunDiagnostic> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .collect();
+    assert!(parse_errors.is_empty(), "{parse_errors:?}");
+}
+
+/// The docs check reparses a fn body without its `//` lines, which can expose 30,000 brackets a nested block comment hid.
+///
+/// The run must not abort or report a `parse-error`, and still reports `docs.missing-public-doc` for the fn.
+#[test]
+pub(crate) fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis() {
+    let _guard = analysis_lock();
+    // In the file, `// /*` opens a second comment level, so the 30,000 brackets stay inside the comment.
+    let hidden = format!("{}1{}", "(".repeat(30_000), ")".repeat(30_000));
+    let source = format!("pub fn f() -> i32 {{\n    /*\n    // /*\n    */\n    let _x = {hidden};\n    */\n    1\n}}\n");
+    let report = analyse_written_sources(&[("commented.rs", source)]);
+
+    let parse_errors: Vec<&RunDiagnostic> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .collect();
+    assert!(parse_errors.is_empty(), "{parse_errors:?}");
+    assert!(report.findings.iter().any(|finding| {
+        finding.rule_id == "docs.missing-public-doc" && finding.file_path == "src/commented.rs"
+    }));
+}
+
+/// The unsafe-block check reads the lines of an attribute above the block, where a block comment can hide 30,000 brackets
+/// from the file's own parse.
+///
+/// The run must not abort or report a `parse-error`, and still reports `security.unsafe-block` for the unexplained block.
+#[test]
+pub(crate) fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis() {
+    let _guard = analysis_lock();
+    let hidden = format!("{}1{}", "(".repeat(30_000), ")".repeat(30_000));
+    let source = format!(
+        "pub fn f() {{\n    /*\n    #[a =\n    {hidden}\n    ]\n    */\n    unsafe {{}}\n}}\n"
+    );
+    let report = analyse_written_sources(&[("commented.rs", source)]);
+
+    let parse_errors: Vec<&RunDiagnostic> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .collect();
+    assert!(parse_errors.is_empty(), "{parse_errors:?}");
+    assert!(report.findings.iter().any(|finding| {
+        finding.rule_id == "security.unsafe-block" && finding.file_path == "src/commented.rs"
+    }));
 }
 
 /// Report which requested inputs were scannable, ignored, or unavailable.

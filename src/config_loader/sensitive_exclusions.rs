@@ -39,6 +39,7 @@ pub(crate) struct SensitiveExclusionRule {
 /// `section_value` is the raw `sensitiveExclusions` value and must be an array of entry objects.
 /// `config` supplies the custom rules that resolve rule ids, and its `sensitive_exclusions` list is replaced only when every entry passes.
 /// Returns `Err` naming the first non-array value, invalid entry or duplicate scope, leaving `config` unchanged; otherwise `Ok(())`.
+/// Returns unit on success.
 pub(crate) fn apply_sensitive_exclusions_section(
     section_value: &Value,
     config: &mut Config,
@@ -108,7 +109,7 @@ fn parse_sensitive_rule_id(
     let rule_id = required_non_empty_config_string(entry, "rule", entry_path)?;
     reject_rule_pattern(&rule_id, &key_path)?;
     let pillar = rule_pillar(&rule_id, registry, custom_rules).ok_or_else(|| {
-        if crate::migrate_config::is_retired_0_5_rule(&rule_id) {
+        if crate::migrate_config::retired_rule_release(&rule_id).is_some() {
             crate::migrate_config::retired_rule_config_error(&rule_id, &key_path)
         } else {
             format!("unknown rule id `{rule_id}` in config key `{key_path}`")
@@ -129,6 +130,7 @@ fn parse_sensitive_rule_id(
 ///
 /// `rule_id` is the configured rule value, and `key_path` names its config key in diagnostics.
 /// Returns `Err` when `rule_id` contains a `RULE_PATTERN_CHARACTERS` character or parses as a pillar selector; otherwise `Ok(())`.
+/// Returns unit on success.
 fn reject_rule_pattern(rule_id: &str, key_path: &str) -> Result<(), String> {
     // Wildcard, glob, and regular-expression syntax all name a set rather than one rule.
     if rule_id.contains(RULE_PATTERN_CHARACTERS) {
@@ -243,6 +245,7 @@ fn parse_sensitive_symbol(
 ///
 /// `existing` holds the entries accepted so far, `candidate` is the entry being added, and `index` is its list position named in the diagnostic.
 /// Returns `Err` naming the earliest entry with the same rule, path and symbol, or `Ok(())` when the scope is new.
+/// Returns unit on success.
 fn reject_duplicate_scope(
     existing: &[SensitiveExclusionRule],
     candidate: &SensitiveExclusionRule,

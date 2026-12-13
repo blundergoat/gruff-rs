@@ -1,11 +1,15 @@
 ---
 category: naming
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-06
 ---
 
 ## Lesson: Never Name Files or Folders After Milestones (M33, M35, etc.)
 
-**Created:** 2026-05-21 | **Incident count:** 2 | **Latest occurrence:** 2026-11-25
+**Recurrence 2026-12-06:** The scoring contract module still carried a plan number after the earlier cleanup. Its Rust module declaration now follows its purpose. See `src/tests/scoring_contract.rs` (search: `clustering_keys_on_symbol_without_line_identity`).
+
+Check tracked and untracked filenames as well as their consumers. Use `git ls-files --error-unmatch` and `git check-ignore -v` on fixture dependencies before claiming a clean checkout can run the test.
+
+**Created:** 2026-05-21 | **Incident count:** 3 | **Latest occurrence:** 2026-12-06
 **Decision changed:** Before creating any new file, directory, module, or test function, name it for the domain behaviour it owns — never after a milestone, PR number, release version, review finding ID, or implementation wave.
 **Trigger phase:** SCOPE | **Caught at:** VERIFY
 

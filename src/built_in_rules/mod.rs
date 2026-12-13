@@ -59,12 +59,14 @@ pub(crate) struct EnabledBuiltinFamilies {
     pub(crate) block_test_quality: bool,
     pub(crate) duplicate_tests: bool,
     pub(crate) process_commands: bool,
-    pub(crate) sql_dynamic_query: bool,
     pub(crate) tls_verification: bool,
     pub(crate) weak_crypto: bool,
     pub(crate) bind_all_interfaces: bool,
     pub(crate) network_block_security: bool,
     pub(crate) xxe_candidate: bool,
+    pub(crate) timing_comparison: bool,
+    pub(crate) jwt_verification: bool,
+    pub(crate) plaintext_transport: bool,
     pub(crate) modernisation_source: bool,
     pub(crate) line_rules: bool,
     pub(crate) item_rules: bool,
@@ -132,7 +134,6 @@ impl EnabledBuiltinFamilies {
             ),
             process_commands: config.is_rule_enabled("security.process-command"),
             duplicate_tests: config.is_rule_enabled("test-quality.duplicate-test-body"),
-            sql_dynamic_query: config.is_rule_enabled("security.sql-dynamic-query"),
             tls_verification: config.is_rule_enabled("security.tls-verification-disabled"),
             weak_crypto: config.is_rule_enabled("security.weak-crypto"),
             bind_all_interfaces: config.is_rule_enabled("security.hardcoded-bind-all-interfaces"),
@@ -145,6 +146,9 @@ impl EnabledBuiltinFamilies {
                 ],
             ),
             xxe_candidate: config.is_rule_enabled("security.xxe-candidate"),
+            timing_comparison: config.is_rule_enabled("security.timing-safe-comparison"),
+            jwt_verification: config.is_rule_enabled("security.jwt-verify-bypass"),
+            plaintext_transport: config.is_rule_enabled("security.plaintext-transport-literal"),
             modernisation_source: any_rule_is_enabled(
                 config,
                 &[
@@ -281,6 +285,7 @@ pub(crate) fn analyse_with_artifacts(
 ///
 /// `unit` is the source unit, `ast` its syntax tree, `config` the rule settings, and `families` the enabled family flags.
 /// `function_blocks` caches the blocks, filled here when empty and needed, and findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -297,6 +302,9 @@ fn analyse_rust_rules(
     analyse_block_dependent_rust_rules(unit, ast, config, families, blocks, findings);
     analyse_rust_source_rules(unit, ast, families, findings);
     analyse_rust_ast_rules(unit, ast, config, families, findings);
+    if families.block_docs || families.item_rules {
+        suggest_converting_plain_comments(unit.source, findings);
+    }
 }
 
 /// Run the Rust rule families that read function blocks, such as the block rules, closure docs, network security and line rules.
@@ -304,6 +312,7 @@ fn analyse_rust_rules(
 /// `blocks` holds the file's function blocks, or `None` when no family needs them, in which case nothing runs.
 /// `ast` is the syntax tree, also walked for closure items, trait default methods and the template-injection check.
 /// `unit` supplies the file and source, `config` the rule settings and `families` the enabled flags; findings go to `findings`.
+/// Returns unit.
 fn analyse_block_dependent_rust_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -323,6 +332,9 @@ fn analyse_block_dependent_rust_rules(
         analyse_closure_item_docs(unit.file, &closure_items, config, findings);
     }
     if families.block_size || families.block_complexity {
+        if families.block_size {
+            analyse_required_trait_parameters(unit.file, &ast.items, config, findings);
+        }
         let trait_defaults = rust_trait_default_blocks(ast, unit.source);
         analyse_measure_only_blocks(unit.file, &trait_defaults, config, families, findings);
         let const_closures = rust_const_closure_blocks(ast, unit.source);
@@ -333,12 +345,34 @@ fn analyse_block_dependent_rust_rules(
         analyse_unsafe_deserialization(unit.file, blocks, findings);
         analyse_template_injection_xss(unit.file, ast, blocks, findings);
     }
+    if families.block_docs || families.line_rules {
+        analyse_runtime_rules(unit, ast, families, blocks, findings);
+    }
+}
+
+/// Share the runtime code of `unit` across enabled panic-documentation and line checks.
+///
+/// The syntax tree `ast` identifies compile-time initializers, and `blocks` gives each function's body.
+/// Returns unit after appending the results for enabled `families` to `findings`.
+fn analyse_runtime_rules(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    families: EnabledBuiltinFamilies,
+    blocks: &[FunctionBlock],
+    findings: &mut Vec<Finding>,
+) {
+    let source = runtime_panic_source(unit.source, ast);
+    let code = strip_rust_comments_after_string_mask(&strip_rust_string_literals(&source));
+    if families.block_docs {
+        for block in blocks {
+            analyse_missing_panics_section(unit.file, block, &code, findings);
+        }
+    }
     if families.line_rules {
         analyse_line_rules(
-            unit.file,
-            unit.source,
+            unit,
             blocks,
-            unit.external_test_module,
+            source.lines().zip(code.lines()).collect(),
             findings,
         );
     }
@@ -346,8 +380,10 @@ fn analyse_block_dependent_rust_rules(
 
 /// Run the enabled Rust security and modernisation rules that scan the whole file rather than its function blocks.
 ///
-/// `unit` supplies the file and text, `ast` serves the process-command and bind-all-interfaces checks, and `families` gates each check.
+/// `unit` supplies the file and text, `ast` serves the process-command, bind-all-interfaces, timing, JWT and plaintext-transport
+/// checks, and `families` gates each check.
 /// Findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_source_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,
@@ -356,9 +392,6 @@ fn analyse_rust_source_rules(
 ) {
     if families.process_commands {
         analyse_process_commands(unit.file, unit.source, ast, findings);
-    }
-    if families.sql_dynamic_query {
-        analyse_sql_dynamic_query(unit.file, unit.source, findings);
     }
     if families.tls_verification {
         analyse_tls_verification_disabled(unit.file, unit.source, findings);
@@ -372,8 +405,30 @@ fn analyse_rust_source_rules(
     if families.xxe_candidate {
         analyse_xxe_candidate(unit.file, unit.source, findings);
     }
+    analyse_security_rubrics(unit, ast, families, findings);
     if families.modernisation_source {
         analyse_modernisation_rules(unit.file, unit.source, findings);
+    }
+}
+
+/// Run the enabled timing-comparison, JWT verify-bypass and plaintext-transport rules, which read only the syntax tree.
+///
+/// `unit` supplies the file, `ast` is its syntax tree, and `families` gates each rule; findings are appended to `findings`.
+/// Returns unit.
+fn analyse_security_rubrics(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    families: EnabledBuiltinFamilies,
+    findings: &mut Vec<Finding>,
+) {
+    if families.timing_comparison {
+        analyse_timing_safe_comparison(unit.file, ast, findings);
+    }
+    if families.jwt_verification {
+        analyse_jwt_verify_bypass(unit.file, ast, findings);
+    }
+    if families.plaintext_transport {
+        analyse_plaintext_transport_literal(unit.file, ast, findings);
     }
 }
 
@@ -381,6 +436,7 @@ fn analyse_rust_source_rules(
 ///
 /// `unit` supplies the file and source, `ast` is its syntax tree, `config` feeds the naming patterns, and `families` gates each family.
 /// Findings are appended to `findings`.
+/// Returns unit.
 fn analyse_rust_ast_rules(
     unit: &SourceUnit<'_>,
     ast: &syn::File,

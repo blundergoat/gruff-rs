@@ -4,6 +4,8 @@ gruff-rs is designed to run as a deterministic CI quality gate.
 
 ## GitHub Actions
 
+The action downloads a platform archive. Version 0.6.0 has no published archives, so use the [Cargo install](../README.md#install) in CI for that version. The example below shows the inputs for a release with archives.
+
 ```yaml
 name: gruff-rs
 
@@ -152,13 +154,10 @@ Root `.github/workflows/*.yml` and `*.yaml` files are read as workflows. A file
 named exactly `action.yml` or `action.yaml` is read as composite-action metadata
 only when you pass it explicitly, and then gets the step rules that understand
 both syntaxes:
-direct `github.event.*` shell interpolation, remote downloads piped into a
-shell, and third-party `uses:` dependencies without full commit SHAs. Workflow
-permissions, `pull_request_target`, and pull-request secret checks stay
-workflow-only, because action metadata has no trigger or permission contract.
-`ci.github-event-shell-interpolation` and
-`security.github-actions-broad-permissions` are off by default, so they run only
-when a config enables them or `--include-rule` names them.
+remote downloads piped into a shell, and third-party `uses:` dependencies
+without full commit SHAs. Workflow permissions, `pull_request_target`, and
+pull-request secret checks stay workflow-only, because action metadata has no
+trigger or permission contract.
 
 Because config `paths.ignore` binds explicit paths too, a project that ignores
 `.github/**` can still audit those files by passing them with

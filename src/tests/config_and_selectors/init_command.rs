@@ -158,18 +158,14 @@ pub(crate) fn default_config_emits_every_built_in_rule() {
 }
 
 #[test]
-/// Generated config lists every off-by-default rule, the style preferences and the low-sample security rules
-/// (ADR-024), with `enabled: false`.
+/// Generated config lists every off-by-default rule and the style preferences with `enabled: false`; no security rule
+/// is off (workspace ADR-012).
 pub(crate) fn generated_config_disables_opt_in_rules() {
     let generated_config = render_default_config(&rules::builtin_registry(), &[], &BTreeMap::new());
 
     for (rule_id, entry_end) in [
         ("test-quality.unwrap-in-test", "\n  test-quality."),
         ("waste.unnecessary-clone-candidate", "\n  waste."),
-        // These entries end at the next rule's `# Flags ...` description line.
-        ("ci.github-event-shell-interpolation", "\n  #"),
-        ("security.sql-dynamic-query", "\n  #"),
-        ("security.ssrf-candidate", "\n  #"),
     ] {
         let rule_entry = generated_config
             .split(&format!("  {rule_id}:"))

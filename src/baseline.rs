@@ -162,6 +162,7 @@ fn baseline_document(
 ///
 /// `output_path` is where the baseline will be written, and only a file with the default baseline name is checked; `force` skips the check.
 /// Returns success for an absent file or the current schema, or an error directing the caller to migrate or choose another output path.
+/// Returns unit on success.
 fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<(), String> {
     // A caller can choose a distinct destination or use `--force` to opt into replacing a baseline.
     if force || output_path.file_name().and_then(|name| name.to_str()) != Some(DEFAULT_BASELINE) {
@@ -231,6 +232,7 @@ fn load_baseline(path: &Path) -> Result<BaselineData, String> {
 /// `entries` are the parsed rows to check; `raw` is the file's unparsed text, searched for forbidden keys under `occurrences`.
 /// `path` names the file in error messages. An identity must be 16 lowercase hex characters and a count must be positive.
 /// Returns an error for the first violation found; text that does not parse as JSON skips the forbidden-key check.
+/// Returns unit on success.
 fn validate_rows(path: &Path, raw: &str, entries: &[BaselineEntry]) -> Result<(), String> {
     let raw_rows: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let mut identities = BTreeSet::new();
@@ -303,18 +305,21 @@ pub(crate) fn apply_baseline(
     findings: &mut Vec<Finding>,
     declaration_position: &dyn Fn(&Finding) -> usize,
 ) -> Result<BaselineApplication, String> {
-    apply_baseline_with_exclusions(path, findings, declaration_position, &BTreeMap::new())
+    apply_baseline_with_exclusions(path, findings, declaration_position, &BTreeMap::new(), true)
 }
 
 /// Apply a baseline to this run while preserving counts for ordinary findings already removed by `exclude` entries.
 ///
 /// `path` is the baseline to load, `findings` updates in place via `declaration_position`, and `excluded_identities` tracks `exclude` counts.
+/// `count_resolved` is false for a scan of part of the project, whose missing reviewed findings may sit in files it never read.
 /// Returns counts, per-rule deltas, collisions, and entry count, or an error when loading the file or naming identities fails.
+/// With `count_resolved` false, no reviewed row is returned as resolved.
 pub(crate) fn apply_baseline_with_exclusions(
     path: &Path,
     findings: &mut Vec<Finding>,
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
+    count_resolved: bool,
 ) -> Result<BaselineApplication, String> {
     let document = load_baseline(path)?;
     let reviewed: BTreeMap<&str, usize> = document
@@ -329,12 +334,17 @@ pub(crate) fn apply_baseline_with_exclusions(
     let groups = group_by_identity(findings, &identities);
     let statuses = classify(findings, &identities, &groups, &reviewed);
     let counts = count_statuses(&statuses);
-    let resolved = resolved_surplus(
-        document.occurrences.as_deref().unwrap_or(&[]),
-        &groups,
-        &statuses,
-        excluded_identities,
-    );
+    // Only a whole-project scan can tell that a reviewed finding is gone rather than unread.
+    let resolved = if count_resolved {
+        resolved_surplus(
+            document.occurrences.as_deref().unwrap_or(&[]),
+            &groups,
+            &statuses,
+            excluded_identities,
+        )
+    } else {
+        Vec::new()
+    };
     let deltas = rule_deltas(findings, &statuses, &resolved);
     let collisions_by_identity = collided_identities(&groups);
 
@@ -429,6 +439,7 @@ pub(crate) fn migrate_baseline(
 ///
 /// `input_path` is the 0.5 baseline being migrated and `output_path` the destination, which need not exist yet.
 /// Returns an error naming the input when the two resolve to the same path or share an inode.
+/// Returns unit on success.
 fn require_distinct_paths(input_path: &Path, output_path: &Path) -> Result<(), String> {
     let resolved_input = fs::canonicalize(input_path).unwrap_or_else(|_| input_path.to_path_buf());
     let resolved_output =
@@ -881,6 +892,7 @@ pub(crate) struct BaselineResolution {
 ///
 /// `declaration_position` gives each finding's declaration position for identity naming.
 /// `excluded_identities` records how many findings each configured `exclude` entry removed.
+/// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 ///
 /// Returns the resolution, None when no baseline applies, paired with the pre-baseline summary, or the error from the chosen action.
 pub(crate) fn resolve_baseline(
@@ -889,6 +901,7 @@ pub(crate) fn resolve_baseline(
     findings: &mut Vec<Finding>,
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
+    whole_project: bool,
 ) -> Result<(Option<BaselineResolution>, Summary), String> {
     let all_findings_summary = summarize(findings);
     let resolution = resolve_baseline_inner(
@@ -897,6 +910,7 @@ pub(crate) fn resolve_baseline(
         findings,
         declaration_position,
         excluded_identities,
+        whole_project,
     )?;
     Ok((resolution, all_findings_summary))
 }
@@ -904,6 +918,7 @@ pub(crate) fn resolve_baseline(
 /// Carry out the baseline action requested by `options`: generate or migrate a file, apply a baseline, or skip.
 ///
 /// `project_root` anchors relative paths, `declaration_position` ranks same-named declarations, and `excluded_identities` tracks `exclude` counts.
+/// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 /// `findings` is updated in place only when applying a baseline (attaching statuses and removing unchanged findings).
 ///
 /// Returns `Ok(None)` when no baseline runs, `Ok(Some(_))` on generation/application, or `Err` with host paths rewritten to caller-facing names.
@@ -913,6 +928,7 @@ fn resolve_baseline_inner(
     findings: &mut Vec<Finding>,
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
+    whole_project: bool,
 ) -> Result<Option<BaselineResolution>, String> {
     // The user asked to capture the current state, so write a baseline rather than compare against one.
     if let Some(path) = &options.generate_baseline {
@@ -946,6 +962,7 @@ fn resolve_baseline_inner(
         findings,
         declaration_position,
         excluded_identities,
+        whole_project,
     )
     .map_err(|error| baseline_named_as_given(&error, &baseline_path, options))
     .map(Some)
@@ -1058,6 +1075,30 @@ fn write_generated_baseline(
     Ok((migration.entries, migration.sensitive_counted, "migrated"))
 }
 
+/// Unpack a baseline resolution into its report section, its per-rule deltas and the collisions it found.
+///
+/// `resolution` is the baseline outcome, or None when the run produced none.
+/// Returns the report and collisions as given, plus the deltas only when the report is not freshly generated and the list is non-empty.
+/// A None `resolution` returns None for both sections and no collisions.
+pub(crate) fn split_baseline_resolution(
+    resolution: Option<BaselineResolution>,
+) -> (
+    Option<BaselineReport>,
+    Option<Vec<RuleDelta>>,
+    Vec<BaselineCollision>,
+) {
+    let Some(BaselineResolution {
+        report,
+        deltas,
+        collisions,
+    }) = resolution
+    else {
+        return (None, None, Vec::new());
+    };
+    let deltas = (!report.generated && !deltas.is_empty()).then_some(deltas);
+    (Some(report), deltas, collisions)
+}
+
 /// Choose the baseline a run compares against: the `--baseline` file when given, otherwise the default file when it exists.
 ///
 /// `project_root` anchors a relative `--baseline` path and is where the default file is looked for; `options` supplies that path.
@@ -1078,6 +1119,7 @@ fn select_baseline_path(
 ///
 /// `baseline_path` displays under `project_root` with `source` (`explicit` or `default`); `findings` updates via `declaration_position`.
 /// `excluded_identities` preserves counts for findings removed by `exclude` so reviewed baseline rows are not falsely marked resolved.
+/// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 ///
 /// Returns the baseline report, per-rule deltas, and collisions, or an error when reading or applying the baseline fails.
 fn apply_selected_baseline(
@@ -1087,12 +1129,14 @@ fn apply_selected_baseline(
     findings: &mut Vec<Finding>,
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
+    whole_project: bool,
 ) -> Result<BaselineResolution, String> {
     let application = apply_baseline_with_exclusions(
         baseline_path,
         findings,
         declaration_position,
         excluded_identities,
+        whole_project,
     )?;
     Ok(BaselineResolution {
         report: BaselineReport {
@@ -1170,6 +1214,7 @@ fn baseline_display_path(project_root: &Path, path: &Path) -> String {
 /// `history_file` is resolved against `project_root`; `findings`, `config`, and `evaluated_files` feed the recorded count and score.
 /// Each entry also records the current time; a missing, unreadable, or malformed history file starts a new list holding only this entry.
 /// `diagnostics` gains a `history-error` diagnostic when the file cannot be written.
+/// Returns unit.
 pub(crate) fn record_history(
     project_root: &Path,
     history_file: &Path,

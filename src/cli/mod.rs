@@ -128,6 +128,7 @@ impl OutputWriter {
     /// `body` is the text printed with a trailing newline, and `outcome` is the run's result: quiet mode prints `body` only for a failing outcome.
     /// Silent mode prints nothing whatever the outcome.
     /// Panics, as `println!` does, when writing to stdout fails.
+    /// Returns unit.
     pub(crate) fn emit(self, outcome: RunOutcome, body: &str) {
         // Scripts requesting silence receive no standard output even when the scan reports a failure.
         if self.silent {
@@ -143,6 +144,7 @@ impl OutputWriter {
     /// Print output that has no analysis outcome, such as completion scripts or `list-rules`.
     ///
     /// An empty `body` prints a blank line. `--silent` suppresses even this output.
+    /// Returns unit.
     pub(crate) fn emit_unconditional(self, body: &str) {
         // A caller can suppress rule listings even though the command has no finding gate.
         if self.silent {

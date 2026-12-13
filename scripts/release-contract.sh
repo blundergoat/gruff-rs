@@ -147,6 +147,21 @@ sha256_file() {
   printf '%s\n' "${checksum_output%% *}"
 }
 
+# Normalize CRLF line endings before hashing the checked-out target script.
+hash_target_contract() {
+  local line
+
+  if IFS= read -r -d '' line <"$TARGET_CONTRACT"; then
+    fail_release_contract "target contract contains a NUL byte"
+  fi
+  {
+    while IFS= read -r line; do
+      printf '%s\n' "${line%$'\r'}"
+    done
+    printf '%s' "$line"
+  } <"$TARGET_CONTRACT" | sha256_file /dev/stdin
+}
+
 # Report the exact byte size GitHub later exposes for a draft release asset.
 file_size_bytes() {
   local file_path=$1
@@ -297,7 +312,7 @@ resolve_source_context() {
     fail_release_contract "candidate $trigger_commit does not descend from $predecessor_tag ($predecessor_commit)"
   fi
 
-  target_contract_sha256=$(sha256_file "$TARGET_CONTRACT")
+  target_contract_sha256=$(hash_target_contract)
   build_matrix=$(bash "$TARGET_CONTRACT" matrix-json) \
     || fail_release_contract "could not build the release target matrix"
   append_workflow_output "$workflow_output_file" version "$cargo_version"
@@ -397,7 +412,7 @@ write_source_manifest() {
   package_files_sha256=$(sha256_file "$normalized_package_list")
   package_file_count=$(wc -l <"$normalized_package_list")
   package_file_count=${package_file_count//[[:space:]]/}
-  target_contract_sha256=$(sha256_file "$TARGET_CONTRACT")
+  target_contract_sha256=$(hash_target_contract)
   build_matrix_sha256=$(sha256_file "$build_matrix_file")
   {
     printf 'format=gruff-rs-release-source-v1\n'
@@ -493,7 +508,7 @@ verify_source_manifest() {
     || fail_release_contract "source manifest commit does not match this workflow"
   [[ $(manifest_value "$source_manifest" toolchain) == "$expected_toolchain" ]] \
     || fail_release_contract "source manifest toolchain does not match this workflow"
-  [[ $(manifest_value "$source_manifest" target_contract_sha256) == "$(sha256_file "$TARGET_CONTRACT")" ]] \
+  [[ $(manifest_value "$source_manifest" target_contract_sha256) == "$(hash_target_contract)" ]] \
     || fail_release_contract "source manifest target contract does not match the checkout"
   [[ -f $package_list && ! -L $package_list && -f $build_matrix && ! -L $build_matrix ]] \
     || fail_release_contract "source package-list or matrix evidence is missing"
@@ -626,7 +641,7 @@ stage_release_archive() {
   checksum_file=$archive_file.sha256
   printf '%s  %s\n' "$archive_sha256" "$archive_basename" >"$checksum_file"
   identity_file=$output_directory/build-identity-$TARGET.txt
-  target_contract_sha256=$(sha256_file "$TARGET_CONTRACT")
+  target_contract_sha256=$(hash_target_contract)
   {
     printf 'format=gruff-rs-release-build-v1\n'
     printf 'version=%s\n' "$release_version"
@@ -732,32 +747,10 @@ validate_zip_release_archive() {
   local archive_file=$1
   local archive_root=$2
   local binary_name=$3
-  local member_listing_file=$PRIVATE_WORK_DIR/zip-members
-  local member_types_file=$PRIVATE_WORK_DIR/zip-types
-  local verbose_member_line
-  local directory_count=0
-  local file_count=0
 
-  require_release_command unzip
-  require_release_command zipinfo
-  unzip -Z1 "$archive_file" >"$member_listing_file" \
-    || fail_release_contract "could not list ${archive_file##*/}"
-  validate_archive_member_names "$member_listing_file" "$archive_root" "$binary_name"
-  zipinfo -l "$archive_file" >"$member_types_file" \
-    || fail_release_contract "could not inspect ${archive_file##*/} member types"
-  # Only permission rows describe archive members; headers and totals are skipped.
-  while IFS= read -r verbose_member_line || [[ -n $verbose_member_line ]]; do
-    # A permission row exposes whether the stored member is a file, directory, or link.
-    if [[ $verbose_member_line =~ ^[dl-][rwx-]{9}[[:space:]] ]]; then
-      case ${verbose_member_line:0:1} in
-        d) directory_count=$((directory_count + 1)) ;;
-        -) file_count=$((file_count + 1)) ;;
-        *) fail_release_contract "zip archive contains a link or special member" ;;
-      esac
-    fi
-  done <"$member_types_file"
-  [[ $directory_count -eq 1 && $file_count -eq 5 ]] \
-    || fail_release_contract "zip archive member types do not match the release contract"
+  require_release_command python3
+  python3 -I "$SCRIPT_DIR/validate-release-zip.py" "$archive_file" "$archive_root" "$binary_name" \
+    || fail_release_contract "could not verify ${archive_file##*/}"
 }
 
 # Validate one platform archive against its canonical target/member contract.
@@ -803,7 +796,7 @@ verify_build_identity() {
     || fail_release_contract "build identity archive digest does not match"
   [[ $(manifest_value "$identity_file" archive_size) == "$(file_size_bytes "$archive_file")" ]] \
     || fail_release_contract "build identity archive size does not match"
-  [[ $(manifest_value "$identity_file" target_contract_sha256) == "$(sha256_file "$TARGET_CONTRACT")" ]] \
+  [[ $(manifest_value "$identity_file" target_contract_sha256) == "$(hash_target_contract)" ]] \
     || fail_release_contract "build identity target contract does not match"
 }
 
@@ -906,7 +899,7 @@ verify_release_asset_set() {
     printf 'toolchain=%s\n' "$rust_toolchain"
     printf 'previous_tag=%s\n' "$(manifest_value "$source_manifest" previous_tag)"
     printf 'previous_commit=%s\n' "$(manifest_value "$source_manifest" previous_commit)"
-    printf 'target_contract_sha256=%s\n' "$(sha256_file "$TARGET_CONTRACT")"
+    printf 'target_contract_sha256=%s\n' "$(hash_target_contract)"
     printf 'source_manifest_sha256=%s\n' "$(sha256_file "$source_manifest")"
     printf 'package_name=%s\n' "$(manifest_value "$source_manifest" package_name)"
     printf 'package_sha256=%s\n' "$(manifest_value "$source_manifest" package_sha256)"

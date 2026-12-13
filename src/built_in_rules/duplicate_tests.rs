@@ -1,5 +1,8 @@
 //! Same-file test groups whose bodies differ only in eligible literal values (FAMILY-CONTRACT.md section 16).
 //! The default-on detector suggests a labelled table without claiming the cases have identical intent.
+//!
+//! `analyse_duplicate_tests` walks one parsed Rust file and groups its free test functions by module, attributes, signature and body shape.
+//! Each group of three or more becomes one `test-quality.duplicate-test-body` finding at its first test.
 
 use super::*;
 use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
@@ -25,10 +28,9 @@ struct TestMember {
     column: usize,
 }
 
-/// Tests group only when every part matches: the same module declarations, the same ordered non-doc
-/// attributes, the same signature apart from the name, and the same normalized body.
-/// Enclosing module attributes are fixed by the module declarations, so comparing the test's own
-/// attributes compares the whole attribute set section 16 names.
+/// Tests group only when they share module declarations, ordered non-doc attributes, signature apart from the name, and normalized body.
+///
+/// Module declarations fix enclosing module attributes, so comparing the test's own attributes covers the whole set section 16 names.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct GroupKey {
     containers: Vec<String>,
@@ -50,6 +52,7 @@ impl<'ast> Visit<'ast> for TestGroups<'_> {
     ///
     /// `module` is the module declaration; its name extends the qualified-name path used for member names while its items are visited.
     /// Its name with its line and column also forms the container entry, so two same-named modules never share a group.
+    /// Returns unit.
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         // A module is identified by its declaration, so two same-named modules never share a container.
         let start = module.ident.span().start();
@@ -64,6 +67,7 @@ impl<'ast> Visit<'ast> for TestGroups<'_> {
     /// Add a visited free function to its duplicate group when it qualifies as a test, without walking into its body.
     ///
     /// `item` is the function item; `group_key` decides whether it qualifies and `member` records its name and position.
+    /// Returns unit.
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         if let Some(key) = self.group_key(item) {
             let member = self.member(item);
@@ -199,6 +203,8 @@ struct TableLoop(bool);
 
 impl<'ast> Visit<'ast> for TableLoop {
     /// Mark the visited body as holding a table loop when any `for` loop is reached, without visiting inside the loop.
+    ///
+    /// Returns unit.
     fn visit_expr_for_loop(&mut self, _: &'ast syn::ExprForLoop) {
         self.0 = true;
     }
@@ -226,6 +232,7 @@ impl<'ast> Visit<'ast> for NestedItems {
     /// Record the span of an item declared inside a statement, walking into constants and statics instead of recording them.
     ///
     /// `item` is the visited item; a constant or static is searched for items within it, and any other item's span is kept whole.
+    /// Returns unit.
     fn visit_item(&mut self, item: &'ast syn::Item) {
         if matches!(item, syn::Item::Const(_) | syn::Item::Static(_)) {
             syn::visit::visit_item(self, item);
@@ -248,6 +255,7 @@ struct LiteralContext {
 ///
 /// `tokens` is one level of a token stream and `context` says whether its literals stay exact or sit inside a macro body.
 /// Each token's entry is pushed onto `shape`, a group as open and close markers around its contents, and doc attributes are skipped.
+/// Returns unit.
 fn normalize_tokens(tokens: &[TokenTree], context: LiteralContext, shape: &mut Vec<String>) {
     let mut index = 0;
     while index < tokens.len() {
@@ -455,6 +463,7 @@ fn literal_kind(text: &str) -> String {
 ///
 /// `ast` is the parsed file of `unit`, whose source supplies each test's tokens, and one finding per group is appended to `findings`.
 /// Members are ordered by line and column, and groups by their first member's position.
+/// Returns unit.
 pub(crate) fn analyse_duplicate_tests(
     unit: &SourceUnit<'_>,
     ast: &syn::File,

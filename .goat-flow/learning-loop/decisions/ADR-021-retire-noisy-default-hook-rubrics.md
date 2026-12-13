@@ -10,7 +10,7 @@
 
 Gruff runs as a coding-agent hook, so a false positive is not just advisory report noise: it can
 cause an agent to change code that was already correct. The 2026-06-12 external scan of
-`.goat-flow/scratchpad/scan-test-repos/{Handy,RuView,bun,goose,pnpm}` showed two default-on rule
+the Handy, RuView, bun, goose and pnpm scan-test repos showed two default-on rule
 families whose remaining findings require design intent the analyzer cannot see reliably.
 
 `modernisation.public-field` remained high-volume on DTOs, schema mirrors, transport structs, and

@@ -22,6 +22,7 @@ const TEST_CHECKS: &[RegexRule] = &[RegexRule {
 ///
 /// `file` supplies the display path, `block` the function under review and `config` the long-test threshold and severity.
 /// Assertion and unwrap checks see the body with string literals and comments masked; every finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_test_block(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -159,6 +160,7 @@ fn cfg_combinator(predicate: &syn::Meta) -> Option<(String, Vec<syn::Meta>)> {
 ///
 /// `block` must be a test carrying `unpinned_should_panic`; `file` identifies the source file for the finding.
 /// One high-confidence `test-quality.should-panic-without-expected` finding is appended to `findings` when the check fires.
+/// Returns unit.
 pub(crate) fn analyse_should_panic_without_expected(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -194,6 +196,7 @@ pub(crate) fn analyse_should_panic_without_expected(
 /// Report a test marked ignored without a reason, as recorded by the block's `ignore_without_reason` flag.
 ///
 /// `block` is the test under review, `file` identifies its source file, and the advisory finding is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_ignored_test(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -219,6 +222,7 @@ pub(crate) fn analyse_ignored_test(
 /// Nothing is reported when `file` is test infrastructure; `config` supplies the long-test threshold and severity.
 /// `block` is measured from its first assertion onward, or whole when it asserts nothing, counting code lines only.
 /// The finding appended to `findings` carries the measured and total line counts in its metadata.
+/// Returns unit.
 pub(crate) fn analyse_test_size(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -280,6 +284,7 @@ fn long_test_effective_line_count(block: &FunctionBlock) -> usize {
 ///
 /// `searchable_body` is the masked test body that is checked, and `block` and `file` identify the test.
 /// One `test-quality.trivial-assertion` warning is appended to `findings` when the check fires.
+/// Returns unit.
 pub(crate) fn analyse_test_assertions(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -312,6 +317,7 @@ fn test_assertion_regex() -> &'static Regex {
 ///
 /// `searchable_body` is the body with strings and comments masked; a rule is skipped when `is_test_rule_exempt` excuses it.
 /// Each firing rule appends one advisory finding for `block` in `file` to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_test_regex_checks(
     file: &SourceFile,
     block: &FunctionBlock,

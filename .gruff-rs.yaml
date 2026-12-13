@@ -62,6 +62,14 @@ allowlists:
     - ui
     - url
 
+# The reviewed entry below belongs to this repository's own dogfood scan only;
+# `gruff-rs init` does not generate it.
+exclude:
+  - rule: security.unsafe-deserialization
+    paths: ["src/built_in_rules/github_metadata_rules.rs"]
+    message_contains: "YAML deserialization"
+    reason: "`parse_workflow` reads a scanned repository's workflow text into a generic `serde_yaml::Value`, never a typed value, and serde_yaml's recursion and alias-expansion limits bound what a hostile file can cost."
+
 # sensitiveExclusions suppresses reviewed sensitive-data findings, and only
 # those. Each entry names one exact sensitive-data rule id, one project-
 # relative path, an optional symbol, and a required reason; every entry
@@ -165,9 +173,6 @@ rules:
     enabled: true
     threshold: 12
     severity: advisory
-  # Flags GitHub event values interpolated directly into workflow or composite-action shell steps.
-  ci.github-event-shell-interpolation:
-    enabled: false
   # Flags functions with high cognitive complexity.
   complexity.cognitive:
     enabled: true
@@ -234,7 +239,7 @@ rules:
   # Flags projects without a root README file.
   docs.missing-readme:
     enabled: true
-  # Flags public functions returning a value whose rustdoc lacks a Returns description; with `everyCallable`, also documented private and crate-visible functions and impl methods and closures bound to `const` or `static` items, and a `Result`'s success value.
+  # Checks return descriptions for documented callables, including unit and diverging returns by default.
   docs.missing-return-doc:
     enabled: true
     options:
@@ -279,7 +284,7 @@ rules:
     enabled: true
   # Flags workflow-level scoped writes and permissions: write-all grants.
   security.github-actions-broad-permissions:
-    enabled: false
+    enabled: true
   # Flags pull_request_target workflows for manual secret and checkout review.
   security.github-actions-pull-request-target:
     enabled: true
@@ -294,21 +299,27 @@ rules:
     enabled: true
   # Flags all-interface listener literals in executable Rust, including tests and CI helpers.
   security.hardcoded-bind-all-interfaces:
-    enabled: false
+    enabled: true
   # Flags non-cryptographic rand calls inside secret-like generation functions.
   security.insecure-rng-for-secrets:
     enabled: true
-  # Flags process command construction for manual argument validation.
+  # Flags JWT signature checks turned off, and claims decoded without one and used beyond logging in the same function.
+  security.jwt-verify-bypass:
+    enabled: true
+  # Flags http:// URLs naming a remote host in an HTTP request the same function sends.
+  security.plaintext-transport-literal:
+    enabled: true
+  # Flags process commands that run a shell, or a program or arguments a caller chose.
   security.process-command:
-    enabled: false
-  # Flags direct dynamic SQL query arguments such as query(format!(...)).
-  security.sql-dynamic-query:
-    enabled: false
-  # Flags request URLs derived from local input without nearby allow-list evidence.
+    enabled: true
+  # Flags request URLs derived from local input and sent without allow-list or validation evidence in executable Rust.
   security.ssrf-candidate:
-    enabled: false
+    enabled: true
   # Flags HTML/template output that includes request-derived values without local escaping evidence.
   security.template-injection-xss:
+    enabled: true
+  # Flags a computed MAC, or a computed hash beside a secret name, compared with == or !=.
+  security.timing-safe-comparison:
     enabled: true
   # Flags explicit TLS certificate or hostname verification bypasses.
   security.tls-verification-disabled:
@@ -318,7 +329,7 @@ rules:
     enabled: true
   # Flags YAML or binary deserialization of data derived from local input.
   security.unsafe-deserialization:
-    enabled: false
+    enabled: true
   # Flags explicit weak cryptographic primitive imports or constructors for review.
   security.weak-crypto:
     enabled: true

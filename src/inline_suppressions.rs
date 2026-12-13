@@ -2,17 +2,89 @@
 //!
 //! A Rust `allow` or `expect` attribute, or a matching zizmor comment, can suppress a finding without a duplicate Gruff setting.
 //! Attributes apply to the item and enclosing scopes in the same file. Cross-file attributes leave the finding visible.
+//! A `gruff:disable` comment that names a rule ID no built-in or custom rule uses gets a nonfatal warning.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::OnceLock;
 
+use regex::Regex;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, Item, Meta, Token};
 
 use crate::analysis::apply_report_exclusions;
 use crate::config::{Config, DeepScanBudget};
-use crate::report::{Finding, SuppressedFinding, SuppressionSummary};
+use crate::report::{Finding, RunDiagnostic, SuppressedFinding, SuppressionSummary};
+
+/// Warn about each well-formed rule ID in a `gruff:disable` directive comment that names neither a built-in nor a custom rule.
+/// The check only reports; it leaves this port's suppression rules unchanged.
+///
+/// `source` is the Rust file text, `path` its display path, and `config` supplies the custom rule IDs that count as known.
+/// Returns one nonfatal `suppression-unknown-rule` diagnostic per unknown rule ID, at its comment's line.
+/// A file with no directive returns an empty list, and a directive whose ID list has an empty entry is skipped.
+pub(crate) fn unknown_gruff_suppressions(
+    source: &str,
+    path: &str,
+    config: &Config,
+) -> Vec<RunDiagnostic> {
+    static REASON: OnceLock<Regex> = OnceLock::new();
+    static RULE_ID: OnceLock<Regex> = OnceLock::new();
+    let directive = gruff_disable_directive();
+    if !directive.is_match(source) {
+        return Vec::new();
+    }
+    let reason =
+        REASON.get_or_init(|| Regex::new(r"\s+(?:--?|#).*$").expect("literal reason pattern"));
+    let rule_id = RULE_ID.get_or_init(|| {
+        Regex::new(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$").expect("literal ID pattern")
+    });
+    let builtin = crate::rules::builtin_registry_cached();
+    let mut diagnostics = Vec::new();
+    // Mask string literals first so a directive quoted inside a string is not read as a comment.
+    let masked = crate::parser::strip_rust_string_literals(source);
+    for comment in crate::parser::extract_rust_comments(&masked) {
+        // Within a block comment, report a typo on the line containing that directive.
+        for (offset, line) in comment.lines(&masked).enumerate() {
+            let Some(parts) = directive.captures(line) else {
+                continue;
+            };
+            // Drop a trailing reason written after whitespace and `-`, `--` or `#`, leaving the comma-separated IDs.
+            let written_ids = reason.replace(&parts[1], "");
+            let ids = written_ids.split(',').map(str::trim);
+            // A list with an empty entry, such as a bare `=` or a trailing comma, is malformed, so skip this directive line.
+            if ids.clone().any(str::is_empty) {
+                continue;
+            }
+            // One directive can request several rules. Check each ID against the active rule catalogue.
+            for id in ids {
+                // A well-formed ID absent from the built-in and custom rules gets a warning at its source line.
+                if rule_id.is_match(id)
+                    && !builtin.contains(id)
+                    && !config.custom_rules.iter().any(|rule| rule.id == id)
+                {
+                    diagnostics.push(RunDiagnostic {
+                        diagnostic_type: "suppression-unknown-rule".to_string(),
+                        message: format!("Unknown gruff rule ID {id:?} in suppression comment."),
+                        file_path: Some(path.to_string()),
+                        line: Some(comment.line + offset),
+                        invalidates_run: Some(false),
+                    });
+                }
+            }
+        }
+    }
+    diagnostics
+}
+
+/// Return the pattern matching the rule list in a Gruff disable directive.
+fn gruff_disable_directive() -> &'static Regex {
+    static DIRECTIVE: OnceLock<Regex> = OnceLock::new();
+    DIRECTIVE.get_or_init(|| {
+        Regex::new(r"(?i)\bgruff\s*:\s*disable(?:-next|-file)?\s*=([^\r\n]*)")
+            .expect("literal directive pattern")
+    })
+}
 
 /// Reason on each inline audit row; every port publishes these exact words (FAMILY-CONTRACT.md section 13c).
 pub(crate) const INLINE_SUPPRESSION_REASON: &str =
@@ -52,14 +124,23 @@ const ZIZMOR_AUDITS: &[(&str, &str)] = &[
     ),
 ];
 
+/// First and last line of an attributed item, an inline module or the whole file, with the lints it allows.
+pub(crate) type LintScope = (usize, usize, Vec<String>);
+
+/// The lint scopes of each Rust file the analysis read with Rust parsing on, keyed by display path.
+/// A file that did not parse, or that the deep-scan budget skipped, has an empty list.
+pub(crate) type ParsedLintScopes = BTreeMap<String, Vec<LintScope>>;
+
 /// Apply configured exclusions, built-in skips, and inline `allow`/`expect` or zizmor suppressions in audit order.
 ///
 /// `findings` is consumed, `config` supplies exclusion lists and the deep-scan budget, and `project_root` locates files for inline checks.
+/// `parsed_scopes` holds the lint scopes the analysis already read, so those Rust files are not parsed a second time.
 /// Returns kept findings, suppression summaries with inline rows numbered after built-ins, and each suppressed finding paired with its summary.
 pub(crate) fn apply_all_suppressions(
     findings: Vec<Finding>,
     config: &Config,
     project_root: &Path,
+    parsed_scopes: &ParsedLintScopes,
 ) -> (
     Vec<Finding>,
     Vec<SuppressionSummary>,
@@ -67,10 +148,24 @@ pub(crate) fn apply_all_suppressions(
 ) {
     let (findings, mut summaries, mut suppressed) =
         apply_report_exclusions(findings, &config.exclusions, &config.sensitive_exclusions);
-    let (kept, removed) =
-        partition_inline_findings(findings, project_root, &config.deep_scan_budget);
+    let files = InlineFiles {
+        project_root,
+        deep_scan_budget: &config.deep_scan_budget,
+        parsed_scopes,
+    };
+    let (kept, removed) = partition_inline_findings(findings, &files);
     push_inline_rows(removed, &mut summaries, &mut suppressed);
     (kept, summaries, suppressed)
+}
+
+/// Where the inline checks find a file's text and its lint scopes.
+///
+/// `project_root` locates each file, and `deep_scan_budget` bounds which Rust files are parsed for attribute scopes.
+/// `parsed_scopes` holds the scopes the analysis already read; a file it does not name is parsed here.
+struct InlineFiles<'a> {
+    project_root: &'a Path,
+    deep_scan_budget: &'a DeepScanBudget,
+    parsed_scopes: &'a ParsedLintScopes,
 }
 
 /// Findings an attribute or comment covers, grouped by file and rule; a BTreeMap orders them in UTF-8 byte order.
@@ -78,15 +173,14 @@ type InlineFindingsByFileAndRule = BTreeMap<(String, String), Vec<Finding>>;
 
 /// Split findings into the ones the report keeps and the ones an attribute or comment covers.
 ///
-/// `findings` is consumed, `project_root` locates each file holding a mapped finding (read only once),
-/// and `deep_scan_budget` bounds which Rust files are parsed for attribute scopes.
+/// `findings` is consumed, and `files` locates each file holding a mapped finding (read only once) and supplies
+/// the budget and the lint scopes the analysis already read.
 /// Returns the kept findings in their original order and the covered ones grouped by file path and rule id.
 fn partition_inline_findings(
     findings: Vec<Finding>,
-    project_root: &Path,
-    deep_scan_budget: &DeepScanBudget,
+    files: &InlineFiles<'_>,
 ) -> (Vec<Finding>, InlineFindingsByFileAndRule) {
-    let mut files: HashMap<String, FileSuppressions> = HashMap::new();
+    let mut suppressions_by_path: HashMap<String, FileSuppressions> = HashMap::new();
     let mut kept = Vec::new();
     let mut removed = InlineFindingsByFileAndRule::new();
     for finding in findings {
@@ -95,9 +189,9 @@ fn partition_inline_findings(
             kept.push(finding);
             continue;
         }
-        let file = files.entry(finding.file_path.clone()).or_insert_with(|| {
-            FileSuppressions::read(project_root, &finding.file_path, deep_scan_budget)
-        });
+        let file = suppressions_by_path
+            .entry(finding.file_path.clone())
+            .or_insert_with(|| FileSuppressions::read(files, &finding.file_path));
         if file.is_finding_suppressed(&finding) {
             removed
                 .entry((finding.file_path.clone(), finding.rule_id.clone()))
@@ -114,6 +208,7 @@ fn partition_inline_findings(
 ///
 /// `removed` holds the covered findings by file and rule; each row is appended to `summaries` and its findings to `suppressed`.
 /// Row indexes start at the number of existing `summaries` whose source is set and rise in file-then-rule order.
+/// Returns unit.
 fn push_inline_rows(
     removed: InlineFindingsByFileAndRule,
     summaries: &mut Vec<SuppressionSummary>,
@@ -155,23 +250,23 @@ fn is_mapped_rule(rule_id: &str) -> bool {
         || ZIZMOR_AUDITS.iter().any(|(_, rule)| *rule == rule_id)
 }
 
-/// Find local suppression evidence for findings in one file.
+/// Local evidence used to decide whether a finding stays in the report.
 ///
-/// Text lines let the scan inspect a matching comment. Parsed Rust scopes show which lints an attribute covers.
-/// If a scope cannot be read, its finding stays visible.
+/// Text lines support zizmor comments. Parsed Rust scopes show which lints an attribute covers.
+/// A finding stays visible unless one of those sources covers its location and rule.
 struct FileSuppressions {
     lines: Vec<String>,
-    /// First and last line of each attributed item, inline module or the whole file, with the lints it allows.
-    scopes: Vec<(usize, usize, Vec<String>)>,
+    scopes: Vec<LintScope>,
 }
 
 impl FileSuppressions {
-    /// Read and parse one file for local suppressions; unreadable, over-budget, or unparseable files cover nothing.
+    /// Load the text and lint scopes used to check one file's findings.
     ///
-    /// `display_path` is joined onto `project_root`; only `.rs` files within `deep_scan_budget` are parsed for attribute scopes.
-    /// Returns the file's text lines (empty when unreadable or skipped for an over-budget Rust file) and parsed attribute scopes.
-    fn read(project_root: &Path, display_path: &str, deep_scan_budget: &DeepScanBudget) -> Self {
-        let full_path = project_root.join(display_path);
+    /// `files` supplies the root for `display_path`, the parsing budget and any scopes gathered during analysis.
+    /// Returns text lines when readable and scopes from the scan or a budgeted parse. A Rust file over the byte limit supplies neither.
+    fn read(files: &InlineFiles<'_>, display_path: &str) -> Self {
+        let deep_scan_budget = files.deep_scan_budget;
+        let full_path = files.project_root.join(display_path);
         let is_rust = Path::new(display_path)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("rs"));
@@ -190,12 +285,13 @@ impl FileSuppressions {
         let within_budget = !deep_scan_budget.enabled
             || (source.len() <= deep_scan_budget.max_bytes
                 && source.lines().count() <= deep_scan_budget.max_lines);
-        let scopes = if is_rust && within_budget {
-            syn::parse_file(&source)
+        let scopes = match files.parsed_scopes.get(display_path) {
+            // The analysis parsed this file under the same budget, so its scopes stand in for a second parse.
+            Some(scopes) if is_rust => scopes.clone(),
+            None if is_rust && within_budget => crate::project::parse_rust_file(&source)
                 .map(|file| file_scopes(&file))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
         Self {
             lines: source.lines().map(str::to_string).collect(),
@@ -237,7 +333,7 @@ impl FileSuppressions {
 ///
 /// `file` is the parsed source, and its inner `allow` or `expect` lints cover lines 1 through `usize::MAX`.
 /// Returns the whole-file scope first when the file allows a lint, then the item scopes in traversal order; empty when nothing allows a lint.
-fn file_scopes(file: &syn::File) -> Vec<(usize, usize, Vec<String>)> {
+pub(crate) fn file_scopes(file: &syn::File) -> Vec<LintScope> {
     let mut scopes = Vec::new();
     let file_lints = allowed_lints(&file.attrs);
     if !file_lints.is_empty() {
@@ -254,7 +350,8 @@ fn file_scopes(file: &syn::File) -> Vec<(usize, usize, Vec<String>)> {
 ///
 /// `item` is the item to record, and `scopes` gains the line range of it and of each method or nested item whose attributes allow a lint.
 /// Attributes are read on functions, impls, modules, traits, structs, enums, consts, statics and type aliases, and on impl or trait methods.
-fn collect_item_scopes(item: &Item, scopes: &mut Vec<(usize, usize, Vec<String>)>) {
+/// Returns unit.
+fn collect_item_scopes(item: &Item, scopes: &mut Vec<LintScope>) {
     let attrs: &[Attribute] = match item {
         Item::Fn(item) => &item.attrs,
         Item::Impl(item) => &item.attrs,
@@ -302,7 +399,8 @@ fn collect_item_scopes(item: &Item, scopes: &mut Vec<(usize, usize, Vec<String>)
 ///
 /// `block` is the function body whose statements are scanned for nested `syn::Stmt::Item` declarations.
 /// `scopes` receives each attributed nested item's line range in traversal order.
-fn collect_block_item_scopes(block: &syn::Block, scopes: &mut Vec<(usize, usize, Vec<String>)>) {
+/// Returns unit.
+fn collect_block_item_scopes(block: &syn::Block, scopes: &mut Vec<LintScope>) {
     for stmt in &block.stmts {
         // An item declared inside a function body, such as a nested fn, can carry its own suppression attribute.
         if let syn::Stmt::Item(nested) = stmt {
@@ -314,11 +412,8 @@ fn collect_block_item_scopes(block: &syn::Block, scopes: &mut Vec<(usize, usize,
 /// Push the span's lines as a scope when the attributes allow any lint.
 ///
 /// `span` gives the first and last line, `attrs` are the item's attributes, and `scopes` gains the entry only when they allow a lint.
-fn push_scope(
-    span: proc_macro2::Span,
-    attrs: &[Attribute],
-    scopes: &mut Vec<(usize, usize, Vec<String>)>,
-) {
+/// Returns unit.
+fn push_scope(span: proc_macro2::Span, attrs: &[Attribute], scopes: &mut Vec<LintScope>) {
     let lints = allowed_lints(attrs);
     if !lints.is_empty() {
         scopes.push((span.start().line, span.end().line, lints));

@@ -8,6 +8,7 @@ use super::*;
 ///
 /// `unit` supplies the file and its full source, `block` is the parsed function, and `searchable_body` is its body text the rules search.
 /// Blocking-call and lock-across-await findings are appended to `findings`; a `block` that is not async adds nothing.
+/// Returns unit.
 pub(crate) fn analyse_concurrency_block(
     unit: &SourceUnit<'_>,
     block: &FunctionBlock,
@@ -28,6 +29,7 @@ pub(crate) fn analyse_concurrency_block(
 ///
 /// The first path found adds one `concurrency.blocking-call-in-async` warning to `findings`, naming `block` from `file` as async.
 /// A longer path such as `std::fs::read_dir` also matches `std::fs::read`, and no call syntax is checked.
+/// Returns unit.
 pub(crate) fn analyse_async_blocking_calls(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -74,6 +76,7 @@ pub(crate) fn analyse_async_blocking_calls(
 ///
 /// `searchable_body` is the function text scanned line by line, and `unit` also supplies the whole file for struct-field lock evidence.
 /// At most one `concurrency.lock-across-await` finding naming `block` is appended to `findings`.
+/// Returns unit.
 pub(crate) fn analyse_lock_across_await(
     unit: &SourceUnit<'_>,
     block: &FunctionBlock,
@@ -226,10 +229,8 @@ fn receiver_has_local_lock_evidence(function_source: &str, receiver: &str) -> bo
         return false;
     }
 
-    // Both patterns capture the bound name instead of interpolating the receiver, so they compile
-    // once for the process rather than twice per candidate binding. Comparing the captured name is
-    // equivalent to the previous word-bounded interpolation: a longer identifier ending in the
-    // receiver text captures its own full name and fails the equality check.
+    // Both patterns capture the bound name instead of interpolating the receiver, so each regex compiles once per process.
+    // A longer identifier ending in the receiver text captures its own full name, so the equality check rejects it.
     static TYPED_LOCK_RECEIVER_REGEX: OnceLock<Regex> = OnceLock::new();
     static CONSTRUCTED_LOCK_RECEIVER_REGEX: OnceLock<Regex> = OnceLock::new();
     let typed_receiver = static_regex(

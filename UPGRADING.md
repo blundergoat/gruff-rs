@@ -1,12 +1,18 @@
 # Upgrading
 
-`gruff-rs` follows SemVer with one explicit caveat: the `0.6.x` line is
-"mostly stable", which means the surface listed below is locked across `0.6.x`
+`gruff-rs` follows SemVer with one explicit caveat: the `0.7.x` line is
+"mostly stable", which means the surface listed below is locked across `0.7.x`
 releases, but the surrounding edges may evolve.
 
-## What is stable across `0.6.x`
+## Refresh your config after upgrading
 
-These will not change in a `0.6.x` release without a bump to `0.7.0`:
+After upgrading `gruff-rs`, save a copy of `.gruff-rs.yaml` and run `gruff-rs init --force` from the project root. The command keeps `paths.ignore`, `failOn`, `deepScanBudget` and the scalar `minimumSeverity`, and rewrites everything else to the shipped defaults: every `rules` entry, `exclude`, `custom_rules`, `sensitiveExclusions`, `allowlists` and `gate`. Review the config diff and reapply any of those you still need before committing it.
+
+To keep a config as written and only drop what a release retired, run `gruff-rs migrate-config --config <old> --output <new>` instead.
+
+## What is stable across `0.7.x`
+
+These will not change in a `0.7.x` release without a bump to `0.8.0`:
 
 - **Rule ids.** `security.process-command`, `dead-code.unused-private-function`,
   `complexity.cognitive`, etc. Baselines key on these.
@@ -30,6 +36,29 @@ These will not change in a `0.6.x` release without a bump to `0.7.0`:
   closed.
 - **Exit codes.** `0` clean, `1` finding at the `--fail-on` threshold, `2`
   fatal diagnostic (parse error, missing path, etc).
+
+## What changes in `0.7.0`
+
+`0.7.0` keeps every `0.6.0` file format: `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v3`,
+`gruff.hook.v2` and `gruff-rs.config.v1` are unchanged, and a `0.6` baseline loads as it is. The
+changes that can alter a run are:
+
+1. **two rules are removed** — `ci.github-event-shell-interpolation` and `security.sql-dynamic-query`.
+   Naming either in the config, `--include-rule` or `--exclude-rule` exits `2`. See
+   [Rules retired in `0.7.0`](#rules-retired-in-070).
+2. **five security rules run by default again** — `security.github-actions-broad-permissions`,
+   `security.hardcoded-bind-all-interfaces`, `security.process-command`, `security.ssrf-candidate`
+   and `security.unsafe-deserialization`. A baseline made while they were off does not cover their
+   findings, so they count as new.
+3. **three security rules are new and on by default** — `security.timing-safe-comparison`,
+   `security.jwt-verify-bypass` and `security.plaintext-transport-literal`.
+4. **a suppression comment naming an unknown or retired rule warns** — the run reports a
+   `suppression-unknown-rule` diagnostic and still passes, but `hook --fail-on-diagnostics` exits `1`.
+5. **three inputs now stop the run with exit `2`** — a Rust file containing a NUL byte or brackets
+   nested more than 256 levels deep reports a `parse-error`, and `analyse --diff staged` refuses a
+   staged file that also has unstaged edits with a `changed-region` diagnostic.
+
+Turn any rule off with `rules.<id>.enabled: false`. `CHANGELOG.md` lists the narrower rule changes.
 
 ## What changes in `0.6.0`
 
@@ -105,13 +134,13 @@ at a time, so a project using more than one of them moves once. This port's reco
 
 20. **unit and never returns stop asking for a description, and three documentation rules widen by default** — `docs.missing-return-doc` no longer reports a function returning `()` or `!`, which removed 3 findings at the defaults on the 0.6.0 precision measurement's twelve Rust repositories. `docs.missing-param-doc` names every undocumented parameter in one message, and `docs.missing-public-doc` says what the rustdoc should cover. The `everyCallable` option is on by default for the three rules, including in a config written by an earlier `init`, which has no `options` entry; turning it on there added 25,316 `docs.missing-public-doc`, 1,862 `docs.missing-param-doc` and 1,563 `docs.missing-return-doc` findings, taking the total from 25,460 to 54,201, a little over twice as many. Set `rules.<id>.options.everyCallable: false` to keep a rule to public functions. The rest of this entry is in `CHANGELOG.md`.
 21. **remaining `0.6.0` rule-default, severity, and confidence shifts** — All eight formerly-`error` `sensitive-data.*` rules (`api-key-pattern`, `aws-access-key`, `gcp-service-account-key`, `jwt-token`, `phi-pattern`, `pii-test-fixture`, `private-key`, `url-embedded-credentials`) now default to `warning` (override `severity: error` in `.gruff-rs.yaml` to retain `--fail-on error` blocking); `complexity.cyclomatic`, `security.process-command`, `security.unsafe-deserialization`, `security.github-actions-broad-permissions`, and `security.hardcoded-bind-all-interfaces` are off by default (set `enabled: true` to keep them on); `security.*` rules skip test, fixture, and example paths with counted `source: "built-in"` audit rows; ten rules recalibrated confidence against measured precision with catalogue confidence taking precedence on every built-in finding; and `test-quality.duplicate-test-body` is enabled by default (set `enabled: false` to opt out). Full details are in `CHANGELOG.md`.
-22. **building from source requires Rust `1.90`** — `Cargo.toml` sets `rust-version = "1.90"`, so `cargo install gruff-rs --locked --version 0.6.0` fails on Rust `1.89` and earlier. Upgrade your Rust toolchain to `1.90` or newer, or use a prebuilt release binary.
+22. **building from source requires Rust `1.90`** — `Cargo.toml` sets `rust-version = "1.90"`, so `cargo install gruff-rs --locked --version 0.6.0` fails on Rust `1.89` and earlier. To install 0.6.0, upgrade your Rust toolchain to `1.90` or newer.
 
 Each entry above is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
-## What may change in `0.6.x` with deprecation
+## What may change in `0.7.x` with deprecation
 
-These can evolve inside `0.6.x` provided users get at least one minor release
+These can evolve inside `0.7.x` provided users get at least one minor release
 of warning before the change lands:
 
 - **New rules.** Default-on additions ship as new ids. Add `rules.ignore`
@@ -127,19 +156,51 @@ of warning before the change lands:
 
 ## What may change without warning
 
-- **Pre-`0.6.x` behaviour.** Each earlier line had its own "mostly stable" tier.
+- **Pre-`0.7.x` behaviour.** Each earlier line had its own "mostly stable" tier.
   `0.2.0` collected the `0.1.x` breaking changes (analyse-default flip from
   `error` to `advisory`, required config `schemaVersion`, analysis JSON schema
   bump from `gruff.analysis.v1` to `gruff.analysis.v2`, `gruff.summary.v1` to
   `gruff.summary.v2`); `0.4.0` retired two default rules; `0.5.0` removed the
   composite Action's `args` input; `0.6.0` carried the breaks listed under
-  [What changes in `0.6.0`](#what-changes-in-060). Anything that existed only
-  inside an earlier line and is not named under "What is stable across `0.6.x`"
+  [What changes in `0.6.0`](#what-changes-in-060); `0.7.0` removed two rules and
+  turned eight security rules on by default. Anything that existed only
+  inside an earlier line and is not named under "What is stable across `0.7.x`"
   is not covered.
 - **Internal Rust API.** `gruff-rs` is a binary crate; its library symbols are
   `pub(crate)` and intentionally not part of the public surface. Treat
   `gruff-rs` as a CLI, not a library dependency.
 - **Performance.** Wall-clock and RSS will change as rules are added.
+
+## Upgrade workflow (0.6.x → 0.7.0)
+
+1. Read [What changes in `0.7.0`](#what-changes-in-070).
+2. Install the new line:
+
+   ```bash
+   cargo install gruff-rs --locked --version 0.7.0 --root ./.cargo-tools
+   ```
+
+3. If the config names a retired rule, the first scan exits `2` and prints the migration command.
+   Write the upgraded config to a new file so the original stays intact for rollback, review the
+   diff, then move it into place:
+
+   ```bash
+   ./.cargo-tools/bin/gruff-rs migrate-config --config .gruff-rs.yaml --output .gruff-rs.0.7.yaml
+   mv .gruff-rs.yaml .gruff-rs.0.6.yaml && mv .gruff-rs.0.7.yaml .gruff-rs.yaml
+   ```
+
+   `migrate-config` removes the two retired rule IDs and regenerates the YAML, so comments stay
+   only in the original file. Remove either ID from any `--include-rule` or `--exclude-rule` in
+   scripts and CI by hand.
+4. Run `./.cargo-tools/bin/gruff-rs analyse .` and read the new security findings. Fix each one,
+   review it into the baseline with `--generate-baseline`, or turn its rule off with
+   `rules.<id>.enabled: false`.
+5. If a hook or CI job passes `--fail-on-diagnostics`, clear each `suppression-unknown-rule`
+   diagnostic by correcting or deleting the comment it names.
+
+**Retreat path.** Pin the previous line —
+`cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools` — and move the `0.6`
+config back to `.gruff-rs.yaml`. A `0.6` baseline needs no change in either direction.
 
 ## Upgrade workflow (0.5.x → 0.6.0)
 
@@ -297,6 +358,15 @@ without edits. The new surface is opt-in:
    `exclude`, per-rule threshold override, `excludeFromScore` for visibility
    without scoring penalty) over disabling broadly.
 
+## Rules retired in `0.7.0`
+
+Run `gruff-rs migrate-config --config <old> --output <new>` to strip these, or remove their `rules:` blocks and any selector or exclusion entry naming them:
+
+- `ci.github-event-shell-interpolation`
+- `security.sql-dynamic-query`
+
+Both are removed because none of their reviewed findings held up.
+
 ## Rules retired in `0.6.0`
 
 The following rules are retired. Run `gruff-rs migrate-config --config <old> --output <new>` to strip them automatically, or remove their `rules:` blocks and any configured selector or exclusion entries naming them; configuration rejects retired IDs with a migration hint. CLI include and exclude selectors reject retired IDs. Existing baseline entries for those rules resolve.
@@ -321,12 +391,14 @@ All 15 removals land in `0.6.0` because accepted precision measurements put each
 
 ## Opt-in security checks in `0.6.0`
 
+`0.7.0` turns the four checks below, and `security.ssrf-candidate`, on by default again; see [What changes in `0.7.0`](#what-changes-in-070). The rest of this section describes `0.6.0` only.
+
 `security.github-actions-broad-permissions` and `security.hardcoded-bind-all-interfaces` also require explicit opt-in after their bounded repairs. Their blind comparisons retained one and nine findings, all judged right, but fewer than ten is too little evidence to establish the floor. Enable each with `rules.<id>.enabled: true` or `--include-rule <id>` to retain its findings; a severity override alone does not enable it. Detector identities and existing suppression and baseline behavior are unchanged.
 
 `security.process-command` and `security.unsafe-deserialization` no longer run by default because the 0.6.0 precision measurement leaves input provenance unresolved. To retain either check, set `rules.<id>.enabled: true` in your configuration or pass `--include-rule <id>`. A severity setting alone keeps the rule off; `--include-rule` also narrows the scan to selected rules. Both detectors and their IDs remain available. Cyclomatic complexity remains opt-in under its earlier decision.
 
 ## Reporting compatibility regressions
 
-If a `0.6.x` upgrade silently changes a rule id, fingerprint input, exit code,
+If a `0.7.x` upgrade silently changes a rule id, fingerprint input, exit code,
 or JSON/SARIF field declared stable above, open an issue. Those are the
-load-bearing contracts and breaking them inside `0.6.x` is a bug.
+load-bearing contracts and breaking them inside `0.7.x` is a bug.

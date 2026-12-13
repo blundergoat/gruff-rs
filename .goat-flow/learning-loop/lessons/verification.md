@@ -1,7 +1,18 @@
 ---
 category: verification
-last_reviewed: 2026-11-22
+last_reviewed: 2026-12-06
 ---
+
+## Lesson: Check hidden flag names in visible option descriptions
+
+**Created:** 2026-12-06
+**Decision changed:** Check the rendered help for hidden flag names when documenting an option that depends on one.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**Prevention:** Describe the prerequisite in terms the CLI already uses. The visible `--diff` help can explain the unsafe-Git opt-in and direct users to `--diff-patch` for a supplied patch.
+
+Clap hid the opt-in's own option row, but its name appeared in the new description of `--diff`. The option-description check passed. The existing visibility assertion in `src/tests/scenarios/diff/cli.rs` (search: `diff_flags_accept_changed_region_forms`) caught it.
 
 ## Lesson: New Rules Need A Deep Scan Against An External Repo Before Shipping
 
@@ -9,7 +20,7 @@ last_reviewed: 2026-11-22
 
 Calibration fixtures prove a rule fires on the shape it was designed for and stays silent on a controlled negative. They cannot reveal what shapes the rule *also* fires on in real codebases — code idioms the rule author never considered. Before declaring a new default-on rule ready, run it against at least one repository outside the gruff-rs source tree and classify every finding TP/FP by reading the source.
 
-**Concrete example (this repo, 2026-05-24):** Ten new rules landed with passing calibration and a clean dogfood scan on gruff-rs itself (14 total findings, all reviewable). A second scan against a sibling Tauri project (`/home/devgoat/projects/devgoat`) surfaced 130 findings from the same rules, including:
+**Concrete example (this repo, 2026-05-24):** Ten new rules landed with passing calibration and a clean dogfood scan on gruff-rs itself (14 total findings, all reviewable). A second scan against a sibling Tauri project (devgoat) surfaced 130 findings from the same rules, including:
 
 - 30 `security.path-traversal-candidate` findings, ~30% false positives from idioms gruff-rs's own code didn't exercise (hardcoded loop iterators over `["a", "b", "c"]`, sanitised filenames named `safe`, internal `&Path` utility helpers).
 - 66 `docs.missing-param-doc` findings on `#[tauri::command]` functions whose rustdoc described the *action* (user-facing summary) without enumerating params by identifier.
@@ -86,10 +97,10 @@ After tightening a rule to eliminate false positives, a "zero findings on dogfoo
 ## Lesson: Rule Retunes Need Parity Fixtures For Every Detection Path
 **Created:** 2026-06-12
 **What happened:** M02 and M08 were marked technically complete with green focused tests, but review-only scratch repros found two untested shapes: direct `prepare(&format!(...))` did not receive the same fixed-placeholder exemption as bound `let sql = format!(...)`, and inline `PathBuf::from(...).join(user_input)` / `Path::new(...).join(user_input)` were missed after receiver gating.
-**Evidence:** `src/built_in_rules/behavior_rules/tls_sql.rs` (search: `push_direct_sql_dynamic_query_findings`) and `src/built_in_rules/behavior_rules/tls_sql.rs` (search: `dynamic_format_binding_name`) had separate paths with different exemption coverage. ~~`src/built_in_rules/path_traversal_rules.rs` (search: `join_regex`)~~ (gruff-rs `3324dd6`; the rule was retired in 0.6.0, ADR-024) only captured simple receivers before the inline constructor fix.
+**Evidence:** ~~`src/built_in_rules/behavior_rules/tls_sql.rs` (search: `push_direct_sql_dynamic_query_findings`)~~ and ~~`src/built_in_rules/behavior_rules/tls_sql.rs` (search: `dynamic_format_binding_name`)~~ (gruff-rs `4cd0f89`; the rule was deleted in 0.7.0) had separate paths with different exemption coverage. ~~`src/built_in_rules/path_traversal_rules.rs` (search: `join_regex`)~~ (gruff-rs `3324dd6`; the rule was retired in 0.6.0, ADR-024) only captured simple receivers before the inline constructor fix.
 **Prevention:** For every rule retune that mentions multiple detection paths or receiver shapes, add at least one positive and one negative fixture per path before closing the milestone. Re-run the original scratch repros that exposed the review finding, not just the named focused test filter.
 
-**2026-06-14 extension - narrowing for precision silently drops valid shapes.** One review round found four coverage gaps where tightening a rule excluded shapes that still matter, and a clean dogfood/calibration run could not reveal them (a clean repo has no findings to lose - only adversarial review or an external scan carrying those shapes exposes the false negative): the SQL keyword gate (`src/built_in_rules/behavior_rules/tls_sql.rs` search: `fn template_is_flaggable`) dropped non-DML statements (`TRUNCATE`/`MERGE`/`GRANT`); the path-traversal receiver grammar (search: `fn join_regex`) stopped matching accessor-call receivers like `self.root().join(x)`; the export-attribute check (`src/project/items.rs` search: `fn has_export_attr`) missed Rust 2024 `#[unsafe(no_mangle)]` (the attribute path is `unsafe`, with the export ident nested inside); and the non-UTF-8 skip classifier (`src/discovery.rs` search: `fn is_security_relevant_text_path`) did not treat `.github/workflows/*.yml` as security-relevant, so an invalid byte skipped the `security.github-actions-*` rules. When narrowing a gate, grammar, classifier, or attribute matcher, enumerate the shapes you are now EXCLUDING and add a positive fixture for each that must still fire.
+**2026-06-14 extension - narrowing for precision silently drops valid shapes.** One review round found four coverage gaps where tightening a rule excluded shapes that still matter, and a clean dogfood/calibration run could not reveal them (a clean repo has no findings to lose - only adversarial review or an external scan carrying those shapes exposes the false negative): the SQL keyword gate (~~`src/built_in_rules/behavior_rules/tls_sql.rs` search: `fn template_is_flaggable`~~ (gruff-rs `4cd0f89`; the rule was deleted in 0.7.0)) dropped non-DML statements (`TRUNCATE`/`MERGE`/`GRANT`); the path-traversal receiver grammar (search: `fn join_regex`) stopped matching accessor-call receivers like `self.root().join(x)`; the export-attribute check (`src/project/items.rs` search: `fn has_export_attr`) missed Rust 2024 `#[unsafe(no_mangle)]` (the attribute path is `unsafe`, with the export ident nested inside); and the non-UTF-8 skip classifier (`src/discovery.rs` search: `fn is_security_relevant_text_path`) did not treat `.github/workflows/*.yml` as security-relevant, so an invalid byte skipped the `security.github-actions-*` rules. When narrowing a gate, grammar, classifier, or attribute matcher, enumerate the shapes you are now EXCLUDING and add a positive fixture for each that must still fire.
 
 ## Lesson: Shell Wrapper Path Resolution Must Pass Shellcheck
 
@@ -116,6 +127,8 @@ over adding bulky local tables to an already near-threshold function.
 
 **2026-11-22 extension:** A concise rustdoc rewrite dropped three parameter names, and sharing config prompts made `main` cross its line limit.
 Compare Gruff finding identities on the same paths before and after a comment and naming pass. Retain meaningful named contracts as prose gets shorter.
+
+**2026-12-10 extension.** Rust preflight passed the focused rule tests and failed dogfood because the shell-evidence change took `src/built_in_rules/behavior_rules.rs` (search: `fn analyse_process_commands`) to 53 lines against its 50-line limit. The scan loop now calls `ProcessCommandEvidence::for_window` to assemble the evidence. Check the size of the caller when expanding a rule's evidence, even if the added code leaves all rule tests green.
 
 ## Lesson: Calibration Fixes Must Update Fixture Contracts
 
@@ -249,8 +262,8 @@ the full Rust suite does not exercise the analyzer's own source-shape rubric.
 **Created:** 2026-05-23
 **Decision changed:** Run the focused dogfood scan after a rule helper gains branching state, before full preflight.
 **Trigger phase:** VERIFY
-**Incident count:** 2
-**Latest occurrence:** 2026-08-12
+**Incident count:** 3
+**Latest occurrence:** 2026-12-04
 
 Focused behavior tests do not exercise dogfood shape gates. In M55 they missed
 `size.parameter-count` in `src/built_in_rules/behavior_rules.rs` (search:
@@ -259,6 +272,8 @@ Focused behavior tests do not exercise dogfood shape gates. In M55 they missed
 Run `bin/gruff-rs analyse . --format text --no-baseline` after changing a
 stateful rule helper. Prefer a small context or scanner struct, then repeat the
 dogfood gate before closing verification.
+
+**Recurrence 2026-12-04:** M28's unsafe-impl tests passed before the dogfood scan reported 54 code lines against a limit of 50 in `src/built_in_rules/behavior_rules.rs` (search: "fn analyse_safety_line"). The rule now selects the site label and remediation in `unsafe_site`.
 
 ## Lesson: Cargo Test Accepts One Name Filter Before Harness Args
 

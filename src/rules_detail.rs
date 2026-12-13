@@ -157,6 +157,7 @@ fn render_detail_text(definition: &RuleDefinition) -> String {
 ///
 /// `out` receives one aligned line per parameter of `definition` under `Detector parameters:`, plus a trailing blank line.
 /// Nothing is written when the rule declares no detector parameters.
+/// Returns unit.
 fn render_detector_parameters_block(out: &mut String, definition: &RuleDefinition) {
     let parameters = crate::rules::detector_parameters(definition.id);
     // A rule without tunable detector settings prints no parameters section.
@@ -195,6 +196,7 @@ fn render_detector_parameters_block(out: &mut String, definition: &RuleDefinitio
 ///
 /// `out` receives the section and a trailing blank line; nothing is written when `definition` has no options.
 /// Each line shows the option name padded to the longest name, its kind as `list` or `boolean`, and its description.
+/// Returns unit.
 fn render_options_block(out: &mut String, definition: &RuleDefinition) {
     if definition.options.is_empty() {
         return;
@@ -226,6 +228,7 @@ fn render_options_block(out: &mut String, definition: &RuleDefinition) {
 ///
 /// `out` receives a `rules.<id>.options.<name>` line for each option of `definition`.
 /// The `rules.<id>.enabled` line, `paths.ignore` and a blank line follow, so the section is written even for a rule without options.
+/// Returns unit.
 fn render_escape_hatches_block(out: &mut String, definition: &RuleDefinition) {
     out.push_str("Escape hatches:\n");
     for option in definition.options {
@@ -247,6 +250,7 @@ fn render_escape_hatches_block(out: &mut String, definition: &RuleDefinition) {
 ///
 /// `out` receives each shape of `definition` as a dash line with an indented mitigation line, then a blank line.
 /// Nothing is written when the rule lists no false-positive shapes.
+/// Returns unit.
 fn render_false_positive_block(out: &mut String, definition: &RuleDefinition) {
     if definition.false_positive_shapes.is_empty() {
         return;
@@ -262,6 +266,7 @@ fn render_false_positive_block(out: &mut String, definition: &RuleDefinition) {
 /// Append the related-rules section of a rule's text card.
 ///
 /// `out` receives one dash line per related rule id of `definition`, then a blank line; nothing is written when there are none.
+/// Returns unit.
 fn render_related_block(out: &mut String, definition: &RuleDefinition) {
     if definition.related_rules.is_empty() {
         return;

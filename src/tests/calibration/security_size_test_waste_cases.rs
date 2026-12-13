@@ -7,7 +7,7 @@ use super::*;
 /// Builds one positive and one quiet project for each calibrated rule in these families.
 ///
 /// Each case holds a rule ID, a closure that writes under a given root a fixture the rule must flag, and one writing a fixture it must not flag.
-/// Returns one `CalibrationCase` per rule in source order, covering the security, dependency, CI, sensitive-data, size, test-quality and waste rules.
+/// Returns one `CalibrationCase` per rule in source order, covering the security, dependency, sensitive-data, size, test-quality and waste rules.
 pub(crate) fn cases() -> Vec<CalibrationCase> {
     vec![
         // ----- security -----
@@ -44,29 +44,6 @@ pub fn generate_token() {
                     r#"/// Probe.
 pub fn choose_backoff() {
     let _ = rand::thread_rng();
-}
-"#,
-                )
-            }),
-        ),
-        case(
-            "security.sql-dynamic-query",
-            Box::new(|root| {
-                baseline_with_lib(
-                    root,
-                    r#"/// Probe.
-pub fn load(tenant: &str) {
-    let _ = sqlx::query(format!("select * from users_{tenant}"));
-}
-"#,
-                )
-            }),
-            Box::new(|root| {
-                baseline_with_lib(
-                    root,
-                    r#"/// Probe.
-pub fn load(column: &str) {
-    let _ = backend::query(&format!("from df | uniq `{column}` | take 500"));
 }
 "#,
                 )
@@ -176,27 +153,6 @@ gitdep = { git = "https://example.invalid/repo.git", rev = "11111111111111111111
                 )
                 .expect("calibration manifest");
                 write_lib(root, "/// Probe.\npub fn entry() {}\n");
-            }),
-        ),
-        case(
-            "ci.github-event-shell-interpolation",
-            Box::new(|root| {
-                baseline_with_lib(root, "/// Probe.\npub fn entry() {}\n");
-                fs::create_dir_all(root.join(".github/workflows")).expect("workflow dir");
-                fs::write(
-                    root.join(".github/workflows/ci.yml"),
-                    "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.event.pull_request.title }}'\n",
-                )
-                .expect("workflow write");
-            }),
-            Box::new(|root| {
-                baseline_with_lib(root, "/// Probe.\npub fn entry() {}\n");
-                fs::create_dir_all(root.join(".github/workflows")).expect("workflow dir");
-                fs::write(
-                    root.join(".github/workflows/ci.yml"),
-                    "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.ref }}'\n",
-                )
-                .expect("workflow write");
             }),
         ),
         case(
@@ -661,6 +617,50 @@ pub fn entry() {
 /// Returns one `CalibrationCase` per retired rule, holding that rule's historical positive and negative fixture builders.
 pub(crate) fn retired_cases() -> Vec<CalibrationCase> {
     vec![
+        case(
+            "ci.github-event-shell-interpolation",
+            Box::new(|root| {
+                baseline_with_lib(root, "/// Probe.\npub fn entry() {}\n");
+                fs::create_dir_all(root.join(".github/workflows")).expect("workflow dir");
+                fs::write(
+                    root.join(".github/workflows/ci.yml"),
+                    "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.event.pull_request.title }}'\n",
+                )
+                .expect("workflow write");
+            }),
+            Box::new(|root| {
+                baseline_with_lib(root, "/// Probe.\npub fn entry() {}\n");
+                fs::create_dir_all(root.join(".github/workflows")).expect("workflow dir");
+                fs::write(
+                    root.join(".github/workflows/ci.yml"),
+                    "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.ref }}'\n",
+                )
+                .expect("workflow write");
+            }),
+        ),
+        case(
+            "security.sql-dynamic-query",
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    r#"/// Probe.
+pub fn load(tenant: &str) {
+    let _ = sqlx::query(format!("select * from users_{tenant}"));
+}
+"#,
+                )
+            }),
+            Box::new(|root| {
+                baseline_with_lib(
+                    root,
+                    r#"/// Probe.
+pub fn load(column: &str) {
+    let _ = backend::query(&format!("from df | uniq `{column}` | take 500"));
+}
+"#,
+                )
+            }),
+        ),
         case(
             "test-quality.conditional-logic",
             Box::new(|root| {

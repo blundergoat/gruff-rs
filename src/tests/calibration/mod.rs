@@ -1,3 +1,9 @@
+//! Rule calibration tests: each case checks whether a rule fires on its positive sample and on its negative sample.
+//!
+//! The helpers build a skeleton crate (README, `Cargo.toml`, `Cargo.lock`, `src/lib.rs`) and a `.gruff-rs.yaml` that enables one rule.
+//! For rules with advice terms, each finding's remediation must name them and must not suggest `paths.ignore` or raising the limit.
+//! The file also checks that a JSON report carries its schema version.
+
 use super::*;
 
 #[test]
@@ -81,6 +87,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 /// Writes the calibration project skeleton into `root`: a `src/` directory, a README, and a Cargo manifest and lockfile naming `serde`.
 ///
 /// Replaces any of those files that already exist; panics when a directory or file cannot be written.
+/// Returns unit.
 pub(crate) fn calibration_baseline(root: &Path) {
     fs::create_dir_all(root.join("src")).expect("calibration src dir");
     fs::write(root.join("README.md"), "# Calibration\n").expect("calibration readme");
@@ -93,6 +100,7 @@ pub(crate) fn calibration_baseline(root: &Path) {
 /// Writes `content` as `src/lib.rs` under `root`, replacing any existing file.
 ///
 /// The `src/` directory must already exist, as `calibration_baseline` creates it; panics when the write fails.
+/// Returns unit.
 pub(crate) fn write_lib(root: &Path, content: &str) {
     fs::write(root.join("src/lib.rs"), content).expect("calibration lib");
 }
@@ -100,6 +108,7 @@ pub(crate) fn write_lib(root: &Path, content: &str) {
 /// Writes the calibration project skeleton into `root` and then `lib_content` as its `src/lib.rs`.
 ///
 /// Panics when any of those writes fails.
+/// Returns unit.
 pub(crate) fn baseline_with_lib(root: &Path, lib_content: &str) {
     calibration_baseline(root);
     write_lib(root, lib_content);
@@ -150,8 +159,8 @@ pub(crate) fn case(rule_id: &'static str, positive: Setup, negative: Setup) -> C
 /// Analyses the positive and negative projects of `case` in fresh temporary directories, each with a config that enables the case's rule.
 ///
 /// Panics when creating a directory or config fails, a setup panics, an analysis fails, or the positive report fails `assert_m02_advice`.
-/// Returns a pair saying whether the rule fired on the positive project and whether it fired on the negative one.
-pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, bool) {
+/// Returns whether the positive project fired, the quiet project's matching findings and its failing diagnostics.
+pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, Vec<Finding>, Vec<String>) {
     let positive_dir = tempdir().expect("calibration positive tempdir");
     (case.positive)(positive_dir.path());
     write_calibration_config(positive_dir.path(), case.rule_id);
@@ -184,19 +193,31 @@ pub(crate) fn run_calibration_case(case: &CalibrationCase) -> (bool, bool) {
         },
     )
     .expect("calibration negative analysis succeeds");
-    let negative_fired = negative_report
-        .findings
+    let diagnostics = negative_report
+        .diagnostics
         .iter()
-        .any(|finding| finding.rule_id == case.rule_id);
-
-    (positive_fired, negative_fired)
+        .filter(|item| item.is_failure())
+        .map(|item| {
+            format!(
+                "{}: {}: {}",
+                case.rule_id, item.diagnostic_type, item.message
+            )
+        })
+        .collect();
+    let findings = negative_report
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule_id == case.rule_id)
+        .collect();
+    (positive_fired, findings, diagnostics)
 }
 
-/// Keep M02 advice actionable without changing the calibration detection controls.
+/// Check that a rule's findings in a calibration run carry actionable remediation advice.
 ///
 /// For a `rule_id` with a known advice term list, every finding of that rule in `report` must have remediation containing each term.
 /// That remediation must also avoid the text `paths.ignore` and the phrase raise the limit; a missing remediation counts as empty.
 /// Any violation panics, and a `rule_id` with no term list is not checked at all.
+/// Returns unit.
 fn assert_m02_advice(rule_id: &str, report: &AnalysisReport) {
     let advice_terms: &[&str] = match rule_id {
         "modernisation.manual-contains" => &["contains"],
@@ -232,6 +253,7 @@ fn assert_m02_advice(rule_id: &str, report: &AnalysisReport) {
 /// Writes a `.gruff-rs.yaml` into `root` that declares `SCHEMA_VERSION` and enables the rule `rule_id`.
 ///
 /// Replaces any existing config there; panics when the write fails.
+/// Returns unit.
 fn write_calibration_config(root: &Path, rule_id: &str) {
     fs::write(
         root.join(".gruff-rs.yaml"),
@@ -257,6 +279,57 @@ pub(crate) fn calibration_cases() -> Vec<CalibrationCase> {
     cases
 }
 
+/// Returns the quiet findings as rule, source location and message, alongside any invalidating diagnostics.
+fn quiet_failures(findings: Vec<Finding>, mut diagnostics: Vec<String>) -> Vec<String> {
+    for finding in findings {
+        let line = finding
+            .line
+            .map(|value| format!(":{value}"))
+            .unwrap_or_default();
+        diagnostics.push(format!(
+            "{} {}{}: {}",
+            finding.rule_id, finding.file_path, line, finding.message
+        ));
+    }
+    diagnostics
+}
+
+#[test]
+fn calibration_quiet_findings_include_their_location_and_message() {
+    let mut finding = test_finding(
+        "docs.missing-public-doc",
+        "src/lib.rs",
+        7,
+        Severity::Warning,
+        Pillar::Documentation,
+    );
+    finding.message = "Public item lacks documentation".to_string();
+    assert_eq!(
+        quiet_failures(vec![finding], vec!["quiet diagnostic".to_owned()]),
+        [
+            "quiet diagnostic",
+            "docs.missing-public-doc src/lib.rs:7: Public item lacks documentation"
+        ]
+    );
+}
+
+#[test]
+fn calibration_rejects_an_unparsable_quiet_project() {
+    let _guard = analysis_lock();
+    let malformed = case(
+        "docs.missing-public-doc",
+        Box::new(|root| baseline_with_lib(root, "pub fn example() {}\n")),
+        Box::new(|root| baseline_with_lib(root, "pub fn unfinished(\n")),
+    );
+    let (_, _, diagnostics) = run_calibration_case(&malformed);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|line| line.contains("docs.missing-public-doc: parse-error:")),
+        "{diagnostics:?}"
+    );
+}
+
 #[test]
 pub(crate) fn rule_calibration_matrix_covers_every_rule() {
     let _guard = analysis_lock();
@@ -275,22 +348,25 @@ pub(crate) fn rule_calibration_matrix_covers_every_rule() {
 
     let mut report_lines: Vec<String> = Vec::new();
     let mut missing_positive: Vec<&str> = Vec::new();
-    let mut leaked_negative: Vec<&str> = Vec::new();
+    let mut leaked_negative: Vec<String> = Vec::new();
 
     for case in &cases {
-        let (positive_fired, negative_fired) = run_calibration_case(case);
+        let (positive_fired, quiet, diagnostics) = run_calibration_case(case);
+        let failures = quiet_failures(quiet, diagnostics);
         report_lines.push(format!(
             "{rule}: positive={positive} negative={negative}",
             rule = case.rule_id,
             positive = if positive_fired { "FIRES" } else { "MISS" },
-            negative = if negative_fired { "FIRES" } else { "silent" },
+            negative = if failures.is_empty() {
+                "silent".to_owned()
+            } else {
+                failures.join("\n")
+            },
         ));
         if !positive_fired {
             missing_positive.push(case.rule_id);
         }
-        if negative_fired {
-            leaked_negative.push(case.rule_id);
-        }
+        leaked_negative.extend(failures);
     }
 
     eprintln!("\n=== Calibration matrix ===");
@@ -322,6 +398,8 @@ pub(crate) fn rule_calibration_matrix_covers_every_rule() {
 #[test]
 pub(crate) fn m02_retired_rules_have_no_native_emitters() {
     let retired = [
+        "ci.github-event-shell-interpolation",
+        "security.sql-dynamic-query",
         "docs.stale-todo",
         "modernisation.manual-is-empty",
         "naming.boolean-prefix",
@@ -357,15 +435,22 @@ pub(crate) fn m02_retired_rules_have_no_native_emitters() {
             let error = load_config(dir.path(), &default_test_options())
                 .expect_err("retired rule config must be rejected");
             assert!(error.contains(case.rule_id), "{error}");
-            let source = fs::read_to_string(dir.path().join("src/lib.rs")).expect("fixture source");
+            let is_rust = case.rule_id != "ci.github-event-shell-interpolation";
+            let path = if is_rust {
+                "src/lib.rs"
+            } else {
+                ".github/workflows/ci.yml"
+            };
+            let absolute_path = dir.path().join(path);
+            let source = fs::read_to_string(&absolute_path).expect("fixture source");
             let parsed = crate::source::ParsedSource {
                 file: crate::source::SourceFile {
-                    absolute_path: dir.path().join("src/lib.rs"),
-                    display_path: "src/lib.rs".to_string(),
-                    is_rust: true,
+                    absolute_path,
+                    display_path: path.to_string(),
+                    is_rust,
                     origin: crate::source::SourceOrigin::ExplicitFile,
                 },
-                rust_ast: Some(syn::parse_file(&source).expect("fixture parses")),
+                rust_ast: is_rust.then(|| syn::parse_file(&source).expect("fixture parses")),
                 source,
                 bounded_deep_scan: false,
                 diagnostics: Vec::new(),

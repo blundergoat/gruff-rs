@@ -143,6 +143,8 @@ pub(crate) struct Finding {
     pub(crate) file_path: String,
     pub(crate) line: Option<usize>,
     pub(crate) end_line: Option<usize>,
+    // Disjoint operation spans for hunk selection only. The public location and identity stay unchanged.
+    pub(crate) hunk_spans: Option<Box<[(usize, usize)]>>,
     pub(crate) column: Option<usize>,
     pub(crate) severity: Severity,
     pub(crate) pillar: Pillar,
@@ -246,6 +248,7 @@ impl Finding {
             file_path,
             line,
             end_line: None,
+            hunk_spans: None,
             column: None,
             severity,
             pillar,

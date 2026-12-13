@@ -408,15 +408,6 @@ pub fn tls() {
 }
 "#,
     );
-    // The CI rule is off by default (ADR-024), so the guard enables it the way a project would.
-    enable_builtin_rule(dir.path(), "ci.github-event-shell-interpolation");
-    fs::create_dir_all(dir.path().join(".github/workflows")).expect("workflow dir");
-    fs::write(
-        dir.path().join(".github/workflows/ci.yml"),
-        "name: ci\njobs:\n  test:\n    steps:\n      - run: echo '${{ github.event.pull_request.title }}'\n      - run: echo '${{ github.ref }}'\n",
-    )
-    .expect("workflow write");
-
     let report = run_project_analysis(
         dir.path(),
         AnalysisOptions {
@@ -433,22 +424,11 @@ pub fn tls() {
         .iter()
         .filter(|finding| finding.rule_id == "security.tls-verification-disabled")
         .count();
-    let ci_count = report
-        .findings
-        .iter()
-        .filter(|finding| finding.rule_id == "ci.github-event-shell-interpolation")
-        .count();
 
     assert_eq!(
         tls_count,
         1,
         "TLS guard count drifted: {:?}",
-        rule_ids(&report)
-    );
-    assert_eq!(
-        ci_count,
-        1,
-        "CI interpolation guard count drifted: {:?}",
         rule_ids(&report)
     );
 }
@@ -463,9 +443,7 @@ pub(crate) fn calibration_narrow_security_rules_have_false_positive_guards() {
 use sha2::Sha256;
 
 /// Probe.
-pub fn entry(tenant: &str) {
-    let _dynamic = sqlx::query(format!("select * from users_{tenant}"));
-    let _static = sqlx::query("select * from users");
+pub fn entry() {
     let _weak = Md5::new();
     let _strong = Sha256::new();
     let _http_credential = "https://user:secret123@payments.acme.co/path";
@@ -475,9 +453,6 @@ pub fn entry(tenant: &str) {
 }
 "#,
     );
-
-    // Dynamic SQL is off by default (ADR-024), so the guard enables it the way a project would.
-    enable_builtin_rule(dir.path(), "security.sql-dynamic-query");
 
     let report = run_project_analysis(
         dir.path(),
@@ -490,11 +465,6 @@ pub fn entry(tenant: &str) {
     )
     .expect("analysis succeeds");
 
-    let sql_count = report
-        .findings
-        .iter()
-        .filter(|finding| finding.rule_id == "security.sql-dynamic-query")
-        .count();
     let weak_crypto_count = report
         .findings
         .iter()
@@ -506,12 +476,6 @@ pub fn entry(tenant: &str) {
         .filter(|finding| finding.rule_id == "sensitive-data.url-embedded-credentials")
         .count();
 
-    assert_eq!(
-        sql_count,
-        1,
-        "SQL dynamic-query guard count drifted: {:?}",
-        rule_ids(&report)
-    );
     assert_eq!(
         weak_crypto_count,
         1,

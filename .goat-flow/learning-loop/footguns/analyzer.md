@@ -1,13 +1,13 @@
 ---
 category: analyzer
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-13
 ---
 
 ## Footgun: Cross-File Dead-Code Signal Breaks Under Partial Discovery
 
 **Status:** active | **Created:** 2026-06-11 | **Evidence:** ACTUAL_MEASURED
 
-`src/analyse_project/dead_code.rs` (search: `analyse_project_dead_code_rules`) decides whether a private item is referenced by asking `ProjectContext` for the discovered identifier count. `src/analysis.rs` (search: `build_project_context(project_root, &parsed_sources`) builds that context from the parsed source set after discovery and diff file selection, so narrow path runs and file-based diff modes can otherwise turn a real sibling reference into a false unused-candidate finding.
+`src/analyse_project/dead_code.rs` (search: `analyse_project_dead_code_rules`) decides whether a private item is referenced by asking `ProjectContext` for the discovered identifier count. `src/analysis_workers.rs` (search: `build_project_context(project_root, parts, coverage)`) builds that context from the parsed files' index parts after discovery and diff file selection, so narrow path runs and file-based diff modes can otherwise turn a real sibling reference into a false unused-candidate finding.
 
 The concrete trap is a two-file crate where `src/lib.rs` declares `fn helper_used_by_child()` and `src/child.rs` calls `crate::helper_used_by_child()`: whole-project analysis is clean, but a partial context containing only `src/lib.rs` cannot see the sibling call. Because `src/report_identity.rs` (search: `_ if symbol.is_some() => FindingScope::Symbol`) scopes the finding as symbol-level, the hook changed-region filter would not drop it as file/project scope noise.
 
@@ -25,6 +25,16 @@ produced Rust ASTs and marks any missing selected input incomplete. Keep the
 `read-error` fatal and separately emit partial-context suppression. Regression:
 `src/tests/project_tests/dead_code_coverage.rs` (search:
 `dead_code_partial_context_suppresses_candidate_when_rust_read_fails`).
+
+**2026-12-04** With both cross-crate rules off, `src/analysis.rs` (search:
+`if !needs_universe`) treats a single file as the Rust universe. A partial
+scan then falsely resolved reviewed rows. See `src/tests/scenarios/stable_identity.rs`
+(search: `partial_scan_reports_no_reviewed_row_resolved`).
+
+**2026-12-13** A skipped root link or a diff omitting only a workflow also
+caused false resolutions. Require a successful root walk in `src/discovery.rs`
+and retain all inputs in `src/changed_region.rs` (search: `complete_root`).
+Replay `partial_root_link` and `partial_workflow_diff` in `src/tests/scenarios/discovery.rs`.
 
 ## Footgun: Enriched Rule Definitions Require A `related` Arm
 
@@ -103,9 +113,9 @@ The non-obvious failure mode is testing multi-secret JSON on one physical line a
 
 **Status:** active | **Created:** 2026-05-23 | **Evidence:** OBSERVED
 
-`src/built_in_rules/github_metadata_rules.rs` (search: `fn analyse_ci_github_event_shell_interpolation`) scans GitHub Actions YAML as deterministic text, not with a YAML parser. Workflow shell steps commonly appear as list-item mappings (`- run: ...`), not only as bare `run:` keys, so key-oriented string checks can miss the most common positive shape.
+`src/built_in_rules/github_metadata_rules.rs` (search: `fn analyse_github_actions_rules`) scans GitHub Actions YAML as deterministic text, not with a YAML parser. Workflow shell steps commonly appear as list-item mappings (`- run: ...`), not only as bare `run:` keys, so key-oriented string checks can miss the most common positive shape.
 
-M54 calibration first caught this as `ci.github-event-shell-interpolation: positive=MISS negative=silent`. Regression coverage now lives in `src/tests/calibration/security_size_test_waste_cases.rs` (search: `ci.github-event-shell-interpolation`) and `src/tests/scenarios/calibration_extras.rs` (search: `calibration_security_rubric_improvements_have_false_positive_guards`). When adding workflow text rules without a YAML parser, include both `run:` and `- run:` positive/negative fixtures, plus a block scalar case if continuation lines matter.
+M54 calibration first caught this as `ci.github-event-shell-interpolation: positive=MISS negative=silent`; that rule was deleted in 0.7.0. `- run:` coverage now lives in `src/tests/rule_behaviours/release_noise_guards.rs` (search: `github_actions_directory_discovery_keeps_action_metadata_out_of_scope`). When adding workflow text rules without a YAML parser, include both `run:` and `- run:` positive/negative fixtures, plus a block scalar case if continuation lines matter.
 
 2026-06-05 extension: event detection has the same YAML-shape trap. `src/built_in_rules/github_metadata_rules.rs` (search: `fn workflow_event_in_scalar`, then the retired line matcher it replaced) originally matched `on: [pull_request]`, mapping keys (`on:\n  pull_request:`), and list items, but missed scalar events (`on: pull_request` / `on: pull_request_target`). That made `security.github-actions-secrets-in-pr` and `security.github-actions-pull-request-target` silent for a common valid workflow form. Regression coverage: `src/tests/rule_behaviours/release_noise_guards.rs` (search: `github_actions_security_events_accept_scalar_on_values`).
 
@@ -231,6 +241,23 @@ run a compiling focused test immediately after the move.
 
 Regression coverage: this footgun re-fires every time the catalogue grows and a new rule file lands. No dedicated regression test — dogfood scan catches it.
 
+## Footgun: Reparsing Text Derived From A Rust File Skips Its Nesting Guard
+
+**Status:** active | **Created:** 2026-12-03 | **Evidence:** OBSERVED
+**Decision changed:** Parse Rust text a rule builds from part of a file with `crate::project::parse_rust_fragment`, never with bare `syn::parse_str` or any other syn parser, and read it as tokens when a token check is enough.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`parse_rust_file` in `src/project/mod.rs` (search: `const MAX_RUST_BRACKET_NESTING`) refuses a file whose brackets nest more than 256 deep, because syn's parser recurses once per level. It measures only the file's own tokens.
+
+Text a rule derives is a new token stream. `body_without_doc_comments` in `src/built_in_rules/rustdoc_parsing.rs` drops every line that starts with `//`, even inside a block comment. Block comments nest, so dropping a `// /*` line can expose brackets the comment hid. A crafted file with 100,000 such brackets aborted the whole scan through `own_signature` in `src/built_in_rules/docs_rules.rs`, even on the 64 MiB analysis thread.
+
+`own_signature` now uses `parse_rust_fragment`. `is_parseable_rust` in `src/built_in_rules/comment_item_and_blocks.rs` stays bounded by `is_snippet`'s caps (search: `const MAX_SNIPPET_BYTES`).
+
+The trap recurred on 2026-12-12: `multiline_attribute_start` in `src/built_in_rules/safety_rationale.rs` joined the lines above an `unsafe` block and ran `syn::Attribute::parse_outer` on them. Those lines can sit inside a block comment, so 30,000 commented brackets aborted the scan. It now lexes the lines and accepts exactly `#` plus one bracket group. The bracket guard does not bound an operator chain such as `!!!!x`, which recurses in syn without brackets.
+
+Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`) and (search: `fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis`), and `src/tests/rule_behaviours/safety_rationale_guards.rs` (search: `fn nearby_safety_rationale_tells_comment_text_from_a_multiline_attribute`).
+
 ## Resolved Entries
 
 ## Footgun: Complexity Scanners Count Control-Flow Keywords In Comments
@@ -238,7 +265,7 @@ Regression coverage: this footgun re-fires every time the catalogue grows and a 
 **Status:** resolved | **Created:** 2026-05-30 | **Resolved:** 2026-07-13 | **Evidence:** ACTUAL_MEASURED
 **hallucination-risk:** high
 **Symptoms:** Control-flow words inside Rust comments inflated cyclomatic and NPath measurements, so well-documented functions could receive complexity findings for decisions they did not contain.
-**Why it happened:** `analyse_block_complexity` originally consumed the string-masked `searchable_body` without removing comments. The stale entry also pointed at `.goat-flow/decisions/ADR-015-mission-agent-code-governance.md` instead of the live `.goat-flow/learning-loop/decisions/ADR-015-mission-agent-code-governance.md` decision.
+**Why it happened:** `analyse_block_complexity` originally consumed the string-masked `searchable_body` without removing comments. The stale entry also pointed at ADR-015's path from before the learning-loop move instead of the live `.goat-flow/learning-loop/decisions/ADR-015-mission-agent-code-governance.md` decision.
 **Resolution:** `src/built_in_rules/syntax_complexity.rs` (search: `pub(crate) fn syntax_complexity`) counts cyclomatic, nesting, and cognitive complexity on the parsed `syn` block, which holds no comments; this replaced the comment-masked text body on 2026-10-09 (precision-floor M14). `src/tests/rule_behaviours/mission_retune_guards.rs` (search: `complexity_rules_ignore_comment_keywords_and_question_marks`) proves comment-only keywords stay silent. `complexity.npath` was separately removed under ADR-016.
 **Prevention:** Keep every complexity metric on the syntax tree, and retain the comment-keyword regression whenever the complexity visitor changes.
 

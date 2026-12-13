@@ -46,6 +46,7 @@ struct ComplexityCounter {
 
 impl ComplexityCounter {
     /// Count one control structure at the current nesting level; a match arm's body pays no penalty for its match.
+    /// Returns unit.
     fn count_structure(&mut self) {
         self.decisions += 1;
         self.cognitive += 1 + self.depth - self.arm_levels;
@@ -55,6 +56,7 @@ impl ComplexityCounter {
     ///
     /// `visit_inside` runs on `&mut Self` with the depth raised by one, and the depth is restored after it returns.
     /// Reaching a new deepest level updates `max_depth`, which keeps that maximum after the call.
+    /// Returns unit.
     fn nested<F: FnOnce(&mut Self)>(&mut self, visit_inside: F) {
         self.depth += 1;
         self.max_depth = self.max_depth.max(self.depth);
@@ -67,6 +69,7 @@ impl ComplexityCounter {
     ///
     /// `node` is the `if` to count, and `is_else_if` is true when it follows an `else`.
     /// Its condition is visited at the current depth, while its then branch and a final `else` block are visited one level deeper.
+    /// Returns unit.
     fn visit_if_chain(&mut self, node: &syn::ExprIf, is_else_if: bool) {
         if is_else_if || is_early_exit_guard(node) {
             self.decisions += 1;
@@ -89,6 +92,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     /// Counts an `if` that heads a chain, together with every `else if` after it.
     ///
     /// `node` is that `if`, handed to `visit_if_chain` as the head rather than an `else if`.
+    /// Returns unit.
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
         self.visit_if_chain(node, false);
     }
@@ -97,6 +101,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     ///
     /// `node` is the `match`; its scrutinee is visited at the current depth and its arms one level deeper.
     /// Structures inside an arm pay no extra cognitive penalty for this match's level.
+    /// Returns unit.
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
         self.count_structure();
         self.visit_expr(&node.expr);
@@ -114,6 +119,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     /// Counts a `for` loop as one control structure at the current nesting level.
     ///
     /// `node` is the loop; its iterated expression is visited at the current depth and its body one level deeper.
+    /// Returns unit.
     fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
         self.count_structure();
         self.visit_expr(&node.expr);
@@ -123,6 +129,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     /// Counts a `while` loop as one control structure at the current nesting level.
     ///
     /// `node` is the loop; its condition is visited at the current depth and its body one level deeper.
+    /// Returns unit.
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
         self.count_structure();
         self.visit_expr(&node.cond);
@@ -132,6 +139,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     /// Counts a bare `loop` as one control structure at the current nesting level.
     ///
     /// `node` is the loop, whose body is visited one level deeper.
+    /// Returns unit.
     fn visit_expr_loop(&mut self, node: &'ast syn::ExprLoop) {
         self.count_structure();
         self.nested(|counter| counter.visit_block(&node.body));
@@ -140,6 +148,7 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
     /// Counts each short-circuit `&&` or `||` as one decision and one cognitive point.
     ///
     /// `node` is the binary expression; other operators add nothing, and both operands are walked either way.
+    /// Returns unit.
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
         // Only the short-circuit operators are decisions; a closure's `||` is an `ExprClosure`, never reached here.
         if matches!(node.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
