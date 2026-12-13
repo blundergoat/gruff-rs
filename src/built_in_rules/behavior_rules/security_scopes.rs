@@ -187,9 +187,16 @@ pub(super) struct ScopeValues<'a> {
 impl<'a> ScopeValues<'a> {
     /// Return an index of the `scope`'s visible locals, starting with its parameters.
     pub(super) fn of(scope: &FnScope<'a>) -> Self {
+        Self::with_mutating_methods(scope, &[])
+    }
+
+    /// Return the local values in `scope`, treating calls to `mutating_methods` as writes to their receivers.
+    /// Each rule supplies its own list because syntax alone doesn't tell us how a method borrows `self`.
+    pub(super) fn with_mutating_methods(scope: &FnScope<'a>, mutating_methods: &'a [&str]) -> Self {
         let mut collector = ValueCollector {
             uses: BTreeMap::new(),
             frames: vec![BTreeMap::new()],
+            mutating_methods,
         };
         for name in &scope.parameters {
             // The caller supplies parameter values. Use a synthetic write position to identify the incoming binding.
@@ -225,6 +232,7 @@ fn position(span: proc_macro2::Span) -> (usize, usize) {
 struct ValueCollector<'a> {
     uses: BTreeMap<(usize, usize), Binding<'a>>,
     frames: Vec<BTreeMap<String, Binding<'a>>>,
+    mutating_methods: &'a [&'a str],
 }
 
 impl<'a> ValueCollector<'a> {
@@ -298,6 +306,24 @@ impl<'a> ValueCollector<'a> {
         };
         for name in pattern_names(pattern) {
             self.bind(name, position(pattern.span()), part);
+        }
+    }
+
+    /// Return the local name that `call` mutates, looking through parentheses and explicit mutable borrows.
+    /// Other methods and receivers such as fields have no matching local write.
+    fn mutated_receiver(&self, call: &syn::ExprMethodCall) -> Option<String> {
+        let method = &call.method;
+        if !self.mutating_methods.iter().any(|&name| method == name) {
+            return None;
+        }
+        let mut receiver = call.receiver.as_ref();
+        loop {
+            receiver = match receiver {
+                syn::Expr::Paren(inner) => &inner.expr,
+                syn::Expr::Group(inner) => &inner.expr,
+                syn::Expr::Reference(inner) if inner.mutability.is_some() => &inner.expr,
+                _ => return single_ident(receiver),
+            };
         }
     }
 
@@ -490,10 +516,13 @@ impl<'ast> Visit<'ast> for ValueCollector<'ast> {
         }
     }
 
-    /// Record mutable outputs after reading a method call's inputs.
-    /// Returns unit after updating locals passed mutably to `call`.
+    /// Read the inputs of `call` before recording writes to its receiver and explicit mutable arguments.
+    /// Returns unit.
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         syn::visit::visit_expr_method_call(self, call);
+        if let Some(name) = self.mutated_receiver(call) {
+            self.assign(name, position(call.method.span()), LocalValue::Unknown);
+        }
         for arg in &call.args {
             self.record_mutation(arg, call.method == "hash_password_into");
         }

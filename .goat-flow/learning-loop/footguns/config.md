@@ -1,6 +1,6 @@
 ---
 category: config
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-13
 ---
 
 ## Footgun: Stripping `paths.ignore` Defaults From `.gruff-rs.yaml`
@@ -127,3 +127,13 @@ Shared helpers make it easy to leak config-file instructions onto CLI flag error
 **Prevention:** Keep `ancestor.join(".git").symlink_metadata().is_ok()` beside `Cargo.toml` and `.gruff-rs.yaml` in `src/command_setup.rs` (search: `fn project_root_from_targets`). Never swap `symlink_metadata` for `exists`, because `exists` follows symlinks on untrusted source trees and fails open on dangling worktree or submodule `.git` links. Whenever scanning a repository rooted below another workspace, assert `score.evaluatedFiles > 0` instead of trusting exit code zero.
 
 Polyglot and nested-Rust repositories (such as Tauri apps with `src-tauri/Cargo.toml` or monorepos with `v2/Cargo.toml`) have `.git` at the repo root and no top-level `Cargo.toml` or `.gruff-rs.yaml`. When `project_root_from_targets` checked only `Cargo.toml` and `.gruff-rs.yaml`, scanning `Handy` and `RuView` inside a gitignored parent folder walked past `.git` into `gruff-rs`, applied the parent `.gitignore`, and exited zero with zero evaluated files (`Composite: n/a`). Guarded by `src/tests/scenarios/stable_identity.rs` (search: `project_root_stops_at_git_boundary_for_nested_repos`) and `tests/cli_regressions.rs` (search: `nested_git_repo_under_ignored_parent_dir_scans_its_own_sources`).
+
+## Footgun: A Project Marker Above TMPDIR Can Expand A CLI Test Scan
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Check the temporary directory and its ancestors for project markers when a tiny CLI test scans for minutes.
+**Trigger phase:** VERIFY
+
+**Prevention:** Choose a writable `TMPDIR` outside any tree marked by `.git`, `Cargo.toml` or `.gruff-rs.yaml`. Leave existing markers alone. Even with `--no-config`, `src/command_setup.rs` (search: `fn project_root_from_targets`) walks up from a markerless test project. Coverage checks in `src/analysis.rs` (search: `fn discover_project_rust_universe`) can then walk that entire root.
+
+With `/tmp/.git` present, the migration and parse-error cases in `tests/cli_regressions.rs` (search: `fn migration_handles_flow_mappings_and_refuses_existing_outputs`) were still running after 60 seconds. After stopping those scans and checking the alternate directory, `TMPDIR=/var/tmp cargo test --test cli_regressions --quiet` completed all 17 cases in 0.51 seconds.

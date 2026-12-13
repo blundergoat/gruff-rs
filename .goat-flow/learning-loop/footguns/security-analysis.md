@@ -1,6 +1,6 @@
 ---
 category: security-analysis
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 ---
 
 ## Footgun: Candidate Security Rules Must Recognise Idiomatic Defence Patterns
@@ -102,6 +102,26 @@ When hardening any subprocess against an untrusted tree, enumerate the ways the 
 **Prevention:** Do not assume every `let x = ...lock()...;` line binds a live lock guard in `src/built_in_rules/concurrency_rules.rs` (search: `fn find_lock_guard_held_across_await`). A leading unary `*` copies out the inner value and drops the guard at the semicolon, and `.lock().await` / `.read().await` / `.write().await` already acquires an async-aware lock, so `lock_across_await_finding` (search: `fn lock_across_await_finding`) must not advise *"or use an async-aware lock"* on those sites.
 
 Measured on `goose` during the `0.6.0` corpus audit (2026-11-24): `let goose_mode = *self.current_goose_mode.lock().await;` produced three confirmed false positives (`agent.rs` and `reply_parts.rs`), and at least 29 of 31 warnings targeted `.lock().await` / `.read().await` / `.write().await` calls while advising the developer to switch to an async-aware lock.
+
+## Footgun: JWT Verification Depends On Token Contents Across Receiver Calls
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Check receiver writes as well as assignments before treating two token reads as equivalent.
+**Trigger phase:** READ
+
+**Prevention:** List content-changing methods in `src/built_in_rules/behavior_rules/jwt_verification.rs` (search: `const TOKEN_MUTATORS`). Pair changes with a read-only call, a capacity change and a shadowed local. Other rules use the same scope collector and need their own evidence for which methods change a value.
+
+At `a45a44e`, reassignment produced one warning while an in-place edit produced none. In a `syn` method call the receiver sits outside `args`. `src/built_in_rules/behavior_rules/security_scopes.rs` (search: `fn visit_expr_method_call`) now records the write after reading the inputs. The cases in `src/tests/rule_behaviours/security_rubric_guards.rs` (search: `pub fn edited_token`) cover direct and conditional edits alongside an unchanged token.
+
+## Footgun: Discarded Reqwest Futures And Blocking Results Look Alike
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Check the sending client and how the caller uses the result before counting a request as sent.
+**Trigger phase:** READ
+
+**Prevention:** Trace `send` through both the builder and the client. Allow as many local names as the two lookups used to report a send. For `execute`, check the client running the request. Skip only the discarded async call. Keep visiting its inputs because a nested blocking request can still run.
+
+At `a45a44e`, discarded async `send` and `execute` each produced a warning while discarded `reqwest::get` stayed quiet. Follow-up tests caught the same warning with parentheses and with a builder rebound after `header` and `timeout`. See `src/built_in_rules/behavior_rules/plaintext_transport.rs` (search: `fn is_async_reqwest_send`) and `src/tests/rule_behaviours/security_rubric_guards.rs` (search: `pub fn discarded_futures`).
 
 ## Resolved Entries
 

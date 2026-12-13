@@ -67,7 +67,7 @@ const HTTP_URL_PREFIX: &str = "http://";
 const PLACEHOLDER_CHARACTERS: &[char] = &['%', '{', '}', '$', '<', '>', ' '];
 /// Host names that stay on the machine or reach the cloud metadata service on its local link.
 const LOCAL_HOST_NAMES: &[&str] = &["localhost", "metadata", "metadata.google.internal"];
-/// How many local names the rule follows from a send back to the request and from the request to the URL literal.
+/// Each lookup can follow this many local names from send to request, request to client or request to URL.
 const MAX_NAME_HOPS: usize = 3;
 /// What the finding tells the user to do instead.
 const REMEDIATION: &str =
@@ -143,6 +143,12 @@ struct RequestCall<'a> {
     url: &'a syn::Expr,
 }
 
+/// Only an explicit async reqwest constructor proves that discarding the send leaves the request unsent.
+enum ClientKind {
+    AsyncReqwest,
+    Other,
+}
+
 /// Reads request chains, client receivers and the literal text a URL expression starts with, in one scope.
 struct UrlReader<'a> {
     values: ScopeValues<'a>,
@@ -195,9 +201,7 @@ impl<'a> UrlReader<'a> {
         } else {
             None
         }?;
-        if !self.is_client(&call.receiver, MAX_NAME_HOPS) {
-            return None;
-        }
+        self.client_kind(&call.receiver, MAX_NAME_HOPS)?;
         let sink = match single_ident(&call.receiver) {
             Some(receiver) => format!("{receiver}.{method}"),
             None => format!(".{method}"),
@@ -210,27 +214,52 @@ impl<'a> UrlReader<'a> {
         })
     }
 
-    /// Say whether an expression is an HTTP client the scope builds, or a builder chain on one.
+    /// Follow `expr` through method chains and up to `hops` local names to its client constructor.
     ///
-    /// `expr` is the receiver of a verb or `request` method, and `hops` limits how many names are followed.
-    /// Returns true when the expression, through method chains and local names, starts at a client constructor.
-    fn is_client(&self, expr: &syn::Expr, hops: usize) -> bool {
+    /// Returns the kind of client, or `None` for an unrecognised origin. A bare `Client` could be blocking.
+    fn client_kind(&self, expr: &syn::Expr, hops: usize) -> Option<ClientKind> {
         match expr {
-            syn::Expr::Paren(inner) => self.is_client(&inner.expr, hops),
-            syn::Expr::Reference(inner) => self.is_client(&inner.expr, hops),
-            syn::Expr::Try(inner) => self.is_client(&inner.expr, hops),
-            syn::Expr::MethodCall(call) => self.is_client(&call.receiver, hops),
-            syn::Expr::Call(call) => match call_path_idents(call).as_slice() {
-                [.., owner, function] => CLIENT_CONSTRUCTORS
-                    .iter()
-                    .any(|(client, constructor)| owner == client && function == constructor),
-                _ => false,
-            },
-            syn::Expr::Path(_) if hops > 0 => {
-                matches!(self.values.at(expr), Some(LocalValue::Expression(value)) if self.is_client(value, hops - 1))
+            syn::Expr::Paren(inner) => self.client_kind(&inner.expr, hops),
+            syn::Expr::Reference(inner) => self.client_kind(&inner.expr, hops),
+            syn::Expr::Try(inner) => self.client_kind(&inner.expr, hops),
+            syn::Expr::MethodCall(call) => self.client_kind(&call.receiver, hops),
+            syn::Expr::Call(call) => {
+                let path = call_path_idents(call);
+                let [prefix @ .., owner, function] = path.as_slice() else {
+                    return None;
+                };
+                if !CLIENT_CONSTRUCTORS.contains(&(owner.as_str(), function.as_str())) {
+                    return None;
+                }
+                if prefix == ["reqwest"] && matches!(owner.as_str(), "Client" | "ClientBuilder") {
+                    Some(ClientKind::AsyncReqwest)
+                } else {
+                    Some(ClientKind::Other)
+                }
             }
-            _ => false,
+            syn::Expr::Path(_) if hops > 0 => match self.values.at(expr)? {
+                LocalValue::Expression(value) => self.client_kind(value, hops - 1),
+                _ => None,
+            },
+            _ => None,
         }
+    }
+
+    /// Return whether `call` produces a reqwest future that must be polled to send the request.
+    /// For `execute`, the receiver is the sending client, even when another client built the argument.
+    fn is_async_reqwest_send(&self, call: &syn::ExprMethodCall) -> bool {
+        // A send() receiver includes both the builder chain and the client that created it.
+        let hops = if call.method == "send" {
+            2 * MAX_NAME_HOPS
+        } else if call.method == "execute" {
+            MAX_NAME_HOPS
+        } else {
+            return false;
+        };
+        matches!(
+            self.client_kind(&call.receiver, hops),
+            Some(ClientKind::AsyncReqwest)
+        )
     }
 
     /// Give the literal text a URL expression starts with.
@@ -376,20 +405,26 @@ impl<'a> Visit<'a> for SentRequestCollector<'a> {
     /// An immediately discarded reqwest future never sends a request. Keep awaited and forwarded calls.
     /// Visits the arguments of a discarded call in `statement` and returns unit.
     fn visit_stmt(&mut self, statement: &'a syn::Stmt) {
-        let discarded = match statement {
+        let mut discarded = match statement {
             syn::Stmt::Expr(expr, Some(_)) => Some(expr),
             syn::Stmt::Local(local) if matches!(local.pat, syn::Pat::Wild(_)) => {
                 local.init.as_ref().map(|init| init.expr.as_ref())
             }
             _ => None,
         };
-        if let Some(syn::Expr::Call(call)) = discarded {
-            if call_path_idents(call) == ["reqwest", "get"] {
-                syn::visit::visit_expr_call(self, call);
-                return;
-            }
+        while let Some(syn::Expr::Paren(paren)) = discarded {
+            discarded = Some(&paren.expr);
         }
-        syn::visit::visit_stmt(self, statement);
+        // Skip only the discarded call itself. Its receiver and arguments may contain real sends.
+        match discarded {
+            Some(syn::Expr::Call(call)) if call_path_idents(call) == ["reqwest", "get"] => {
+                syn::visit::visit_expr_call(self, call);
+            }
+            Some(syn::Expr::MethodCall(call)) if self.reader.is_async_reqwest_send(call) => {
+                syn::visit::visit_expr_method_call(self, call);
+            }
+            _ => syn::visit::visit_stmt(self, statement),
+        }
     }
 
     /// Leaves nested items to their own scopes.

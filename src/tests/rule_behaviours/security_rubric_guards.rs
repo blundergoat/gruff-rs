@@ -215,6 +215,32 @@ pub fn other_token(token: &str, other: &str, key: &DecodingKey) -> Result<String
     jsonwebtoken::decode::<Claims>(token, key, &Validation::default())?;
     Ok(data.claims.sub)
 }
+pub fn edited_token(mut token: String, other: &str, key: &DecodingKey) -> Result<String, Error> {
+    let data = dangerous::insecure_decode::<Claims>(&token)?; // fires
+    token.clear();
+    token.push_str(other);
+    jsonwebtoken::decode::<Claims>(&token, key, &Validation::default())?;
+    Ok(data.claims.sub)
+}
+pub fn conditional_edit(mut token: String, trim: bool, key: &DecodingKey) -> Result<String, Error> {
+    let data = dangerous::insecure_decode::<Claims>(token.as_str())?; // fires
+    if trim {
+        (&mut token).truncate(10);
+    }
+    jsonwebtoken::decode::<Claims>(&token, key, &Validation::default())?;
+    Ok(data.claims.sub)
+}
+pub fn same_token(mut token: String, key: &DecodingKey) -> Result<String, Error> {
+    token.push_str("suffix");
+    let data = dangerous::insecure_decode::<Claims>(&token)?;
+    token.reserve(32);
+    {
+        let mut token = token.clone();
+        token.clear();
+    }
+    jsonwebtoken::decode::<Claims>(token.as_str(), key, &Validation::default())?;
+    Ok(data.claims.sub)
+}
 pub fn unchecked_result(token: &str, key: &DecodingKey) -> String {
     let data = dangerous::insecure_decode::<Claims>(token).unwrap(); // fires
     let _ = jsonwebtoken::decode::<Claims>(token, key, &Validation::default());
@@ -263,6 +289,35 @@ pub async fn sent_at_once(id: u32) {
     reqwest::get("http://api.example.com/unpolled");
     let _ = reqwest::blocking::get(&format!("http://api.example.com/users/{id}")); // fires
     let _ = isahc::get("http://user@api.example.com:8080/x"); // fires
+}
+pub fn discarded_futures() {
+    let client = reqwest::Client::new();
+    let _ = client.get(API).send();
+    client.execute(client.get(FEED).build().unwrap());
+    let builder = reqwest::Client::builder().build().unwrap().post(API);
+    builder.send();
+    let request = client.get(API);
+    let request = request.header("Accept", "text/plain");
+    let request = request.timeout(Duration::from_secs(5));
+    let _ = request.send();
+    let request = client.get(API).build().unwrap();
+    let _ = client.execute(request);
+    let _ = (client.get(API).send());
+    let _ = client.post(API).body(
+        reqwest::blocking::get(FEED).unwrap().text().unwrap() // fires
+    ).send();
+    forward(client.get(API).send()); // fires
+    forward(client.execute(client.get(FEED).build().unwrap())); // fires
+}
+pub fn blocking_results() {
+    let client = reqwest::blocking::Client::new();
+    let request = client.get(API); // fires
+    let request = request.header("Accept", "text/plain");
+    let request = request.timeout(Duration::from_secs(5));
+    let _ = request.send();
+    client.execute(client.get(FEED).build().unwrap()); // fires
+    let client = Client::new();
+    let _ = client.get(API).send(); // fires
 }
 pub async fn client_sent(path: &str) -> Result<(), Error> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build()?;
@@ -507,9 +562,9 @@ fn request_hunks_match_the_builder_and_each_send_only() {
     let request = client.get(
         "http://example.org/items"
     );
-    let count = 42;
+    let _ = request.try_clone().unwrap().send();
     request.try_clone().unwrap().send().await;
-    println!("{count}");
+    println!("sending again");
     request.send().await;
 }"#,
     );

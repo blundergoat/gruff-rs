@@ -17,6 +17,26 @@ use syn::visit::Visit;
 const DECODE_ONLY_METHODS: &[&str] = &["deserialize_claims_unchecked"];
 /// Methods that verify a token's signature.
 const VERIFY_METHODS: &[&str] = &["verify_token", "verify_with_key", "verify_with_store"];
+/// String methods that can change the token's contents. Reads such as `as_str()` and capacity changes keep its identity.
+const TOKEN_MUTATORS: &[&str] = &[
+    "clear",
+    "clone_from",
+    "drain",
+    "extend",
+    "extend_from_within",
+    "insert",
+    "insert_str",
+    "make_ascii_lowercase",
+    "make_ascii_uppercase",
+    "pop",
+    "push",
+    "push_str",
+    "remove",
+    "replace_range",
+    "retain",
+    "split_off",
+    "truncate",
+];
 /// Macros that only log or print their arguments.
 const LOG_MACROS: &[&str] = &[
     "debug", "eprint", "eprintln", "error", "event", "info", "log", "print", "println", "trace",
@@ -50,7 +70,7 @@ pub(crate) fn analyse_jwt_verify_bypass(
             // Explicit disablement findings are already recorded. Only a decode needs binding evidence.
             continue;
         }
-        let values = ScopeValues::of(&scope);
+        let values = ScopeValues::with_mutating_methods(&scope, TOKEN_MUTATORS);
         for decode in &calls.decode_only {
             let mut finder = BindingFinder {
                 decode,
@@ -211,7 +231,7 @@ impl BindingFinder<'_, '_> {
             return false;
         };
         let (token, checked) = (borrowed_name(token), borrowed_name(checked));
-        // The same spelling can name a different token after shadowing or assignment.
+        // Shadowing, assignment and in-place edits can all change which token this name holds.
         let write = self.values.reaching_write(token);
         write.is_some()
             && single_ident(token).is_some_and(|name| {
