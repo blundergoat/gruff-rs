@@ -71,7 +71,7 @@
 ## Scripts
 
 `scripts/` = Project shell entrypoints.
-`scripts/preflight-checks.sh` = Shell syntax/lint, formatting, Clippy, unit-test, rule-listing, JSON/SARIF fixture-scan, patch-input diff, selector, exclusion/custom-rule smokes, and a whole-project dogfood scan gated by `minimumSeverity.analyse` in `.gruff-rs.yaml`.
+`scripts/preflight-checks.sh` = Shell syntax/lint, formatting, Clippy, unit-test, rule-listing, JSON/SARIF fixture-scan, patch-input diff, selector, exclusion/custom-rule smokes, and a whole-project dogfood scan gated by `failOn.analyse` in `.gruff-rs.yaml`.
 `scripts/dependency-install.sh` = Installs or reuses the exact local/CI audit and GitHub Action validators required by preflight.
 `scripts/action-run.sh` = Composite-action input boundary: exact-version resolution, workspace-contained paths, line-delimited argv parsing, and analyzer exit preservation.
 `scripts/action-install.sh` = Exact-release downloader and installer with host/redirect policy, checksum verification, archive-member validation, and private extraction.
@@ -109,9 +109,10 @@
 `.claude/settings.json` = Claude permission denies and hook registrations pointing at the shared `.goat-flow/hooks/` scripts.
 `.claude/skills/` = Installed goat-flow skills for Claude Code.
 
-## Codex Harness
+## Codex And Antigravity Harness
 
-`.agents/skills/` = Installed goat-flow skills shared by Codex/Gemini style agents.
+`.agents/skills/` = Installed goat-flow skills shared by Codex and Antigravity.
+`.agents/hooks.json` = Antigravity hook registration pointing at the shared `.goat-flow/hooks/` scripts via `antigravity-hook-bootstrap.cjs`.
 `.codex/config.toml` = Codex feature and filesystem permission template for this project.
 `.codex/hooks.json` = Codex hook registration pointing at the shared `.goat-flow/hooks/` scripts.
 

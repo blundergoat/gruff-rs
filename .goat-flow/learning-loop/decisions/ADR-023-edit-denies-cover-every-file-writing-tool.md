@@ -77,5 +77,4 @@ depends on the absence of these rules.
 
 - `.claude/settings.json` (search: `"deny"`) — the enforced list.
 - `scripts/preflight-checks.sh` (search: `permission rule hygiene`) — the check that keeps it honest.
-- `CHANGELOG.md` (search: `Claude permission wording matches current tool semantics`) — the shipped
-  user-facing statement this ADR backs with evidence.
+- `.goat-flow/learning-loop/footguns/deny-dangerous.md` (search: `ADR-023 Read/Edit layer`) — why new template deny families still require post-upgrade verification.

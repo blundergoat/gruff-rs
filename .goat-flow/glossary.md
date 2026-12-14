@@ -148,7 +148,7 @@ Local agent workflow framework installed from `@blundergoat/goat-flow`. It provi
 
 ### Agent-Owned Surface
 
-Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md` and `.codex/**`; shared agent skills live under `.agents/skills/**`.
+Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md` and `.codex/**`; shared agent skills live under `.agents/skills/**` and Antigravity hook registrations live in `.agents/hooks.json`.
 
 ### Learning Loop
 

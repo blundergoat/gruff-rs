@@ -24,12 +24,26 @@ pub(crate) fn default_config_round_trips_through_load_config() {
         !config.ignored_paths.is_empty(),
         "default paths.ignore should not be empty"
     );
-    for prefix in [".agents/", ".claude/", ".codex/", ".github/", ".goat-flow/"] {
+    for pattern in [
+        ".agents/**",
+        ".antigravitycli/**",
+        ".claude/**",
+        ".codex/**",
+        ".goat-flow/**",
+    ] {
         assert!(
-            body.contains(prefix),
-            "default config missing agent/CI ignore prefix `{prefix}`",
+            body.contains(pattern),
+            "default config missing agent ignore pattern `{pattern}`",
         );
     }
+    assert!(
+        !config
+            .ignored_paths
+            .iter()
+            .any(|pattern| pattern.contains(".github")),
+        "default paths.ignore must not exclude .github/** so workflow security rules run: {:?}",
+        config.ignored_paths,
+    );
     for definition in registry.definitions() {
         assert!(
             config.rule_settings.contains_key(definition.id),

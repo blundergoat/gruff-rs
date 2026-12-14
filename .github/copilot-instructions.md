@@ -1,6 +1,6 @@
 # gruff-rs
 
-<!-- goat-flow version: 1.20.0 -->
+<!-- goat-flow version: 1.21.0 -->
 
 Rust CLI quality analyzer for Rust and text projects. Primary invariant: reports must stay deterministic, schema-versioned, and safe to run against untrusted source trees in this target repository.
 
