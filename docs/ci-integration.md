@@ -96,13 +96,15 @@ Future scans auto-apply `gruff-baseline.json` when present. Use
 
 Rust keeps a safety-biased diff contract:
 
-```sh
+```bash
+set -o pipefail
+git diff | ./.cargo-tools/bin/gruff-rs analyse src --diff - --format json --fail-on none
+git diff | ./.cargo-tools/bin/gruff-rs hook src --diff - --format json --fail-on-diagnostics
 ./.cargo-tools/bin/gruff-rs analyse src --diff-patch /tmp/gruff.patch --format json --fail-on none
 ./.cargo-tools/bin/gruff-rs analyse src --diff staged --diff-git-unsafe --fail-on warning
 ```
 
-`--diff-git-unsafe` is required for Git-backed diff modes because they shell out
-to Git. Prefer `--diff-patch` in locked-down CI environments.
+Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref) and `--since`.
 
 ## Ignore Scope (Coding-Agent Hook)
 

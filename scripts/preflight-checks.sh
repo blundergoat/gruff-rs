@@ -1082,7 +1082,7 @@ patch_diff_smoke() {
 diff --git a/fixtures/sample.rs b/fixtures/sample.rs
 --- a/fixtures/sample.rs
 +++ b/fixtures/sample.rs
-@@ -11,1 +11,1 @@
+@@ -11,0 +11,1 @@
 +        std::process::Command::new(command).arg(url).spawn().unwrap();
 PATCH
 

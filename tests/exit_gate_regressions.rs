@@ -247,3 +247,219 @@ fn analyse_min_confidence_keeps_lower_confidence_findings_out_of_the_exit_gate()
     let kept = rows(&with_floor, "findings");
     assert_eq!(kept.len(), 1, "the floor gates without hiding: {kept:?}");
 }
+
+/// Pipe `stdin_text` into `gruff-rs` invoked in `cwd` with `args`.
+/// Returns the completed process output (status, stdout, stderr).
+fn run_with_stdin(cwd: &Path, args: &[&str], stdin_text: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gruff-rs"))
+        .current_dir(cwd)
+        .arg("--no-interaction")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gruff-rs");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(stdin_text.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait gruff-rs")
+}
+
+/// Zero-match `hook <dir> --diff -` runs skip unrelated syntax-broken files with exit 0 and zero diagnostics; malformed stdin exits 2.
+/// Returns unit after asserting unscoped control, empty/deletion/out-of-directory patches, and malformed stdin refusal.
+#[test]
+fn hook_dir_diff_stdin_skips_broken_file_on_zero_match_and_refuses_malformed() {
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("Cargo.toml");
+    fs::create_dir_all(root.join("pkg")).expect("pkg");
+    fs::create_dir_all(root.join("other")).expect("other");
+    fs::write(root.join("pkg/README.md"), "# Probe\n").expect("readme");
+    fs::write(
+        root.join("pkg/clean.rs"),
+        "//! Clean.\n/// Clean value.\npub const CLEAN: i32 = 1;\n",
+    )
+    .expect("clean");
+    fs::write(root.join("pkg/broken.rs"), "pub fn broken( {\n").expect("broken");
+    fs::write(
+        root.join("other/outside.rs"),
+        "//! Outside.\npub fn outside() -> i32 { 1 }\n",
+    )
+    .expect("outside");
+
+    // Unscoped hook must fail closed on pkg/broken.rs so zero-match passes prove parsing was skipped.
+    let unscoped = run(root, "hook --no-config --format json pkg");
+    assert_eq!(unscoped.status.code(), Some(2));
+    assert!(rows(&unscoped, "diagnostics")
+        .iter()
+        .any(|diag| diag["type"] == "parse-error" && diag["severity"] == "fatal"));
+
+    let deletion_patch = concat!(
+        "diff --git a/pkg/removed.rs b/pkg/removed.rs\n",
+        "deleted file mode 100644\n",
+        "--- a/pkg/removed.rs\n",
+        "+++ /dev/null\n",
+        "@@ -1 +0,0 @@\n",
+        "-pub const REMOVED: i32 = 1;\n",
+    );
+    let outside_patch = concat!(
+        "diff --git a/other/outside.rs b/other/outside.rs\n",
+        "--- a/other/outside.rs\n",
+        "+++ b/other/outside.rs\n",
+        "@@ -2 +2 @@\n",
+        "-pub fn outside() -> i32 { 1 }\n",
+        "+pub fn outside() -> i32 { 2 }\n",
+    );
+    let hook_args = [
+        "hook",
+        "--no-config",
+        "--diff",
+        "-",
+        "--format",
+        "json",
+        "--fail-on-diagnostics",
+        "pkg",
+    ];
+    for (label, patch) in [
+        ("empty", ""),
+        ("deletion", deletion_patch),
+        ("outside", outside_patch),
+    ] {
+        let output = run_with_stdin(root, &hook_args, patch);
+        assert_eq!(output.status.code(), Some(0), "{label}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("hook json");
+        assert_eq!(report["run"]["analysedFiles"], 0, "{label}: {report}");
+        assert_eq!(rows(&output, "findings").len(), 0, "{label}");
+        assert_eq!(rows(&output, "diagnostics").len(), 0, "{label}");
+    }
+
+    let malformed = run_with_stdin(
+        root,
+        &[
+            "hook",
+            "--no-config",
+            "--diff",
+            "-",
+            "--format",
+            "json",
+            "pkg",
+        ],
+        "upstream patch unavailable\n",
+    );
+    assert_eq!(malformed.status.code(), Some(2));
+    assert_eq!(rows(&malformed, "findings").len(), 0);
+    let diags = rows(&malformed, "diagnostics");
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0]["type"], "changed-region");
+    assert_eq!(diags[0]["severity"], "fatal");
+}
+
+/// Verifies quiet hook diagnostics, Git-mode discovery narrowing, and `--diff-git-unsafe` refusal through the compiled binary.
+///
+/// - Quiet hook runs where file-scope findings are dropped carry no `patch-filter` diagnostic under `--fail-on-diagnostics`.
+/// - `hook <dir> --diff HEAD --diff-git-unsafe` narrows discovery before parsing so clean diffs skip unrelated broken files.
+/// - Git-executing `--diff` modes without `--diff-git-unsafe` exit 2 on the compiled binary while `--diff -` needs no opt-in.
+#[test]
+fn hook_diff_quiet_diagnostics_git_narrowing_and_unsafe_opt_in_binary_regressions() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("Cargo.toml");
+    // Git-executing diff modes must exit 2 on the compiled binary when `--diff-git-unsafe` is omitted.
+    for command in ["analyse --diff staged .", "hook --diff HEAD ."] {
+        let out = run(dir.path(), command);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 without --diff-git-unsafe for {command:?}, stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--diff-git-unsafe"),
+            "expected --diff-git-unsafe guidance for {command:?}"
+        );
+    }
+
+    // An oversized file edited on a clean line drops `size.file-length` in hook mode and must emit zero `patch-filter` diagnostics.
+    let mut big_source = String::from(
+        "//! Oversized quiet fixture.\n\n/// Clean helper. Returns 1.\npub fn helper() -> i32 { 1 }\n\n/// Oversized body.\npub fn filler() {\n",
+    );
+    for _ in 0..1005 {
+        big_source.push_str("    let _ = 0;\n");
+    }
+    big_source.push_str("}\n");
+    fs::create_dir_all(dir.path().join("pkg")).expect("pkg dir");
+    fs::write(dir.path().join("pkg/big.rs"), &big_source).expect("write big.rs");
+    let clean_edit_patch = concat!(
+        "diff --git a/pkg/big.rs b/pkg/big.rs\n",
+        "--- a/pkg/big.rs\n",
+        "+++ b/pkg/big.rs\n",
+        "@@ -4,1 +4,1 @@\n",
+        "-pub fn helper() -> i32 { 0 }\n",
+        "+pub fn helper() -> i32 { 1 }\n",
+    );
+    let quiet_hook = run_with_stdin(
+        dir.path(),
+        &[
+            "hook",
+            "--no-config",
+            "--diff",
+            "-",
+            "--format",
+            "json",
+            "--fail-on-diagnostics",
+            "pkg",
+        ],
+        clean_edit_patch,
+    );
+    assert_eq!(
+        quiet_hook.status.code(),
+        Some(0),
+        "quiet hook with dropped file-scope finding must exit 0 under --fail-on-diagnostics: stdout={}",
+        String::from_utf8_lossy(&quiet_hook.stdout)
+    );
+    assert_eq!(rows(&quiet_hook, "findings").len(), 0);
+    assert_eq!(rows(&quiet_hook, "diagnostics").len(), 0);
+
+    // `hook <dir> --diff HEAD --diff-git-unsafe` must skip unrelated broken files when the Git diff selects nothing.
+    let git_dir = tempdir().expect("git tempdir");
+    fs::create_dir_all(git_dir.path().join("pkg")).expect("git pkg dir");
+    fs::write(
+        git_dir.path().join("pkg/clean.rs"),
+        "//! Clean.\npub fn ok() -> i32 { 1 }\n",
+    )
+    .expect("write clean.rs");
+    fs::write(git_dir.path().join("pkg/broken.rs"), "pub fn broken( {\n").expect("write broken.rs");
+    commit_all(git_dir.path());
+    let clean_git_hook = run(
+        git_dir.path(),
+        "hook --no-config --diff HEAD --diff-git-unsafe --format json --fail-on-diagnostics pkg",
+    );
+    assert_eq!(
+        clean_git_hook.status.code(),
+        Some(0),
+        "clean Git hook must skip broken.rs: stdout={}",
+        String::from_utf8_lossy(&clean_git_hook.stdout)
+    );
+    let git_payload: Value =
+        serde_json::from_slice(&clean_git_hook.stdout).expect("parse git hook json");
+    assert_eq!(git_payload["run"]["analysedFiles"], 0, "{git_payload}");
+    assert_eq!(rows(&clean_git_hook, "findings").len(), 0, "{git_payload}");
+    assert_eq!(
+        rows(&clean_git_hook, "diagnostics").len(),
+        0,
+        "{git_payload}"
+    );
+}

@@ -25,7 +25,14 @@ pub(crate) fn analyse_project_dead_code_rules(
         return;
     }
     if context.coverage.is_partial() {
-        diagnostics.push(partial_context_rule_diagnostic(rule_id));
+        // Diff-narrowed runs with no private candidates or parse failures stay silent so quiet diffs pass --fail-on-diagnostics.
+        let has_private_candidate = context.items.iter().any(is_private_item_candidate);
+        if !context.coverage.diff_selection_narrowed
+            || context.coverage.parse_incomplete
+            || has_private_candidate
+        {
+            diagnostics.push(partial_context_rule_diagnostic(rule_id));
+        }
         return;
     }
 

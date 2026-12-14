@@ -2,9 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- `hook --diff -` and `analyse --diff -` now accept unified patches on standard input without spawning Git or requiring `--diff-git-unsafe`; Git-executing `--diff` modes and `--since` stay gated behind `--diff-git-unsafe`, and `--diff-patch -` remains an `analyse` alias.
+
 ### Changed
 
 - `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
+- Valid empty stdin patches now exit `0` with `analysedFiles: 0` and zero diagnostics, and valid quiet or zero-match diff runs no longer emit unconditional `patch-filter` or `partial-context-rule-suppressed` diagnostics under `--fail-on-diagnostics`.
+
+### Fixed
+
+- Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, and skip unrelated broken files on zero-match `hook <dir> --diff -` runs.
 
 ## v0.7.0 - 2026-12-12
 

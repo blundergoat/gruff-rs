@@ -750,7 +750,7 @@ fn apply_changed_region_to_inputs(
     analysed_paths: &BTreeSet<String>,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
 ) -> ReportInputs {
-    let Some(diff_filter) = diff_filter else {
+    let Some(diff_filter) = diff_filter.filter(|filter| !filter.files_only) else {
         return inputs;
     };
     let discovery = inputs.discovery.clone();
@@ -798,7 +798,7 @@ fn machine_diff_context(
     let mode = match selection {
         DiffSelection::Patch { path, .. } if path == Path::new("-") => "stdin".to_string(),
         DiffSelection::Patch { .. } => "patch".to_string(),
-        DiffSelection::Git { mode, .. } => mode.clone(),
+        DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode } => mode.clone(),
         DiffSelection::ExplicitRanges { .. } => "changed-ranges".to_string(),
     };
     Some(MachineDiffContext {

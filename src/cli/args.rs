@@ -40,15 +40,14 @@ pub(crate) struct AnalyseArgs {
     /// Include paths ignored by Git ignore files or built-in default dirs; config `paths.ignore` and VCS internals remain blocked.
     #[arg(long)]
     pub(crate) include_ignored: bool,
-    /// Limit findings to changes in the working tree, staged or unstaged edits, or changes since a Git ref.
-    /// Requires the unsafe-Git opt-in. To supply a patch directly, use `--diff-patch`.
+    /// Limit findings to changes in a unified stdin patch (`-`, Git-free) or a Git diff (`working-tree`, `staged`, `unstaged`, or a Git ref).
+    /// Git-executing modes require the unsafe-Git opt-in; literal `-` reads stdin without executing Git. `--diff-patch` remains an alias.
     #[arg(
         long,
         value_name = "MODE",
         num_args = 0..=1,
         default_missing_value = "working-tree",
-        allow_hyphen_values = true,
-        requires = "diff_git_unsafe"
+        allow_hyphen_values = true
     )]
     pub(crate) diff: Option<String>,
     /// Git base ref for changed-region filtering; executes Git, so it needs the unsafe-Git opt-in.
@@ -164,14 +163,9 @@ pub(crate) struct HookArgs {
     /// Changed-region scope: symbol or hunk.
     #[arg(long, default_value = "symbol")]
     pub(crate) changed_scope: ChangedScope,
-    /// Git base ref for native new-only comparison; executes Git, so it needs the unsafe-Git opt-in.
-    #[arg(
-        long,
-        value_name = "REF",
-        conflicts_with = "baseline",
-        allow_hyphen_values = true,
-        requires = "diff_git_unsafe"
-    )]
+    /// Changed-region/new-only source: `-` reads a unified diff from stdin without executing Git.
+    /// Git modes (`working-tree`, `staged`, `unstaged`, or a Git ref) require the unsafe-Git opt-in.
+    #[arg(long, value_name = "MODE", conflicts_with = "baseline")]
     pub(crate) diff: Option<String>,
     /// Apply a baseline file for native new-only comparison.
     #[arg(long, value_name = "PATH", conflicts_with = "diff")]
@@ -336,4 +330,52 @@ pub(crate) struct InitArgs {
     /// Print the generated config to stdout instead of writing to a file.
     #[arg(long, conflicts_with_all = ["output", "force"])]
     pub(crate) stdout: bool,
+}
+
+impl Cli {
+    /// Parse CLI arguments from the process environment and enforce the ADR-019 `--diff-git-unsafe` gate on Git-executing `--diff` modes.
+    ///
+    /// Exits the process with clap's status code on parse or opt-in validation failure; returns the validated `Cli` on success.
+    pub(crate) fn parse() -> Self {
+        match Self::try_parse_from(std::env::args_os()) {
+            Ok(cli) => cli,
+            Err(error) => error.exit(),
+        }
+    }
+
+    /// Parse CLI arguments from `itr` and reject any Git-executing `--diff <MODE>` that omits `--diff-git-unsafe`.
+    ///
+    /// Literal `--diff -` reads a unified patch from standard input without spawning Git and is therefore exempt from `--diff-git-unsafe`.
+    /// Returns the validated `Cli`, or a `clap::Error` when parsing fails or a Git diff mode lacks `--diff-git-unsafe`.
+    pub(crate) fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let cli = <Self as clap::Parser>::try_parse_from(itr)?;
+        if let Commands::Hook(args) = &cli.command {
+            if args.changed_ranges.is_some() && args.diff.as_deref() == Some("-") {
+                return Err(<Self as clap::CommandFactory>::command().error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "`--changed-ranges` cannot be combined with `--diff -`",
+                ));
+            }
+        }
+        let needs_opt_in = match &cli.command {
+            Commands::Analyse(args) => {
+                !args.diff_git_unsafe && args.diff.as_deref().is_some_and(|mode| mode != "-")
+            }
+            Commands::Hook(args) => {
+                !args.diff_git_unsafe && args.diff.as_deref().is_some_and(|mode| mode != "-")
+            }
+            _ => false,
+        };
+        if needs_opt_in {
+            return Err(<Self as clap::CommandFactory>::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "Git-executing `--diff <MODE>` requires `--diff-git-unsafe` (use `--diff -` for Git-free stdin patches)",
+            ));
+        }
+        Ok(cli)
+    }
 }

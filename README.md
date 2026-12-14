@@ -298,10 +298,12 @@ Changed-code scans keep findings whose location or enclosing declaration overlap
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse --format json --changed-ranges "3-3,8-10" src/foo.rs
 ./.cargo-tools/bin/gruff-rs analyse --format json --since HEAD --diff-git-unsafe src/foo.rs
+set -o pipefail
+git diff | ./.cargo-tools/bin/gruff-rs analyse --format json --diff - src/foo.rs
 git diff | ./.cargo-tools/bin/gruff-rs analyse --format json --diff-patch - src/foo.rs
 ```
 
-Use `--changed-scope=hunk` for line/hunk-only filtering; the default is `--changed-scope=symbol`.
+Because an empty stdin stream is a valid clean diff, enable `set -o pipefail` (or check `git diff`'s exit status before piping) so a failed producer never looks like a clean run. Use `--changed-scope=hunk` for line/hunk-only filtering; the default is `--changed-scope=symbol`.
 
 When a baseline or diff comparison context is active, `analyse` and `summary` print per-rule deltas after the score and totals header and before the findings list, for example:
 
@@ -312,7 +314,7 @@ Top 5 regressed: +1 docs.missing-panics-section, +1 docs.missing-param-doc, +1 d
 
 JSON carries the same data at `extensions.rs.topLevel.perRuleDeltas`, an array of `{ruleId, introduced, removed, net}`. Full-tree scans omit both.
 
-**Coding-agent hook.** `gruff-rs hook` lets an agent see findings on the code it just changed instead of unrelated debt in the same file. It emits `gruff.hook.v2` JSON: `--changed-ranges` keeps findings on the changed lines and the functions that contain them, `--diff <REF>` drops findings the base revision already had, `--baseline` hides reviewed debt, `--fail-on-new` fails on findings the baseline doesn't cover, and `hook --capabilities` reports the contract version and supported flags before a run. goat-flow ships a PostToolUse hook (`gruff-code-quality.mjs` since goat-flow 1.19.0) that calls `gruff-rs hook` once `hook --capabilities` reports `gruff.hook.v2`; its `gruff-code-quality.md` playbook covers setup and triage.
+**Coding-agent hook.** `gruff-rs hook` lets an agent see findings on the code it just changed instead of unrelated debt in the same file. It emits `gruff.hook.v2` JSON: `--changed-ranges` keeps findings on the changed lines and the functions that contain them, `--diff -` reads a unified patch from stdin without running Git, `--diff <REF> --diff-git-unsafe` drops findings the base revision already had, `--baseline` hides reviewed debt, `--fail-on-new` fails on findings the baseline doesn't cover, and `hook --capabilities` reports the contract version and supported flags before a run. goat-flow ships a PostToolUse hook (`gruff-code-quality.mjs` since goat-flow 1.19.0) that calls `gruff-rs hook` once `hook --capabilities` reports `gruff.hook.v2`; its `gruff-code-quality.md` playbook covers setup and triage.
 
 Config `paths.ignore` applies in every mode, including explicit file arguments and every diff mode, so a hook can pass any changed file and get no findings for an ignored one; `--include-ignored` opts into Git and built-in default ignores only and never overrides `paths.ignore`. Ignored paths are listed under `paths.details` with their `source` and `pattern`, and `check-ignore` answers the same question per path without analysing. See [CI Integration](docs/ci-integration.md).
 

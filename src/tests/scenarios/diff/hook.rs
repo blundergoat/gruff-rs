@@ -348,22 +348,39 @@ pub(crate) fn hook_reports_ignored_paths_and_config_errors_in_band() {
 /// Ask for an explicit opt-in before entering a Git-backed hook comparison.
 #[test]
 pub(crate) fn hook_diff_requires_the_unsafe_git_opt_in() {
-    // `--diff` executes Git on the target repo, so per ADR-019 it must be a
-    // hard error without the opt-in, exactly like `analyse --diff`. The Git-free
-    // hook paths (`--changed-ranges`, `--baseline`) stay ungated.
-    assert!(
-        Cli::try_parse_from([
-            "gruff-rs",
-            "hook",
-            "--diff",
-            "HEAD",
-            "--format",
-            "json",
-            "src/lib.rs",
-        ])
-        .is_err(),
-        "hook --diff must hard-error without --diff-git-unsafe"
-    );
+    // Git-executing `--diff` modes must hard-error without `--diff-git-unsafe` (ADR-019).
+    for mode in ["HEAD", "working-tree", "staged", "unstaged"] {
+        assert!(
+            Cli::try_parse_from([
+                "gruff-rs",
+                "hook",
+                "--diff",
+                mode,
+                "--format",
+                "json",
+                "src/lib.rs",
+            ])
+            .is_err(),
+            "hook --diff {mode} must hard-error without --diff-git-unsafe"
+        );
+    }
+
+    // Literal `--diff -` reads stdin as pure data without spawning Git, so it needs no opt-in.
+    let stdin_hook = Cli::try_parse_from([
+        "gruff-rs",
+        "hook",
+        "--diff",
+        "-",
+        "--format",
+        "json",
+        "src/lib.rs",
+    ])
+    .expect("hook --diff - parses without the unsafe opt-in");
+    let Commands::Hook(stdin_hook) = stdin_hook.command else {
+        panic!("expected hook command");
+    };
+    assert_eq!(stdin_hook.diff.as_deref(), Some("-"));
+    assert!(!stdin_hook.diff_git_unsafe);
 
     let allowed = Cli::try_parse_from([
         "gruff-rs",

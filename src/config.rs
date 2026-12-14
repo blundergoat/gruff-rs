@@ -55,6 +55,7 @@ pub(crate) struct AnalysisOptions {
 pub(crate) enum DiffSelection {
     Patch { path: PathBuf, scope: ChangedScope },
     Git { mode: String, scope: ChangedScope },
+    GitFiles { mode: String },
     ExplicitRanges { ranges: String, scope: ChangedScope },
 }
 
@@ -84,7 +85,9 @@ impl RequestedScope {
         };
         let diff_label = options.diff.as_ref().map(|selection| match selection {
             DiffSelection::Patch { path, .. } => format!("diff-patch · {}", path.display()),
-            DiffSelection::Git { mode, .. } => format!("diff · {mode}"),
+            DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode } => {
+                format!("diff · {mode}")
+            }
             DiffSelection::ExplicitRanges { ranges, .. } => format!("changed-ranges · {ranges}"),
         });
         Self { paths, diff_label }

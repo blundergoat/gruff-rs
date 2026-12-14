@@ -26,17 +26,20 @@ pub(crate) fn run_hook_command(args: HookArgs, writer: OutputWriter) -> ExitCode
         return ExitCode::SUCCESS;
     }
 
-    // A new-only gate needs an earlier scan or baseline. Without one, it cannot tell the agent what changed.
-    if args.fail_on_new && args.baseline.is_none() && args.diff.is_none() {
+    let diff_is_stdin = args.diff.as_deref() == Some("-");
+    let diff_is_git = args.diff.is_some() && !diff_is_stdin;
+
+    // A new-only gate needs an earlier scan or baseline. A stdin patch supplies no Git base tree.
+    if args.fail_on_new && args.baseline.is_none() && !diff_is_git {
         writer.emit_unconditional(&render_fatal(
             "baseline",
-            "--fail-on-new requires --baseline or --diff",
+            "--fail-on-new requires --baseline or a Git --diff base",
         ));
         return ExitCode::from(2);
     }
 
-    let changed_region_active = args.changed_ranges.is_some();
-    let new_only_active = args.baseline.is_some() || args.diff.is_some();
+    let changed_region_active = args.changed_ranges.is_some() || diff_is_stdin;
+    let new_only_active = args.baseline.is_some() || diff_is_git;
     let options = options_from_hook(&args, true);
     let (project_root, options, config) =
         match resolve_project_root_and_config(options, args.deep_scan_budget.as_ref()) {
@@ -100,6 +103,13 @@ fn emit_hook_report(
         writer.emit_unconditional(&render_fatal(diagnostic_type, &error));
         eprintln!("gruff-rs: {error}");
         return ExitCode::from(2);
+    }
+
+    if args.diff.is_some() {
+        // Drop informational partial-context suppression notices on diff-scoped hook runs so quiet runs stay exit-0 under --fail-on-diagnostics.
+        report
+            .diagnostics
+            .retain(|diagnostic| diagnostic.diagnostic_type != "partial-context-rule-suppressed");
     }
 
     let has_fatal_diagnostic = report.diagnostics.iter().any(RunDiagnostic::is_failure);
@@ -279,12 +289,26 @@ fn confidence_rank_of(label: &str) -> usize {
 /// `include_changed_ranges` decides whether `args.changed_ranges` becomes an explicit-ranges diff selection with `args.changed_scope`.
 /// Returns JSON-format options with no failure threshold and default selectors, with the baseline disabled when `args` names none.
 fn options_from_hook(args: &HookArgs, include_changed_ranges: bool) -> AnalysisOptions {
-    let diff = match (&args.changed_ranges, include_changed_ranges) {
-        (Some(ranges), true) => Some(DiffSelection::ExplicitRanges {
-            ranges: ranges.clone(),
-            scope: args.changed_scope,
-        }),
-        _ => None,
+    let diff = if include_changed_ranges {
+        if let Some(ranges) = &args.changed_ranges {
+            Some(DiffSelection::ExplicitRanges {
+                ranges: ranges.clone(),
+                scope: args.changed_scope,
+            })
+        } else if let Some(mode) = &args.diff {
+            if mode == "-" {
+                Some(DiffSelection::Patch {
+                    path: PathBuf::from("-"),
+                    scope: args.changed_scope,
+                })
+            } else {
+                Some(DiffSelection::GitFiles { mode: mode.clone() })
+            }
+        } else {
+            None
+        }
+    } else {
+        None
     };
     AnalysisOptions {
         paths: args.paths.clone(),
@@ -321,14 +345,21 @@ fn apply_hook_new_only(
     config: &Config,
     changed_region_active: bool,
 ) -> Result<(), String> {
-    if let Some(mode) = &args.diff {
-        let base_identities = diff_base_stable_identities(project_root, options, config, mode)?;
+    if let Some(mode) = args.diff.as_deref().filter(|mode| *mode != "-") {
+        // When an active Git diff selected zero surviving files, drop any project-wide findings and skip exporting the base tree.
+        if report.paths.analysed_files == 0 && !changed_region_active {
+            report.findings.clear();
+            return Ok(());
+        }
+        let base_options = narrowed_hook_base_options(report, options);
+        let base_identities =
+            diff_base_stable_identities(project_root, &base_options, config, mode)?;
         apply_stable_identity_new_only(report, &base_identities);
         return apply_hook_changed_region_new_only(
             report,
             args,
             project_root,
-            options,
+            &base_options,
             config,
             changed_region_active,
             Some(base_identities),
@@ -344,6 +375,26 @@ fn apply_hook_new_only(
         changed_region_active,
         None,
     )
+}
+
+/// Narrow base-tree export options to the diff's changed files when a Git diff already narrowed the current hook scan.
+///
+/// `report` carries the resolved diff context; `options` supplies the original hook analysis options.
+/// Returns options scoped to `changed_files` when non-empty, or a clone of `options` otherwise.
+fn narrowed_hook_base_options(
+    report: &AnalysisReport,
+    options: &AnalysisOptions,
+) -> AnalysisOptions {
+    let Some(diff_ctx) = report.machine_context.diff.as_ref() else {
+        return options.clone();
+    };
+    if diff_ctx.changed_files.is_empty() {
+        return options.clone();
+    }
+    AnalysisOptions {
+        paths: diff_ctx.changed_files.iter().map(PathBuf::from).collect(),
+        ..options.clone()
+    }
 }
 
 /// Swap a narrowed run's file- and project-scope findings for those of an unnarrowed rescan when a baseline or diff base also applies.
@@ -363,7 +414,8 @@ fn apply_hook_changed_region_new_only(
     changed_region_active: bool,
     diff_base_identities: Option<BTreeMap<String, usize>>,
 ) -> Result<(), String> {
-    if !changed_region_active || args.baseline.is_none() && args.diff.is_none() {
+    let git_diff_mode = args.diff.as_deref().filter(|mode| *mode != "-");
+    if !changed_region_active || (args.baseline.is_none() && git_diff_mode.is_none()) {
         return Ok(());
     }
 
@@ -373,7 +425,7 @@ fn apply_hook_changed_region_new_only(
     };
     let mut full_report = run_analysis_in_project(project_root, &full_options, config)
         .map_err(|error| error.to_string())?;
-    if let Some(mode) = &args.diff {
+    if let Some(mode) = git_diff_mode {
         let base_identities = match &diff_base_identities {
             Some(base_identities) => base_identities.clone(),
             None => diff_base_stable_identities(project_root, &full_options, config, mode)?,
@@ -519,9 +571,24 @@ fn git_base_tree_paths(
     base_ref: &str,
     paths: &[PathBuf],
 ) -> Result<Vec<String>, String> {
+    if base_ref.starts_with('-') {
+        return Err(format!(
+            "invalid Git ref `{base_ref}`: refs cannot start with `-`"
+        ));
+    }
     let listed = git_output(
         project_root,
-        &git_args_with_paths(&["ls-tree", "-z", "-r", "--name-only", base_ref], paths),
+        &git_args_with_paths(
+            &[
+                "ls-tree",
+                "-z",
+                "-r",
+                "--name-only",
+                "--end-of-options",
+                base_ref,
+            ],
+            paths,
+        ),
     )?;
     Ok(listed
         .split('\0')
@@ -1040,27 +1107,31 @@ fn hook_diagnostics(diagnostics: Vec<RunDiagnostic>) -> Vec<Value> {
         .collect()
 }
 
-/// Drop file- and project-scope findings from a changed-region run that has no new-only base, counting them as suppressed.
+/// Drop file- and project-scope findings from a changed-region run without a new-only base, and drop stale `patch-filter` notices when quiet.
 ///
-/// `report` is changed in place: those findings are removed and their number is added to `report.suppressed_count`.
-/// Nothing changes unless `changed_region_active` is true and `new_only_active` is false.
+/// `report` is changed in place: dropped findings are added to `report.suppressed_count`, and empty finding sets shed `patch-filter` diagnostics.
+/// Scope filtering runs only when `changed_region_active` is true and `new_only_active` is false.
 /// Returns unit.
 pub(crate) fn apply_hook_changed_region_filter(
     report: &mut AnalysisReport,
     changed_region_active: bool,
     new_only_active: bool,
 ) {
-    if !changed_region_active || new_only_active {
-        return;
+    if changed_region_active && !new_only_active {
+        let before = report.findings.len();
+        report
+            .findings
+            .retain(|finding| !matches!(finding.scope, FindingScope::File | FindingScope::Project));
+        let removed = before.saturating_sub(report.findings.len());
+        if removed > 0 {
+            report.suppressed_count = Some(report.suppressed_count.unwrap_or(0) + removed);
+        }
     }
-
-    let before = report.findings.len();
-    report
-        .findings
-        .retain(|finding| !matches!(finding.scope, FindingScope::File | FindingScope::Project));
-    let removed = before.saturating_sub(report.findings.len());
-    if removed > 0 {
-        report.suppressed_count = Some(report.suppressed_count.unwrap_or(0) + removed);
+    // Keep quiet hook runs free of stale `patch-filter` notices after hook filtering removes all findings.
+    if report.findings.is_empty() {
+        report
+            .diagnostics
+            .retain(|diagnostic| diagnostic.diagnostic_type != "patch-filter");
     }
 }
 
