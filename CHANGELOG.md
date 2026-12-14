@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
+
 ## v0.7.0 - 2026-12-12
 
 ### Added
