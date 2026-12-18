@@ -410,6 +410,12 @@ pub(crate) fn broad_scan_skips_invalid_utf8_low_risk_text_non_fatally() {
     .expect("analysis succeeds");
 
     assert_eq!(diagnostic_types(&report), vec!["read-skip-non-utf8"]);
+    let paths = &crate::machine_contract::analysis_value(&report)["paths"];
+    assert_eq!(paths["analysedFiles"], 0);
+    assert_eq!(
+        paths["extensions"]["rs"]["paths"]["scanned"],
+        serde_json::json!([])
+    );
     let diagnostic = &report.diagnostics[0];
     assert_eq!(diagnostic.file_path.as_deref(), Some("logs/boot.txt"));
     assert!(!diagnostic.is_failure());

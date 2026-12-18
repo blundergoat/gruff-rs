@@ -94,12 +94,17 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `check-ignore <paths...>` | Report whether gruff would ignore each path and why, without running analysis. |
 | `init` | Generate a starter `.gruff-rs.yaml`. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
+| `list` | Print the command table. |
 | `list-rules` | Print rule metadata as text or JSON, optionally filtered by selector. |
 | `dashboard` | Serve the local browser dashboard. |
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile.
+
 ## Output Formats
+
+In the JSON analysis report, `paths.extensions.rs.paths.scanned` lists the project-relative paths counted in `paths.analysedFiles`, sorted with each file listed once.
 
 `analyse --format <fmt>` accepts:
 

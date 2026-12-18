@@ -123,6 +123,7 @@ pub(crate) struct Config {
 /// Positive selectors narrow the scan, while negative selectors always remove matching rules.
 /// Empty sets mean the registered default rule selection remains active.
 pub(crate) struct SelectorSet {
+    pub(crate) profile_pillars: Option<Vec<Pillar>>,
     pub(crate) positive: BTreeSet<String>,
     pub(crate) negative: BTreeSet<String>,
     pub(crate) has_positive: bool,

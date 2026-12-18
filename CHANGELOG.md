@@ -4,6 +4,10 @@
 
 ### Added
 
+- `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules. `--profile default` preserves the configured selection.
+- `gruff-rs list` prints the command table.
+- JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.rs.paths.scanned`.
+
 - `hook --diff -` and `analyse --diff -` now accept unified patches on standard input without spawning Git or requiring `--diff-git-unsafe`; Git-executing `--diff` modes and `--since` stay gated behind `--diff-git-unsafe`, and `--diff-patch -` remains an `analyse` alias.
 
 ### Changed

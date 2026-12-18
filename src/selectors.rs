@@ -11,6 +11,7 @@ use super::*;
 /// An explicit include supplies a new selection. An exclude still wins when both flags match.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ExecutionSelectors {
+    pub(crate) security_profile: bool,
     pub(crate) include_rules: Vec<String>,
     pub(crate) exclude_rules: Vec<String>,
     pub(crate) include_pillars: Vec<String>,
@@ -20,9 +21,10 @@ pub(crate) struct ExecutionSelectors {
 impl ExecutionSelectors {
     /// Report whether the user narrowed execution at all.
     ///
-    /// Returns `true` when any include or exclude list for rules or pillars holds an entry, and `false` when all four lists are empty.
+    /// Returns `true` for the security profile or any explicit include or exclude list.
     pub(crate) fn is_requested(&self) -> bool {
-        !self.include_rules.is_empty()
+        self.security_profile
+            || !self.include_rules.is_empty()
             || !self.exclude_rules.is_empty()
             || !self.include_pillars.is_empty()
             || !self.exclude_pillars.is_empty()
@@ -152,10 +154,14 @@ impl Config {
             rules::builtin_registry_cached(),
             &self.custom_rules,
         );
+        let pillar_ids = |name: &str| config_loader::pillar_rule_selector(name, &catalog);
         let mut narrowed = self.clone();
         // Explicit CLI positive selectors replace project-level select/ignore lists so `--include-rule` and
         // `--include-pillar` are never silently eaten by a config `rules.ignore` entry.
-        if !selectors.include_rules.is_empty() || !selectors.include_pillars.is_empty() {
+        if selectors.security_profile
+            || !selectors.include_rules.is_empty()
+            || !selectors.include_pillars.is_empty()
+        {
             narrowed.selectors.positive.clear();
             narrowed.selectors.negative.clear();
             narrowed.selectors.has_positive = true;
@@ -166,15 +172,12 @@ impl Config {
             let ids = config_loader::exact_rule_selector(rule_id, &catalog)
                 .ok_or_else(|| format!("unknown rule `{rule_id}` in --include-rule"))?;
             narrowed.selectors.positive.extend(ids);
-            narrowed
-                .rule_settings
-                .entry(rule_id.clone())
-                .or_default()
-                .enabled = Some(true);
+            let settings = narrowed.rule_settings.entry(rule_id.clone()).or_default();
+            settings.enabled = Some(true);
         }
         // A pillar can select configured custom rules as well as built-ins in the same quality area.
         for pillar in &selectors.include_pillars {
-            let ids = config_loader::pillar_rule_selector(pillar, &catalog)
+            let ids = pillar_ids(pillar)
                 .ok_or_else(|| format!("unknown pillar `{pillar}` in --include-pillar"))?;
             narrowed.selectors.positive.extend(ids);
         }
@@ -186,10 +189,59 @@ impl Config {
         }
         // A pillar exclusion removes the whole group before it can affect the score or gate.
         for pillar in &selectors.exclude_pillars {
-            let ids = config_loader::pillar_rule_selector(pillar, &catalog)
+            let ids = pillar_ids(pillar)
                 .ok_or_else(|| format!("unknown pillar `{pillar}` in --exclude-pillar"))?;
             narrowed.selectors.negative.extend(ids);
         }
+        if selectors.security_profile {
+            narrowed.apply_security_profile(selectors, pillar_ids)?;
+        }
         Ok(narrowed)
+    }
+
+    /// Limit execution and grading to the security rules left after CLI exclusions.
+    ///
+    /// `pillar_ids` includes custom rules in the two pillars. `selectors` can narrow that set.
+    /// Returns unit on success or an error for incompatible or empty selections.
+    fn apply_security_profile(
+        &mut self,
+        selectors: &ExecutionSelectors,
+        pillar_ids: impl Fn(&str) -> Option<BTreeSet<String>>,
+    ) -> Result<(), String> {
+        let groups = [Pillar::Security, Pillar::SensitiveData].map(|pillar| {
+            (
+                pillar,
+                pillar_ids(crate::report::pillar_label(pillar)).unwrap_or_default(),
+            )
+        });
+        let allowed = groups
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().cloned())
+            .collect();
+        if selectors.include_rules.is_empty() && selectors.include_pillars.is_empty() {
+            self.selectors.positive = allowed;
+        } else if let Some(id) = self.selectors.positive.difference(&allowed).next() {
+            let flag = if selectors.include_rules.contains(id) {
+                "--include-rule"
+            } else {
+                "--include-pillar"
+            };
+            return Err(format!("{flag} selects `{id}` outside --profile security"));
+        }
+        for id in &self.selectors.positive {
+            if let Some(settings) = self.rule_settings.get_mut(id) {
+                settings.enabled = Some(true);
+            }
+        }
+        let active: Vec<_> = groups
+            .into_iter()
+            .filter(|(_, ids)| ids.iter().any(|id| self.is_rule_enabled(id)))
+            .map(|(pillar, _)| pillar)
+            .collect();
+        if active.is_empty() {
+            return Err("execution selectors leave no rules enabled for --profile security".into());
+        }
+        self.selectors.profile_pillars = Some(active);
+        Ok(())
     }
 }

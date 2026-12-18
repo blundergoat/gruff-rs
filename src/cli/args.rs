@@ -13,6 +13,9 @@ const SUBCOMMAND_HELP_TEMPLATE: &str = "\
 #[derive(Args, Clone, Debug)]
 #[command(help_template = SUBCOMMAND_HELP_TEMPLATE)]
 pub(crate) struct AnalyseArgs {
+    /// Keep configured rules (default) or run and score only security and sensitive-data.
+    #[arg(long, value_enum, default_value = "default")]
+    pub(crate) profile: Profile,
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
@@ -179,6 +182,9 @@ pub(crate) struct HookArgs {
 #[derive(Args, Debug)]
 #[command(help_template = SUBCOMMAND_HELP_TEMPLATE)]
 pub(crate) struct ReportArgs {
+    /// Keep configured rules (default) or run and score only security and sensitive-data.
+    #[arg(long, value_enum, default_value = "default")]
+    pub(crate) profile: Profile,
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,

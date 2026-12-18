@@ -430,6 +430,8 @@ pub(crate) struct Summary {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PathSummary {
     pub(crate) analysed_files: usize,
+    #[serde(skip)]
+    pub(crate) scanned: Vec<String>,
     /// Flat ignored display paths paired with canonical v3 path details at serialization.
     pub(crate) ignored_paths: Vec<String>,
     /// Additive per-entry ignore detail: path + why it was ignored. Same data as

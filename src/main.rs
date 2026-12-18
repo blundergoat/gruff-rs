@@ -188,6 +188,11 @@ fn main() -> ExitCode {
             offer_scan_config(&args.paths, args.config.as_deref(), args.no_config);
             run_report(args, writer)
         }
+        Commands::List => {
+            let mut command = Cli::command().help_template("Available commands:\n{subcommands}");
+            writer.emit_unconditional(&command.render_help().to_string());
+            ExitCode::SUCCESS
+        }
         Commands::ListRules(args) => run_list_rules(args, writer),
         Commands::Dashboard(args) => {
             init::prompt_for_command(
@@ -507,12 +512,13 @@ fn options_from_analyse(args: AnalyseArgs, fail_on: FailThreshold) -> AnalysisOp
     }
 }
 
-/// Collect the four flags that decide which rules run, so the score moves with them.
+/// Collect the profile and flags that decide which rules run and contribute to the score.
 ///
 /// `args` supplies the include and exclude rule and pillar flags, which are cloned.
-/// Returns the execution selectors holding those four lists unchanged.
+/// Returns the execution selectors with the profile and four lists.
 fn execution_selectors_from(args: &AnalyseArgs) -> ExecutionSelectors {
     ExecutionSelectors {
+        security_profile: args.profile == cli::Profile::Security,
         include_rules: args.include_rule.clone(),
         exclude_rules: args.exclude_rule.clone(),
         include_pillars: args.include_pillar.clone(),
@@ -534,7 +540,7 @@ fn display_selectors_from(args: &AnalyseArgs) -> DisplaySelectors {
     }
 }
 
-/// Map the parsed `report` flags onto analysis options, leaving diff, history, baseline path and selectors unset.
+/// Map the parsed `report` flags onto analysis options, keeping the profile and leaving diff, history and baseline path unset.
 ///
 /// `args` supplies the paths, config flags, `include_ignored`, `no_baseline` and the HTML or JSON format; `fail_on` becomes the fail threshold.
 ///
@@ -558,7 +564,10 @@ fn options_from_report(args: &ReportArgs, fail_on: FailThreshold) -> AnalysisOpt
         migrate_baseline: None,
         force_baseline_overwrite: false,
         no_baseline: args.no_baseline,
-        execution: ExecutionSelectors::default(),
+        execution: ExecutionSelectors {
+            security_profile: args.profile == cli::Profile::Security,
+            ..ExecutionSelectors::default()
+        },
         display: DisplaySelectors::default(),
     }
 }
@@ -580,7 +589,11 @@ fn run_report(args: ReportArgs, writer: OutputWriter) -> ExitCode {
         "report",
         FailThreshold::None,
         deep_scan_budget.as_ref(),
-    ) {
+    )
+    .and_then(|(root, options, config)| {
+        let selected = config.with_execution_selectors(&options.execution)?;
+        Ok((root, options, selected))
+    }) {
         Ok(triple) => triple,
         Err(error) => {
             let (root, options) = failed_setup_context(base);

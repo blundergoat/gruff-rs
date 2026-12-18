@@ -186,6 +186,7 @@ fn sample_report_with(findings: Vec<Finding>, diagnostics: Vec<RunDiagnostic>) -
         summary,
         paths: PathSummary {
             analysed_files: 1,
+            scanned: vec!["src/lib.rs".to_string()],
             ignored_paths: Vec::new(),
             ignored_path_details: Vec::new(),
             missing_paths: Vec::new(),

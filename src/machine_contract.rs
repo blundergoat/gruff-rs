@@ -146,6 +146,7 @@ fn required_report_paths(report: &AnalysisReport) -> Vec<&str> {
             .map(|ignored| ignored.path.as_str()),
     );
     paths.extend(report.paths.missing_paths.iter().map(String::as_str));
+    paths.extend(report.paths.scanned.iter().map(String::as_str));
     paths.extend(
         report
             .suppressions
@@ -218,6 +219,7 @@ pub(crate) fn analysis_value(report: &AnalysisReport) -> Value {
         }).collect::<Vec<_>>(),
         "paths": {
             "analysedFiles": analysed_file_count(report),
+            "extensions": {"rs": {"paths": {"scanned": machine_paths(&report.paths.scanned, &report.machine_context.project_root)}}},
             "details": details,
             "ignoredPaths": ignored_paths,
             "missingPaths": machine_paths(
@@ -322,17 +324,7 @@ fn summary_counts_value(report: &AnalysisReport, ignored_count: usize) -> Value 
 
 /// Return the number of discovered files for which `report` has no read failure or skip.
 pub(crate) fn analysed_file_count(report: &AnalysisReport) -> usize {
-    let unread = report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            matches!(
-                diagnostic.diagnostic_type.as_str(),
-                "read-error" | "read-skip-non-utf8"
-            )
-        })
-        .count();
-    report.paths.analysed_files.saturating_sub(unread)
+    report.paths.scanned.len()
 }
 
 /// Tally findings by their primary pillar for the summary's `findingsByPillar` map.
@@ -780,9 +772,9 @@ fn normalize_relative_path(path: &Path) -> Option<String> {
             std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
         }
     }
-    Some(if parts.is_empty() {
-        ".".to_string()
-    } else {
-        parts.join("/")
-    })
+    if parts.is_empty() {
+        return Some(".".to_string());
+    }
+    let joined = parts.join("/");
+    (crate::diff::is_relative_scan_path(&joined) && !joined.contains('\\')).then_some(joined)
 }

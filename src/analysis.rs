@@ -542,6 +542,27 @@ pub(crate) fn run_analysis_in_project(
     })
 }
 
+/// Check native names before normalized display paths can merge distinct POSIX files.
+///
+/// `project_root` anchors each source in `files`. Returns unit on success or an error for unrepresentable paths.
+fn validate_source_paths(project_root: &Path, files: &[SourceFile]) -> Result<(), RunFailure> {
+    if files.iter().any(|file| {
+        let relative = file
+            .absolute_path
+            .strip_prefix(project_root)
+            .unwrap_or(&file.absolute_path);
+        !relative
+            .to_str()
+            .is_some_and(|path| cfg!(windows) || !path.contains('\\'))
+            || !crate::diff::is_relative_scan_path(&file.display_path)
+    }) {
+        return Err(RunFailure::ReportPath(
+            "a source path is not portable. Rename it or exclude it from the scan".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Run discovery, diff selection, rules and report assembly for `run_analysis_in_project` on the current thread.
 ///
 /// `project_root`, `options` and `config` are passed through unchanged from `run_analysis_in_project`.
@@ -552,6 +573,7 @@ fn analyse_in_project(
     config: &Config,
 ) -> Result<AnalysisReport, RunFailure> {
     let mut discovery = discover_sources(project_root, options, config);
+    validate_source_paths(project_root, &discovery.files)?;
     let mut diagnostics = missing_path_diagnostics(&discovery.missing_paths);
     diagnostics.extend(excluded_security_rule_diagnostics(config));
     let diff_filter = resolve_diff_filter(project_root, options, &discovery.files)
@@ -1102,11 +1124,24 @@ fn report_run_info(project_root: &Path, options: &AnalysisOptions) -> RunInfo {
 
 /// Turn the discovery result into the report's path section.
 ///
-/// `discovery` is consumed for its file count, ignored paths with their details, and missing paths.
-/// Returns the path summary with the number of analysed files and those three lists moved in unchanged.
-fn report_path_summary(discovery: DiscoveryResult) -> PathSummary {
+/// Returns the discovered paths in `discovery` except those that `diagnostics` identify as unreadable.
+/// A parse error still counts as analysis because text rules could inspect the source.
+fn report_path_summary(discovery: DiscoveryResult, diagnostics: &[RunDiagnostic]) -> PathSummary {
+    let mut scanned = analysed_display_paths(&discovery.files);
+    for diagnostic in diagnostics {
+        if !matches!(
+            diagnostic.diagnostic_type.as_str(),
+            "read-error" | "read-skip-non-utf8"
+        ) {
+            continue;
+        }
+        if let Some(path) = &diagnostic.file_path {
+            scanned.remove(path);
+        }
+    }
     PathSummary {
         analysed_files: discovery.files.len(),
+        scanned: scanned.into_iter().collect(),
         ignored_paths: discovery.ignored_paths,
         ignored_path_details: discovery.ignored_path_details,
         missing_paths: discovery.missing_paths,
@@ -1199,7 +1234,7 @@ pub(crate) fn build_report(
         },
         run: report_run_info(project_root, options),
         summary,
-        paths: report_path_summary(discovery),
+        paths: report_path_summary(discovery, &diagnostics),
         diagnostics,
         suppressions: suppressions.summaries,
         findings,

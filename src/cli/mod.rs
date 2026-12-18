@@ -250,6 +250,8 @@ pub(crate) enum Commands {
     Hook(HookArgs),
     /// Render a gruff report to stdout or a file.
     Report(ReportArgs),
+    /// List the available commands.
+    List,
     /// List gruff rule metadata.
     #[command(alias = "rules")]
     ListRules(ListRulesArgs),
@@ -265,6 +267,13 @@ pub(crate) enum Commands {
     Init(InitArgs),
     /// Rewrite a 0.5 config for the current schema, writing the result to a different file.
     MigrateConfig(MigrateConfigArgs),
+}
+
+/// Rule selection and scoring for analyse and report.
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Default,
+    Security,
 }
 
 // Formats accepted by the full analysis command.
