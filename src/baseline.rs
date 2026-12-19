@@ -145,7 +145,7 @@ fn baseline_document(
     Ok(BaselineData {
         schema_version: Some(BASELINE_SCHEMA_VERSION.to_string()),
         tool_language: Some(TOOL_LANGUAGE.to_string()),
-        generated_at: Some(Utc::now().to_rfc3339()),
+        generated_at: Some(timestamp::utc_timestamp()),
         occurrences: Some(rows.into_values().collect()),
         sensitive: Some(SensitiveSummary {
             eligible: false,
@@ -1229,7 +1229,7 @@ pub(crate) fn record_history(
         .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
         .unwrap_or_default();
     entries.push(json!({
-        "recordedAt": Utc::now().to_rfc3339(),
+        "recordedAt": timestamp::utc_timestamp(),
         "findings": findings.len(),
         "score": score_report(findings, config, evaluated_files).composite,
     }));

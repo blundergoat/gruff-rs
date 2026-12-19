@@ -3,7 +3,6 @@
 //! Scan commands resolve the target and config, run the requested checks, and render the result.
 //! The same outcome determines what the caller sees and which exit status their script receives.
 
-use chrono::Utc;
 use clap::builder::styling;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
@@ -61,6 +60,8 @@ mod scoring;
 mod selectors;
 mod source;
 mod summary;
+mod timestamp;
+mod yaml;
 
 pub(crate) use parser::{
     byte_line_from_starts, extract_rust_comments, line_starts, rust_code_reference_source,

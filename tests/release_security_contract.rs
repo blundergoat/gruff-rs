@@ -3,10 +3,12 @@
 //! Reject floating action or tool versions, unexpected GitHub write authority, and incomplete platform pins before CI executes them.
 //! A deliberately unpinned action proves the reference guard can catch the failure.
 
-use serde_yaml::{Mapping, Value};
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+
+type Mapping = Map<String, Value>;
 
 const EXPECTED_ACTION_PINS: &[(&str, &str, &str)] = &[
     (
@@ -75,7 +77,7 @@ fn read_workspace_text(relative_path: &str) -> String {
 /// Returns the parsed YAML document, and panics when the file cannot be read or its text is not valid YAML.
 fn read_workflow_yaml(relative_path: &str) -> Value {
     let workflow_text = read_workspace_text(relative_path);
-    serde_yaml::from_str(&workflow_text)
+    serde_saphyr::from_str(&workflow_text)
         .unwrap_or_else(|error| panic!("{relative_path} must be valid YAML: {error}"))
 }
 
@@ -86,7 +88,7 @@ fn read_workflow_yaml(relative_path: &str) -> Value {
 fn required_mapping<'a>(value: &'a Value, context: &str) -> Result<&'a Mapping, String> {
     // A non-mapping value means GitHub cannot apply the expected workflow contract.
     value
-        .as_mapping()
+        .as_object()
         .ok_or_else(|| format!("{context} must be a mapping"))
 }
 
@@ -101,7 +103,7 @@ fn required_field<'a>(
 ) -> Result<&'a Value, String> {
     // A missing field means users cannot rely on that workflow permission or job.
     mapping
-        .get(Value::String(field_name.to_string()))
+        .get(field_name)
         .ok_or_else(|| format!("{context} is missing `{field_name}`"))
 }
 
@@ -139,7 +141,7 @@ fn require_contents_permission(
     // One contents entry is the complete reviewed authority visible to maintainers.
     (permissions.len() == 1
         && permissions
-            .get(Value::String("contents".to_string()))
+            .get("contents")
             .and_then(Value::as_str)
             .is_some_and(|actual_access| actual_access == expected_access))
     .then_some(())
@@ -154,7 +156,7 @@ fn validate_ci_workflow_permissions() -> Result<(), String> {
     require_contents_permission(ci_mapping, "CI workflow", "read")?;
     let ci_verify_job = required_job(&ci_workflow, "verify")?;
     // Job-level permission overrides would escape the reviewed read-only CI default.
-    if ci_verify_job.contains_key(Value::String("permissions".to_string())) {
+    if ci_verify_job.contains_key("permissions") {
         return Err("CI verify job must inherit the read-only workflow permission".to_string());
     }
     Ok(())
@@ -209,7 +211,7 @@ fn validate_release_secret_scope(
         );
     }
     let publish_crate_yaml =
-        serde_yaml::to_string(required_job(release_workflow, "publish_crate")?)
+        serde_saphyr::to_string(required_job(release_workflow, "publish_crate")?)
             .map_err(|error| error.to_string())?;
     // The single crate credential reference must remain inside the tag-only crate job.
     if !publish_crate_yaml.contains("secrets.CARGO_REGISTRY_TOKEN") {

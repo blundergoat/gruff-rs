@@ -1119,7 +1119,7 @@ fn report_run_info(project_root: &Path, options: &AnalysisOptions) -> RunInfo {
         project_root: project_root.display().to_string(),
         format: options.format.as_str().to_string(),
         fail_on: options.fail_on.as_str().to_string(),
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at: timestamp::utc_timestamp(),
     }
 }
 

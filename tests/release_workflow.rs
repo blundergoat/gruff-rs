@@ -3,9 +3,11 @@
 //! They parse the checked-in YAML so candidate runs must pass source, package, matrix, archive, and checksum gates before tag-only publication.
 //! Negative mutations prove each load-bearing edge and draft stage is enforced.
 
-use serde_yaml::{Mapping, Value};
+use serde_json::{Map, Value};
 use std::fs;
 use std::path::PathBuf;
+
+type Mapping = Map<String, Value>;
 
 /// Locate the workflow a maintainer dispatches or triggers with a release tag.
 ///
@@ -22,14 +24,7 @@ fn read_release_workflow() -> Value {
     // A missing file means the selected ref offers maintainers no release workflow.
     let workflow_text = fs::read_to_string(&workflow_path).expect("release workflow is readable");
     // Invalid YAML means GitHub cannot present the release workflow to a maintainer.
-    serde_yaml::from_str(&workflow_text).expect("release workflow is valid YAML")
-}
-
-/// Build a YAML mapping key without scattering representation details through tests.
-///
-/// Returns `key` copied into a `Value::String` for mapping lookups and inserts.
-fn yaml_key(key: &str) -> Value {
-    Value::String(key.to_string())
+    serde_saphyr::from_str(&workflow_text).expect("release workflow is valid YAML")
 }
 
 /// Read a required mapping whose absence means the workflow graph is incomplete.
@@ -39,7 +34,7 @@ fn yaml_key(key: &str) -> Value {
 fn required_mapping<'a>(value: &'a Value, context: &str) -> Result<&'a Mapping, String> {
     // A non-mapping value means the maintainer-facing workflow section is missing.
     value
-        .as_mapping()
+        .as_object()
         .ok_or_else(|| format!("{context} must be a mapping"))
 }
 
@@ -54,7 +49,7 @@ fn required_field<'a>(
 ) -> Result<&'a Value, String> {
     // A missing field means GitHub cannot enforce that part of the release journey.
     mapping
-        .get(yaml_key(field))
+        .get(field)
         .ok_or_else(|| format!("{context} is missing `{field}`"))
 }
 
@@ -85,16 +80,16 @@ fn required_job_mut<'a>(
 ) -> Result<&'a mut Mapping, String> {
     // A non-mapping root means the negative test cannot model a real workflow edit.
     let workflow_mapping = workflow
-        .as_mapping_mut()
+        .as_object_mut()
         .ok_or_else(|| "workflow must be a mapping".to_string())?;
     // Missing jobs mean there is no graph edge for the negative test to remove.
     let jobs = workflow_mapping
-        .get_mut(yaml_key("jobs"))
-        .and_then(Value::as_mapping_mut)
+        .get_mut("jobs")
+        .and_then(Value::as_object_mut)
         .ok_or_else(|| "workflow jobs must be a mapping".to_string())?;
     // Missing named jobs already violate the intended graph contract.
-    jobs.get_mut(yaml_key(job_name))
-        .and_then(Value::as_mapping_mut)
+    jobs.get_mut(job_name)
+        .and_then(Value::as_object_mut)
         .ok_or_else(|| format!("job `{job_name}` must be a mapping"))
 }
 
@@ -107,7 +102,7 @@ fn job_needs(job: &Mapping, job_name: &str) -> Result<Vec<String>, String> {
     let needs = required_field(job, "needs", &format!("job `{job_name}`"))?;
     match needs {
         Value::String(name) => Ok(vec![name.clone()]),
-        Value::Sequence(names) => names
+        Value::Array(names) => names
             .iter()
             .map(|name| {
                 // A non-string prerequisite cannot identify a visible workflow job.
@@ -128,12 +123,12 @@ fn job_needs(job: &Mapping, job_name: &str) -> Result<Vec<String>, String> {
 fn job_run_script(job: &Mapping) -> Result<String, String> {
     // Missing or non-list steps mean the job cannot run its visible release gates.
     let steps = required_field(job, "steps", "job")?
-        .as_sequence()
+        .as_array()
         .ok_or_else(|| "job steps must be a sequence".to_string())?;
     Ok(steps
         .iter()
-        .filter_map(Value::as_mapping)
-        .filter_map(|step| step.get(yaml_key("run")))
+        .filter_map(Value::as_object)
+        .filter_map(|step| step.get("run"))
         .filter_map(Value::as_str)
         .collect::<Vec<_>>()
         .join("\n"))
@@ -208,7 +203,7 @@ fn require_release_tag_trigger(triggers: &Mapping) -> Result<(), String> {
     )?;
     // Missing, empty, or non-list tags mean a maintainer's vX.Y.Z push may never start.
     let tag_filters = required_field(push, "tags", "push trigger")?
-        .as_sequence()
+        .as_array()
         .ok_or_else(|| "push trigger tags must be a sequence".to_string())?;
     // The source script applies exact SemVer after this valid GitHub glob matches.
     (tag_filters.len() == 1
@@ -233,12 +228,12 @@ fn require_candidate_job_is_read_only(job: &Mapping, job_name: &str) -> Result<(
     // Missing contents access or any extra scope means candidate authority expanded.
     (permissions.len() == 1
         && permissions
-            .get(yaml_key("contents"))
+            .get("contents")
             .and_then(Value::as_str)
             .is_some_and(|access| access == "read"))
     .then_some(())
     .ok_or_else(|| format!("job `{job_name}` must have only read contents permission"))?;
-    (!job.contains_key(yaml_key("environment")))
+    (!job.contains_key("environment"))
         .then_some(())
         .ok_or_else(|| format!("job `{job_name}` must not enter a publication environment"))
 }
@@ -251,7 +246,7 @@ fn require_candidate_job_is_read_only(job: &Mapping, job_name: &str) -> Result<(
 fn require_candidate_jobs_have_no_secrets(candidate_jobs: [&Mapping; 3]) -> Result<(), String> {
     let shared_job_yaml = candidate_jobs
         .into_iter()
-        .map(serde_yaml::to_string)
+        .map(serde_saphyr::to_string)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?
         .join("\n");
@@ -296,7 +291,7 @@ fn validate_candidate_verification_jobs(
 
     require_job_need(build, "build", "source_verify")?;
     require_run_stage(build, "build", "stage-archive")?;
-    let build_yaml = serde_yaml::to_string(build).map_err(|error| error.to_string())?;
+    let build_yaml = serde_saphyr::to_string(build).map_err(|error| error.to_string())?;
     build_yaml
         .contains("fromJSON(needs.source_verify.outputs.build_matrix)")
         .then_some(())
@@ -448,8 +443,8 @@ fn validate_release_workflow(workflow: &Value) -> Result<(), String> {
 fn set_job_needs(workflow: &mut Value, job_name: &str, prerequisites: &[&str]) {
     let job = required_job_mut(workflow, job_name).expect("negative-test job exists");
     job.insert(
-        yaml_key("needs"),
-        Value::Sequence(
+        "needs".to_string(),
+        Value::Array(
             prerequisites
                 .iter()
                 .map(|name| Value::String((*name).to_string()))
@@ -465,7 +460,7 @@ fn set_job_needs(workflow: &mut Value, job_name: &str, prerequisites: &[&str]) {
 /// Returns unit.
 fn set_job_text_field(workflow: &mut Value, job_name: &str, field: &str, value: &str) {
     let job = required_job_mut(workflow, job_name).expect("negative-test job exists");
-    job.insert(yaml_key(field), Value::String(value.to_string()));
+    job.insert(field.to_string(), Value::String(value.to_string()));
 }
 
 /// Rewrite controlled workflow YAML to prove the validator notices a removed or weakened gate.
@@ -478,12 +473,12 @@ fn replace_workflow_yaml_text(
     original_text: &str,
     replacement_text: &str,
 ) -> Value {
-    let workflow_text = serde_yaml::to_string(workflow).expect("workflow serializes");
+    let workflow_text = serde_saphyr::to_string(workflow).expect("workflow serializes");
     assert!(
         workflow_text.contains(original_text),
         "negative mutation source `{original_text}` is present"
     );
-    serde_yaml::from_str(&workflow_text.replacen(original_text, replacement_text, 1))
+    serde_saphyr::from_str(&workflow_text.replacen(original_text, replacement_text, 1))
         .expect("negative workflow mutation parses")
 }
 
@@ -500,34 +495,34 @@ fn replace_job_yaml_text(
     replacement_text: &str,
 ) {
     let job = required_job_mut(workflow, job_name).expect("negative-test job exists");
-    let job_text = serde_yaml::to_string(job).expect("negative-test job serializes");
+    let job_text = serde_saphyr::to_string(job).expect("negative-test job serializes");
     assert!(
         job_text.contains(original_text),
         "negative mutation source `{original_text}` is present in `{job_name}`"
     );
     let replacement_job: Value =
-        serde_yaml::from_str(&job_text.replacen(original_text, replacement_text, 1))
+        serde_saphyr::from_str(&job_text.replacen(original_text, replacement_text, 1))
             .expect("negative job parses");
     // A non-mapping replacement would no longer represent a runnable GitHub job.
     *job = replacement_job
-        .as_mapping()
+        .as_object()
         .expect("negative job remains a mapping")
         .clone();
 }
 
-/// Prove one YAML text replacement makes validation fail with the expected operator-facing error.
+/// Replace `original_text` with `replacement_text` in `job_name` and require validation to report `expected_error`.
+/// Both source verification and publication package the crate, so searching the whole document would depend on job order.
 ///
-/// Reads the live release workflow, replaces the first occurrence of `original_text` with `replacement_text`, and validates the result.
-/// Panics when `validate_release_workflow` accepts the edit or returns an error that does not contain `expected_error`.
-/// Also panics when the workflow cannot be read, `original_text` is absent, or the edited text does not parse.
-/// Returns unit.
-fn assert_workflow_yaml_mutation_rejected(
+/// Returns unit on the expected rejection.
+/// Panics if the job or text is missing, the edited YAML cannot be read, or the expected rejection is absent.
+fn assert_job_yaml_mutation_rejected(
+    job_name: &str,
     original_text: &str,
     replacement_text: &str,
     expected_error: &str,
 ) {
-    let workflow =
-        replace_workflow_yaml_text(&read_release_workflow(), original_text, replacement_text);
+    let mut workflow = read_release_workflow();
+    replace_job_yaml_text(&mut workflow, job_name, original_text, replacement_text);
     let rejection_context = format!("removed release gate `{original_text}` is rejected");
     let error = validate_release_workflow(&workflow).expect_err(&rejection_context);
     assert!(
@@ -611,37 +606,44 @@ fn release_workflow_rejects_regex_style_tag_glob() {
 /// Prove every shared candidate gate remains load-bearing in the parsed graph.
 #[test]
 fn release_workflow_rejects_omitted_candidate_gates() {
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "source_verify",
         "resolve-source",
         "source-resolution-disabled",
         "resolve-source",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "source_verify",
         "scripts/preflight-checks.sh",
         "preflight-disabled",
         "scripts/preflight-checks.sh",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "source_verify",
         "cargo package --locked",
         "cargo package --unlocked",
         "cargo package --locked",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "source_verify",
         "write-source-manifest",
         "source-manifest-disabled",
         "write-source-manifest",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "build",
         "fromJSON(needs.source_verify.outputs.build_matrix)",
         "fromJSON('{}')",
         "build matrix must come from verified source outputs",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "build",
         "stage-archive",
         "archive-stage-disabled",
         "stage-archive",
     );
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "asset_verify",
         "verify-assets",
         "asset-verification-disabled",
         "verify-assets",
@@ -664,7 +666,8 @@ fn release_workflow_rejects_missing_draft_verification() {
 /// Prove a rerun cannot overwrite assets on a draft this run never verified.
 #[test]
 fn release_workflow_rejects_clobbering_existing_draft_assets() {
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "publish_github",
         "gh release upload",
         "gh release upload --clobber",
         "must not clobber existing draft assets",
@@ -674,7 +677,8 @@ fn release_workflow_rejects_clobbering_existing_draft_assets() {
 /// Prove recovery cannot discard the evidence an operator needs to investigate.
 #[test]
 fn release_workflow_rejects_deleting_an_existing_release() {
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "publish_github",
         "gh release create",
         "gh release delete --yes \"v$RELEASE_VERSION\" || true\n          gh release create",
         "must not delete an existing release",
@@ -684,7 +688,8 @@ fn release_workflow_rejects_deleting_an_existing_release() {
 /// Prove creation cannot be skipped by probing for a release that already exists.
 #[test]
 fn release_workflow_rejects_gating_draft_creation_on_an_existence_probe() {
-    assert_workflow_yaml_mutation_rejected(
+    assert_job_yaml_mutation_rejected(
+        "publish_github",
         "gh release create",
         "gh release view \"v$RELEASE_VERSION\" >/dev/null 2>&1 || gh release create",
         "must not be gated on an existing-release probe",

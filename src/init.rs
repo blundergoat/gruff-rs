@@ -7,6 +7,7 @@ use crate::cli::{FailThreshold, InitArgs, OutputWriter};
 use crate::config::{Config, DeepScanBudget, DEFAULT_ABBREVIATIONS, SCHEMA_VERSION};
 use crate::rules::{builtin_registry, OptionValueKind, RuleDefinition, RuleRegistry};
 use crate::Severity;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -629,11 +630,11 @@ pub(crate) fn read_existing_ignore_patterns(path: &Path) -> Vec<String> {
 ///
 /// `value` is the parsed YAML root.
 /// Returns the string ignore patterns in file order, or an empty list when `paths.ignore` is absent or non-sequence.
-fn extract_ignore_patterns(value: &serde_yaml::Value) -> Vec<String> {
+fn extract_ignore_patterns(value: &Value) -> Vec<String> {
     value
         .get("paths")
         .and_then(|paths| paths.get("ignore"))
-        .and_then(|ignore| ignore.as_sequence())
+        .and_then(Value::as_array)
         .map(|seq| {
             seq.iter()
                 .filter_map(|entry| entry.as_str().map(str::to_string))
@@ -658,10 +659,10 @@ pub(crate) fn read_existing_fail_on(path: &Path) -> BTreeMap<String, FailThresho
 ///
 /// `value` is the parsed YAML root.
 /// Returns the `analyse` and `report` entries that parse as valid thresholds, or an empty map when absent.
-fn extract_fail_on(value: &serde_yaml::Value) -> BTreeMap<String, FailThreshold> {
+fn extract_fail_on(value: &Value) -> BTreeMap<String, FailThreshold> {
     value
         .get("failOn")
-        .and_then(|v| v.as_mapping())
+        .and_then(Value::as_object)
         .map(|mapping| mapping.iter().filter_map(parse_preserved_entry).collect())
         .unwrap_or_default()
 }
@@ -670,7 +671,7 @@ fn extract_fail_on(value: &serde_yaml::Value) -> BTreeMap<String, FailThreshold>
 ///
 /// `value` is the parsed YAML root.
 /// Returns the parsed severity, or `None` when absent or a legacy command map.
-fn extract_display_floor(value: &serde_yaml::Value) -> Option<Severity> {
+fn extract_display_floor(value: &Value) -> Option<Severity> {
     value.get("minimumSeverity")?.as_str()?.parse().ok()
 }
 
@@ -678,17 +679,14 @@ fn extract_display_floor(value: &serde_yaml::Value) -> Option<Severity> {
 ///
 /// `value` is the parsed YAML root.
 /// Returns `DeepScanBudget::default()` when absent, or the preserved members with defaults for missing/invalid fields.
-fn extract_deep_scan_budget(value: &serde_yaml::Value) -> DeepScanBudget {
-    let Some(mapping) = value
-        .get("deepScanBudget")
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
+fn extract_deep_scan_budget(value: &Value) -> DeepScanBudget {
+    let Some(mapping) = value.get("deepScanBudget").and_then(Value::as_object) else {
         return DeepScanBudget::default();
     };
     let defaults = DeepScanBudget::default();
     let enabled = mapping
-        .get(serde_yaml::Value::from("enabled"))
-        .and_then(serde_yaml::Value::as_bool)
+        .get("enabled")
+        .and_then(Value::as_bool)
         .unwrap_or(defaults.enabled);
     let max_lines = preserved_positive_usize(mapping, "maxLines").unwrap_or(defaults.max_lines);
     let max_bytes = preserved_positive_usize(mapping, "maxBytes").unwrap_or(defaults.max_bytes);
@@ -705,25 +703,22 @@ fn extract_deep_scan_budget(value: &serde_yaml::Value) -> DeepScanBudget {
 /// `mapping` is the parsed `deepScanBudget` block and `key` is the member name, such as `maxLines` or `maxBytes`.
 ///
 /// Returns the value when it is a positive integer that fits `usize`, or `None` when it is missing, not an unsigned integer, zero, or too large.
-fn preserved_positive_usize(mapping: &serde_yaml::Mapping, key: &str) -> Option<usize> {
+fn preserved_positive_usize(mapping: &Map<String, Value>, key: &str) -> Option<usize> {
     mapping
-        .get(serde_yaml::Value::from(key))
-        .and_then(serde_yaml::Value::as_u64)
+        .get(key)
+        .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .filter(|value| *value > 0)
 }
 
 /// Parse one supported preserved threshold, returning `None` for entries the generated UI cannot honor.
-fn parse_preserved_entry(
-    (key, value): (&serde_yaml::Value, &serde_yaml::Value),
-) -> Option<(String, FailThreshold)> {
-    let command = key.as_str()?;
+fn parse_preserved_entry((command, value): (&String, &Value)) -> Option<(String, FailThreshold)> {
     // Only commands with a severity gate have a meaningful value to preserve.
-    if !matches!(command, "analyse" | "report") {
+    if !matches!(command.as_str(), "analyse" | "report") {
         return None;
     }
     let threshold: FailThreshold = value.as_str()?.parse().ok()?;
-    Some((command.to_string(), threshold))
+    Some((command.clone(), threshold))
 }
 
 /// Read an existing YAML file for best-effort setting preservation during regeneration.
@@ -732,13 +727,13 @@ fn parse_preserved_entry(
 /// `path` is the config file to read, and `purpose` names the preserved setting in the stderr warning for malformed YAML.
 ///
 /// Returns the parsed YAML document when the file exists, reads as text, and parses, or `None` otherwise.
-fn read_existing_yaml(path: &Path, purpose: &str) -> Option<serde_yaml::Value> {
+fn read_existing_yaml(path: &Path, purpose: &str) -> Option<Value> {
     // A missing destination is a normal first-run state with nothing to preserve.
     if !path.exists() {
         return None;
     }
     let content = fs::read_to_string(path).ok()?;
-    match serde_yaml::from_str(&content) {
+    match crate::yaml::parse(&content) {
         Ok(value) => Some(value),
         Err(error) => {
             // For example, a user may leave an unclosed quote while invoking `init --force` to repair the config.

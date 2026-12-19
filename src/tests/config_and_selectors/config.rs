@@ -842,6 +842,19 @@ pub(crate) fn rules_retired_in_0_7_0_name_their_release_and_migrate_away() {
     load_config(dir.path(), &default_test_options()).expect("migrated config loads cleanly");
 }
 
+/// A retired rule inside a flow mapping forces a YAML rewrite. Ignore patterns must survive it as strings.
+#[test]
+pub(crate) fn migration_keeps_plain_ignore_patterns_when_regenerating_yaml() {
+    let original =
+        "paths: {ignore: [on, off, 007, 1_000, 0XFF]}\nrules: {docs.stale-todo: {enabled: true}}\n";
+    let migration =
+        crate::migrate_config::migrate_config_text(original).expect("legacy YAML migrates");
+    let dir = tempdir().expect("tempdir");
+    write_config(dir.path(), &migration.text);
+    let config = load_config(dir.path(), &default_test_options()).expect("rewritten config loads");
+    assert_eq!(config.ignored_paths, ["on", "off", "007", "1_000", "0XFF"]);
+}
+
 /// Migration refuses to empty a non-empty `rules.select` and leaves non-retired rule typos untouched for the loader to reject.
 #[test]
 pub(crate) fn migrate_config_refuses_emptied_select_and_preserves_unknown_typos() {

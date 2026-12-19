@@ -1,6 +1,6 @@
 ---
 category: preflight
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-20
 ---
 
 ## Footgun: Preflight Shows Only The Last 20 Lines Of A Failed Check
@@ -150,6 +150,20 @@ the executable at the requested install-root destination first: it reuses an
 exact reported version and requests a forced Cargo replacement only when an
 existing destination is wrong. Keep that check destination-aware so `--root`
 does not accidentally accept a matching binary found elsewhere on `PATH`.
+
+## Footgun: A Workflow Command Can Appear In Several Jobs
+
+**Status:** active | **Created:** 2026-12-20 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** In negative release tests, select the job by name before replacing a command.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**Prevention:** Use the helper in `tests/release_workflow.rs` (search: `fn replace_job_yaml_text`) for job-specific edits.
+Reserve whole-workflow replacements for text that is unique across the document.
+
+In `.github/workflows/release.yml`, both `source_verify` and `publish_crate` run `cargo package --locked`.
+When the YAML migration changed the order of serialized job names, the first match moved to `publish_crate`.
+The test `release_workflow_rejects_omitted_candidate_gates` then left the source check intact and the validator correctly accepted it.
 
 ## Footgun: Release Pin Tests Scan Shell Source As Commands
 

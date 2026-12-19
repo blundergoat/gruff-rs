@@ -18,7 +18,7 @@ pub(crate) fn json_report_uses_schema_version() {
             project_root: ".".to_string(),
             format: "json".to_string(),
             fail_on: "none".to_string(),
-            generated_at: Utc::now().to_rfc3339(),
+            generated_at: "2026-05-13T00:00:00+00:00".to_string(),
         },
         summary: Summary {
             advisory: 0,
