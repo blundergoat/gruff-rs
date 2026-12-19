@@ -29,6 +29,14 @@ glob_scan_max_depth = 3
 # or file names such as secrets/ or credentials*, which collide with ordinary
 # application code. The Bash deny hook covers shell access to home stores.
 "**/.env*" = "deny"
+"**/.env" = "deny"
+"**/.env.local" = "deny"
+"**/.env.development" = "deny"
+"**/.env.production" = "deny"
+"**/.env.staging" = "deny"
+"**/.env.test" = "deny"
+"**/.envrc" = "deny"
+"**/.env.*.local" = "deny"
 "**/.ssh/**" = "deny"
 "**/.aws/**" = "deny"
 "**/.gnupg/**" = "deny"

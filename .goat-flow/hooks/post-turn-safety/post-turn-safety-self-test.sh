@@ -12,7 +12,8 @@
 #   - untracked text above the byte cap is reported as unread rather than passing as clean;
 #   - an oversized blob that exists only in the index is still scanned, so a credential staged and then shrunk or
 #     deleted in the worktree cannot slip through;
-#   - a binary changed path is reported as unread, because it carries no text hunks for the detectors.
+#   - a checked binary without findings warns about incomplete text coverage and exits 0;
+#   - a binary containing a detectable credential blocks with exit 2.
 #
 # Since goat-flow 1.19.0 the hook is the Node `post-turn-safety.mjs`, which has one scan path, so every case runs once.
 # The Bash hook's two dispatch paths, and the fail-open its untested fallback once hid, retired with it. The allow-marker
@@ -121,14 +122,15 @@ init_staged_oversized_repo() {
   esac
 }
 
-# Creates a repository whose only staged change is binary, which has no added text hunks for the detectors to read.
+# Creates a repository whose only staged change is a binary with the supplied payload.
 init_binary_change_repo() {
   local repository=$1
+  local payload=$2
 
   mkdir -p "$repository"
   git -C "$repository" init -q
   commit_self_test_baseline "$repository"
-  printf '\000\001\002\003payload\000\007' >"$repository/asset.bin"
+  printf '\000\001\002\003%s\000\007' "$payload" >"$repository/asset.bin"
   git -C "$repository" add asset.bin
 }
 
@@ -202,8 +204,9 @@ write_oversized_text_file "$WORK_DIR/oversized-untracked/big.txt"
 init_staged_oversized_repo "$WORK_DIR/staged-oversized-shrunk" shrunk
 init_staged_oversized_repo "$WORK_DIR/staged-oversized-deleted" deleted
 
-# A binary changed path has no text hunks, so it is unread by definition and must say so.
-init_binary_change_repo "$WORK_DIR/binary-change"
+# The limited scanner checks both binaries for embedded tokens.
+init_binary_change_repo "$WORK_DIR/binary-change" "payload"
+init_binary_change_repo "$WORK_DIR/binary-hazard" "$HAZARD_TOKEN"
 
 run_hook_in "$WORK_DIR/no-git"
 expect_hook_status 2 "unavailable scan"
@@ -248,8 +251,7 @@ expect_hook_status 2 "allow marker on a conflict marker"
 
 run_hook_in "$WORK_DIR/oversized-untracked" "$OVERSIZE_CAP_BYTES"
 expect_hook_status 2 "oversized untracked text"
-# Assert the reason, not just the status. Oversized and binary both exit 2, so a status-only test would pass straight
-# through a change that reclassified one as the other.
+# Pin the unread diagnostic to the oversized text file so a different failure cannot satisfy the check.
 [[ $HOOK_OUTPUT == *"oversized untracked text not scanned in big.txt"* ]] \
   || fail_post_turn_safety_test "oversized untracked text did not report unread coverage"
 
@@ -266,8 +268,13 @@ expect_hook_status 2 "staged oversized with deleted worktree copy"
   || fail_post_turn_safety_test "staged oversized with deleted worktree copy did not reach the credential"
 
 run_hook_in "$WORK_DIR/binary-change"
-expect_hook_status 2 "binary changed path"
-[[ $HOOK_OUTPUT == *"binary changed path not scanned in asset.bin"* ]] \
-  || fail_post_turn_safety_test "binary changed path did not report unread coverage"
+expect_hook_status 0 "binary checked without findings"
+[[ $HOOK_OUTPUT == *"checked for embedded secrets. No findings. Full text coverage unavailable."* ]] \
+  || fail_post_turn_safety_test "binary checked without findings did not warn about incomplete coverage"
 
-printf 'PASS: post-turn safety blocks unavailable scans, every reachable added-line prefix, hazards, oversized and binary unread content, and index-only credentials, while allowing clean repositories and line-scoped allow markers\n'
+run_hook_in "$WORK_DIR/binary-hazard"
+expect_hook_status 2 "binary with embedded credential"
+[[ $HOOK_OUTPUT == *"AWS access key in asset.bin"* ]] \
+  || fail_post_turn_safety_test "binary with embedded credential did not report its finding"
+
+printf 'PASS: post-turn safety blocks unavailable scans, unread oversized text, and text, binary, and index-only hazards. It allows clean repositories and line-scoped markers and warns on incomplete binary coverage.\n'
