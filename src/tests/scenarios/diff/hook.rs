@@ -44,7 +44,7 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
 
     assert_eq!(value["contractVersion"], "gruff.hook.v2");
     assert_eq!(value["analyzer"]["name"], "gruff-rs");
-    // v2's twelve advertisements, each of which must be true of this port rather than merely present.
+    // Each advertised capability must be true of this port.
     for capability in [
         "baseline",
         "baselineV3",
@@ -57,6 +57,7 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
         "metadata",
         "newOnly",
         "scopeField",
+        "sizeBandCrossings",
         "stableIdentity",
     ] {
         assert_eq!(value["supports"][capability], true, "{capability}");
@@ -67,6 +68,10 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
     assert_eq!(value["flags"]["diff"], "--diff");
     assert_eq!(value["flags"]["failOnDiagnostics"], "--fail-on-diagnostics");
     assert_eq!(value["flags"]["minConfidence"], "--min-confidence");
+    assert_eq!(
+        value["flags"]["sizeBandCrossings"],
+        "--report-size-crossings"
+    );
     assert_eq!(value["flagOrder"], "any");
 }
 
@@ -343,6 +348,78 @@ pub(crate) fn hook_reports_ignored_paths_and_config_errors_in_band() {
     assert!(error["config"]["error"]["remediation"]
         .as_str()
         .is_some_and(|text| text.contains("configuration")));
+}
+
+/// The hook requires Git permission and reports an existing violation once it reaches 75 lines, only on request.
+#[test]
+pub(crate) fn hook_size_crossings_preserve_new_only_and_require_git_permission() {
+    assert!(Cli::try_parse_from([
+        "gruff-rs",
+        "hook",
+        "--report-size-crossings",
+        "--diff",
+        "HEAD"
+    ])
+    .is_err());
+    let _guard = analysis_lock();
+    let repo = tempdir().expect("tempdir");
+    init_git_repo(repo.path());
+    std::fs::create_dir_all(repo.path().join("src")).expect("src");
+    let write = |lines: usize| {
+        // The signature, return expression and closing brace account for three lines of the measured function.
+        let body = "    value += 1;\n".repeat(lines - 3);
+        std::fs::write(repo.path().join("src/lib.rs"),
+            format!("//! Example.\n/// Grow the value.\npub fn grow(mut value: i32) -> i32 {{\n{body}    value\n}}\n")).expect("source");
+    };
+    write(60);
+    git(repo.path(), &["add", "src/lib.rs"]);
+    git(repo.path(), &["commit", "-m", "lower band"]);
+    let options = hook_diff_test_options();
+    let config = Config::default();
+    let prior = crate::hook::diff_base_stable_identities(repo.path(), &options, &config, "HEAD")
+        .expect("base");
+    for lines in [74, 75, 76] {
+        write(lines);
+        let mut legacy = analyse_lib_no_config(repo.path());
+        assert_has_rule(&legacy, "size.function-length");
+        crate::hook::apply_stable_identity_new_only(&mut legacy, &prior);
+        assert_missing_rule(&legacy, "size.function-length");
+        let mut requested = analyse_lib_no_config(repo.path());
+        crate::hook::apply_size_comparison(&mut requested, repo.path(), &options, &config, "HEAD")
+            .expect("comparison");
+        assert_eq!(
+            requested
+                .findings
+                .iter()
+                .filter(|row| row.rule_id == "size.function-length")
+                .count(),
+            usize::from(lines >= 75)
+        );
+    }
+
+    // Git can decorate or rename patch headers even in a pipe. The changed function must still reach the size comparison.
+    git(repo.path(), &["config", "color.ui", "always"]);
+    git(repo.path(), &["config", "diff.mnemonicPrefix", "true"]);
+    let patch = crate::changed_region::git_diff_patch(repo.path(), "HEAD", &[]).expect("diff");
+    assert!(patch.lines_by_file.contains_key("src/lib.rs"));
+
+    // A path absent from a valid commit has no prior occurrences to suppress.
+    let added = PathBuf::from("src/added.rs");
+    fs::copy(repo.path().join("src/lib.rs"), repo.path().join(&added)).expect("new file");
+    let added_options = || AnalysisOptions {
+        paths: vec![added.clone()],
+        ..hook_diff_test_options()
+    };
+    let mut new_report = run_project_analysis(repo.path(), added_options()).expect("analysis");
+    crate::hook::apply_size_comparison(
+        &mut new_report,
+        repo.path(),
+        &added_options(),
+        &config,
+        "HEAD",
+    )
+    .expect("new file has no prior version");
+    assert_has_rule(&new_report, "size.function-length");
 }
 
 /// Ask for an explicit opt-in before entering a Git-backed hook comparison.

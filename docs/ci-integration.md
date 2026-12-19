@@ -106,6 +106,28 @@ git diff | ./.cargo-tools/bin/gruff-rs hook src --diff - --format json --fail-on
 
 Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref) and `--since`.
 
+## Report size crossings
+
+Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
+option in `flags.sizeBandCrossings`. Existing commands keep their behaviour.
+Only use `--diff-git-unsafe` in a repository you trust.
+
+```bash
+./.cargo-tools/bin/gruff-rs hook --diff-git-unsafe --report-size-crossings --diff working-tree --fail-on warning --min-confidence medium .
+```
+
+This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
+single commit. The hook reports an already oversized function once when
+its length moves from below 1.5 times the `size.function-length` limit
+to that boundary or above. Both measurements must use the same limit
+and uniquely match the same declaration in the changed scope.
+Growth within a band adds no finding. First violations follow the usual rules.
+
+Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,
+stdin, range and mixed selectors are unsupported. An invalid request or
+unusable Git base exits with code 2. A crossing keeps its severity and
+confidence. It exits with code 0 by default or 1 when the gate blocks it.
+
 ## Ignore Scope (Coding-Agent Hook)
 
 Config `paths.ignore` in `.gruff-rs.yaml` is **authoritative in every invocation

@@ -19,7 +19,7 @@ pub(crate) const HOOK_BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v3";
 ///
 /// Returns success after the capabilities document and exit code 2 when the project, its configuration or the analysis fails.
 /// Otherwise it returns the code `emit_hook_report` decides from the published payload.
-pub(crate) fn run_hook_command(args: HookArgs, writer: OutputWriter) -> ExitCode {
+pub(crate) fn run_hook_command(mut args: HookArgs, writer: OutputWriter) -> ExitCode {
     // Hook integrations can check the supported contract before asking for a scan.
     if args.capabilities {
         writer.emit_unconditional(&render_capabilities());
@@ -29,19 +29,15 @@ pub(crate) fn run_hook_command(args: HookArgs, writer: OutputWriter) -> ExitCode
     let diff_is_stdin = args.diff.as_deref() == Some("-");
     let diff_is_git = args.diff.is_some() && !diff_is_stdin;
 
-    // A new-only gate needs an earlier scan or baseline. A stdin patch supplies no Git base tree.
-    if args.fail_on_new && args.baseline.is_none() && !diff_is_git {
-        writer.emit_unconditional(&render_fatal(
-            "baseline",
-            "--fail-on-new requires --baseline or a Git --diff base",
-        ));
+    if let Some((kind, message)) = args.comparison_error(diff_is_git) {
+        writer.emit_unconditional(&render_fatal(kind, message));
         return ExitCode::from(2);
     }
 
     let changed_region_active = args.changed_ranges.is_some() || diff_is_stdin;
     let new_only_active = args.baseline.is_some() || diff_is_git;
     let options = options_from_hook(&args, true);
-    let (project_root, options, config) =
+    let (project_root, mut options, config) =
         match resolve_project_root_and_config(options, args.deep_scan_budget.as_ref()) {
             Ok(triple) => triple,
             // For example, a retired rule in the project's config prevents the agent from getting a trustworthy scan.
@@ -51,6 +47,13 @@ pub(crate) fn run_hook_command(args: HookArgs, writer: OutputWriter) -> ExitCode
                 return ExitCode::from(2);
             }
         };
+
+    if args.report_size_crossings {
+        if let Err(error) = pin_size_commit(&project_root, &mut args, &mut options) {
+            writer.emit_unconditional(&render_fatal("changed-region", &error));
+            return ExitCode::from(2);
+        }
+    }
 
     match run_analysis_in_project(&project_root, &options, &config) {
         Ok(mut report) => emit_hook_report(
@@ -329,7 +332,7 @@ fn options_from_hook(args: &HookArgs, include_changed_ranges: bool) -> AnalysisO
     }
 }
 
-/// Apply the hook's new-only base: drop findings already in the `args.diff` base tree, then hand off to `apply_hook_changed_region_new_only`.
+/// Filter the live report against the Git base or baseline file. A requested size crossing can keep an existing finding visible.
 ///
 /// `report` is the scan being published and is changed in place; `args` supplies the `diff` base and the `baseline` choice.
 /// `project_root`, `options` and `config` drive the base-tree export and any whole-scope rescan.
@@ -352,6 +355,19 @@ fn apply_hook_new_only(
             return Ok(());
         }
         let base_options = narrowed_hook_base_options(report, options);
+        if args.report_size_crossings {
+            // Keep the original scan failure in the report. A second error from the prior scan could hide what went wrong in the edit.
+            if report.diagnostics.iter().any(RunDiagnostic::is_failure) {
+                return Ok(());
+            }
+            // Working-tree discovery resolves HEAD independently. The prior scan must use the commit pinned in args.diff.
+            if matches!(&options.diff, Some(DiffSelection::GitFiles { mode }) if mode == "working-tree")
+                && HookArgs::resolve_size_commit(project_root, "HEAD")? != mode
+            {
+                return Err("HEAD changed during the size comparison".into());
+            }
+            return apply_size_comparison(report, project_root, &base_options, config, mode);
+        }
         let base_identities =
             diff_base_stable_identities(project_root, &base_options, config, mode)?;
         apply_stable_identity_new_only(report, &base_identities);
@@ -453,12 +469,27 @@ pub(crate) fn apply_stable_identity_new_only(
     report: &mut AnalysisReport,
     base_counts: &BTreeMap<String, usize>,
 ) {
+    retain_hook_findings(report, base_counts, &std::collections::BTreeSet::new());
+}
+
+/// Match each prior occurrence at most once. A crossing stays visible with its unchanged status.
+///
+/// `report` is filtered in place against `base_counts` and the selected `crossings`. Returns unit.
+fn retain_hook_findings(
+    report: &mut AnalysisReport,
+    base_counts: &BTreeMap<String, usize>,
+    crossings: &std::collections::BTreeSet<String>,
+) {
     let mut remaining_base_counts = base_counts.clone();
     report.findings.retain_mut(|finding| {
         match remaining_base_counts.get_mut(hook_comparison_identity(finding)) {
             // An earlier occurrence can cover one current occurrence of the same finding.
             Some(count) if *count > 0 => {
                 *count -= 1;
+                if crossings.contains(hook_comparison_identity(finding)) {
+                    finding.baseline_status = Some("unchanged".into());
+                    return true;
+                }
                 false
             }
             // With no earlier occurrence available, mark the finding for callers using `--fail-on-new`.
@@ -492,6 +523,97 @@ pub(crate) fn diff_base_stable_identities(
     config: &Config,
     mode: &str,
 ) -> Result<BTreeMap<String, usize>, String> {
+    let prior = hook_base_report(project_root, options, config, mode)?;
+    Ok(hook_identity_counts(&prior.findings))
+}
+
+/// Resolve the comparison before the scan, retaining working-tree mode to include untracked files.
+///
+/// `project_root` anchors Git. Update `args` for replay and `options` for the current scan.
+/// Returns unit on success or an error if the requested commit cannot be pinned.
+fn pin_size_commit(
+    project_root: &Path,
+    args: &mut HookArgs,
+    options: &mut AnalysisOptions,
+) -> Result<(), String> {
+    let mode = args.diff.as_deref().ok_or("missing size comparison")?;
+    let commit = HookArgs::resolve_size_commit(project_root, hook_diff_base_ref(mode))?;
+    if mode != "working-tree" {
+        options.diff = Some(DiffSelection::GitFiles {
+            mode: commit.clone(),
+        });
+    }
+    args.diff = Some(commit);
+    Ok(())
+}
+
+/// Compare the native line counts and limits in `before` and `after`.
+/// Returns true only for a measured increase with comparable limits.
+fn grew_under_same_limit(before: &Value, after: &Value) -> bool {
+    before["unit"] == "lines"
+        && after["unit"] == "lines"
+        && before["threshold"].as_u64().is_some()
+        && before["threshold"] == after["threshold"]
+        && matches!((before["measured"].as_u64(), after["measured"].as_u64()), (Some(old), Some(new)) if old < new)
+}
+
+/// Keep new findings and functions that grew from the lower band into the upper band.
+///
+/// Compare `report` against `mode` under `project_root` using the same `options` and `config`.
+/// Returns unit on success or an error if the prior analysis cannot supply reliable measurements.
+pub(crate) fn apply_size_comparison(
+    report: &mut AnalysisReport,
+    project_root: &Path,
+    options: &AnalysisOptions,
+    config: &Config,
+    mode: &str,
+) -> Result<(), String> {
+    let prior = hook_base_report(project_root, options, config, mode)?;
+    // A successful Git export can lack a newly added operand. Read and parse errors still invalidate the base.
+    if prior
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.diagnostic_type != "missing-path" && diagnostic.is_failure())
+    {
+        return Err("unable to analyse prior function sizes".into());
+    }
+    // The map holds only one measurement per identity. Require a unique match on both sides before using it.
+    let prior_counts = hook_identity_counts(&prior.findings);
+    let current_counts = hook_identity_counts(&report.findings);
+    let lower_sizes: BTreeMap<_, _> = prior
+        .findings
+        .iter()
+        .filter(|row| row.rule_id == "size.function-length" && row.metadata["limitBand"] == "lower")
+        .filter_map(|row| Some((row.baseline_identity.as_deref()?, &row.metadata)))
+        .collect();
+    let crossings = report
+        .findings
+        .iter()
+        .filter_map(|row| {
+            let key = row.baseline_identity.as_deref()?;
+            let before = lower_sizes.get(key)?;
+            let after = &row.metadata;
+            (prior_counts.get(key) == Some(&1)
+                && current_counts.get(key) == Some(&1)
+                && row.rule_id == "size.function-length"
+                && row.symbol.is_some()
+                && after["limitBand"] == "upper"
+                && grew_under_same_limit(before, after))
+            .then(|| key.to_owned())
+        })
+        .collect();
+    retain_hook_findings(report, &prior_counts, &crossings);
+    Ok(())
+}
+
+/// Scan `mode` in `project_root` with the selected paths in `options` and current `config`.
+/// Returns the prior report, or an error when export or analysis fails.
+fn hook_base_report(
+    project_root: &Path,
+    options: &AnalysisOptions,
+    config: &Config,
+    mode: &str,
+) -> Result<AnalysisReport, String> {
     let base_ref = hook_diff_base_ref(mode);
     let base_tree = TempBaseTree::create()?;
     export_git_base_tree(project_root, base_ref, &options.paths, base_tree.path())?;
@@ -512,16 +634,20 @@ pub(crate) fn diff_base_stable_identities(
         execution: ExecutionSelectors::default(),
         display: DisplaySelectors::default(),
     };
-    let base_report = run_analysis_in_project(base_tree.path(), &base_options, config)
-        .map_err(|error| error.to_string())?;
+    run_analysis_in_project(base_tree.path(), &base_options, config)
+        .map_err(|error| error.to_string())
+}
+
+/// Returns the occurrence count for each hook comparison key in `findings`.
+fn hook_identity_counts(findings: &[Finding]) -> BTreeMap<String, usize> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     // Preserve duplicate counts so an added repeat can still appear in the caller's result.
-    for finding in base_report.findings {
+    for finding in findings {
         *counts
-            .entry(hook_comparison_identity(&finding).to_string())
+            .entry(hook_comparison_identity(finding).to_string())
             .or_default() += 1;
     }
-    Ok(counts)
+    counts
 }
 
 /// Pick the git ref whose tree holds the pre-change state for a `--diff` mode.
@@ -833,6 +959,7 @@ pub(crate) fn render_capabilities() -> String {
             "metadata": true,
             "newOnly": true,
             "scopeField": true,
+            "sizeBandCrossings": true,
             "stableIdentity": true
         },
         "flags": {
@@ -841,7 +968,8 @@ pub(crate) fn render_capabilities() -> String {
             "deepScanBudget": "--deep-scan-budget",
             "diff": "--diff",
             "failOnDiagnostics": "--fail-on-diagnostics",
-            "minConfidence": "--min-confidence"
+            "minConfidence": "--min-confidence",
+            "sizeBandCrossings": "--report-size-crossings"
         },
         "flagOrder": "any"
     }))

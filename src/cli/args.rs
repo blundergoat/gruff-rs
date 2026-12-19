@@ -170,6 +170,9 @@ pub(crate) struct HookArgs {
     /// Git modes (`working-tree`, `staged`, `unstaged`, or a Git ref) require the unsafe-Git opt-in.
     #[arg(long, value_name = "MODE", conflicts_with = "baseline")]
     pub(crate) diff: Option<String>,
+    /// Report oversized functions entering the upper band with --diff working-tree or a commit ref.
+    #[arg(long)]
+    pub(crate) report_size_crossings: bool,
     /// Apply a baseline file for native new-only comparison.
     #[arg(long, value_name = "PATH", conflicts_with = "diff")]
     pub(crate) baseline: Option<PathBuf>,
@@ -177,6 +180,76 @@ pub(crate) struct HookArgs {
     /// (`--changed-ranges`, `--baseline`) never need it.
     #[arg(long, hide = true)]
     pub(crate) diff_git_unsafe: bool,
+}
+
+impl HookArgs {
+    /// Check the hook's comparison options before scanning. A patch from stdin supplies changed lines but no prior sizes.
+    /// `diff_is_git` excludes stdin. Returns the fatal diagnostic type and message for an incompatible request, or None.
+    pub(crate) fn comparison_error(
+        &self,
+        diff_is_git: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        let incompatible =
+            self.fail_on_new || self.baseline.is_some() || self.changed_ranges.is_some();
+        if self.report_size_crossings
+            && (!self.diff_git_unsafe
+                || incompatible
+                || matches!(
+                    self.diff.as_deref(),
+                    None | Some("staged" | "unstaged" | "-" | "")
+                ))
+        {
+            return Some((
+                "usage-error",
+                "--report-size-crossings requires only --diff working-tree or a commit ref",
+            ));
+        }
+
+        // A new-only gate needs an earlier scan or baseline. A stdin patch supplies no Git base tree.
+        if self.fail_on_new && self.baseline.is_none() && !diff_is_git {
+            return Some((
+                "baseline",
+                "--fail-on-new requires --baseline or a Git --diff base",
+            ));
+        }
+
+        None
+    }
+
+    /// Returns the commit for `revision` under `project_root`, or an error for a missing or ambiguous base.
+    pub(crate) fn resolve_size_commit(
+        project_root: &std::path::Path,
+        revision: &str,
+    ) -> Result<String, String> {
+        let commit = crate::changed_region::git_output(
+            project_root,
+            &[
+                "rev-parse".into(),
+                "--verify".into(),
+                "--end-of-options".into(),
+                format!("{revision}^{{commit}}"),
+            ],
+        )?;
+        // Git can pick a commit even when a branch and a tag share a name.
+        // Count only exact matches because for-each-ref also lists names below a matching prefix.
+        let names = [
+            format!("refs/{revision}"),
+            format!("refs/heads/{revision}"),
+            format!("refs/tags/{revision}"),
+            format!("refs/remotes/{revision}"),
+        ];
+        let mut query = vec!["for-each-ref".into(), "--format=%(refname)".into()];
+        query.extend_from_slice(&names);
+        if crate::changed_region::git_output(project_root, &query)?
+            .lines()
+            .filter(|name| names.iter().any(|candidate| candidate == name))
+            .count()
+            > 1
+        {
+            return Err("ambiguous size comparison ref".into());
+        }
+        Ok(commit.trim().to_owned())
+    }
 }
 
 #[derive(Args, Debug)]

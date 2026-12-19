@@ -195,6 +195,10 @@ pub(crate) fn git_diff_patch(
         "--relative",
         "--no-ext-diff",
         "--no-textconv",
+        // Repository display settings can hide hunk headers or change the path prefixes the parser recognises.
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--unified=0",
     ];
     match mode {
