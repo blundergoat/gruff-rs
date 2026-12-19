@@ -1,6 +1,6 @@
 [package]
 name = "gruff-rs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Rust static analyzer and quality linter for CI: dead-code, complexity, security, secrets, and architecture rules with deterministic SARIF/JSON output and baseline support."
@@ -57,10 +57,14 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 serde_yaml = "0.9"
+sha1 = "0.11"
 sha2 = "0.11"
 toml = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

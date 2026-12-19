@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::{tempdir, TempDir};
 
-/// One documented function whose `unwrap` reports medium-confidence `waste.unwrap-expect`; every test starts from it.
+/// A documented function with a medium-confidence `waste.unwrap-expect` finding for the exit gates to evaluate.
 const UNWRAP_SOURCE: &str = "/// Old.\npub fn old(v: Option<i32>) -> i32 { v.unwrap() }\n";
 
 /// Run the built binary from `cwd` with `command` split on single spaces, so no operand may contain a space.
@@ -152,6 +152,71 @@ fn hook_diff_fail_on_new_blocks_only_findings_absent_from_the_git_base() {
         statuses.iter().all(|status| *status == "new"),
         "{statuses:?}"
     );
+}
+
+/// A source-only edit cannot introduce a finding from an unchanged manifest. Changing the manifest can.
+#[test]
+fn hook_diff_compares_only_selected_manifest_findings() {
+    let project = unwrap_project();
+    let root = project.path();
+    let path = root.join("Cargo.toml");
+    let mut manifest = fs::read_to_string(&path).expect("manifest");
+    manifest.push_str("[dependencies]\nold = { git = 'https://example.invalid/old' }\n");
+    fs::write(&path, &manifest).expect("original dependency");
+    commit_all(root);
+    let gate = "hook . --diff working-tree --diff-git-unsafe --no-config --fail-on-new";
+
+    fs::write(root.join("src/lib.rs"), format!("{UNWRAP_SOURCE}\n")).expect("source edit");
+    let source_only = run(root, gate);
+    let findings = rows(&source_only, "findings");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(source_only.status.code(), Some(0));
+
+    manifest.push_str("added = { git = 'https://example.invalid/added' }\n");
+    fs::write(path, manifest).expect("new dependency");
+    let changed = run(root, gate);
+    assert_eq!(changed.status.code(), Some(1));
+    assert_eq!(
+        rows(&changed, "findings")
+            .iter()
+            .filter(|row| row["ruleId"] == "dependency.git-source")
+            .count(),
+        1
+    );
+}
+
+/// Git quotes non-ASCII names by default. The working-tree gate must still see an untracked file.
+#[test]
+fn hook_diff_includes_untracked_unicode_paths() {
+    let project = unwrap_project();
+    let root = project.path();
+    commit_all(root);
+    fs::write(root.join("src/café.rs"), UNWRAP_SOURCE).expect("new source");
+    let result = run(
+        root,
+        "hook . --diff working-tree --diff-git-unsafe --no-config --fail-on-new",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(rows(&result, "findings")
+        .iter()
+        .any(|row| { row["ruleId"] == "waste.unwrap-expect" && row["file"] == "src/café.rs" }));
+}
+
+/// Leading blank lines put only the base file over the scan budget. The oversized function itself stays identical.
+/// Without a prior measurement the hook must exit 2 instead of reporting a new violation.
+#[test]
+fn hook_diff_size_comparison_requires_a_measured_base() {
+    let project = unwrap_project();
+    let root = project.path();
+    let path = root.join("src/lib.rs");
+    let body = "    value += 1;\n".repeat(80);
+    let source = format!("/// Grow.\npub fn grow(mut value: i32) -> i32 {{\n{body}    value\n}}\n");
+    fs::write(&path, format!("{}{source}", "\n".repeat(40))).expect("over budget");
+    commit_all(root);
+    fs::write(path, source).expect("within budget");
+    let result = run(root, "hook . --diff working-tree --diff-git-unsafe --no-config --report-size-crossings --deep-scan-budget 100:100000");
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("prior function sizes"));
 }
 
 /// An applied baseline cannot exempt a secret from `hook --fail-on-new`, because no baseline can review one.

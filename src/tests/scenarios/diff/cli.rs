@@ -25,7 +25,8 @@ fn every_visible_option_has_help_text() {
 #[test]
 pub(crate) fn diff_flags_accept_changed_region_forms() {
     // Git-executing modes require the --diff-git-unsafe opt-in (ADR-019 trust boundary).
-    // The opt-in goes first on `analyse` because `--diff` preserves `allow_hyphen_values = true` for 0.7.0 compatibility.
+    // A bare --diff must leave the next option for Clap, including the opt-in itself.
+    assert!(Cli::try_parse_from(["gruff-rs", "analyse", "--diff", "--diff-git-unsafe"]).is_ok());
     assert!(Cli::try_parse_from(["gruff-rs", "analyse", "--diff-git-unsafe", "--diff"]).is_ok());
     assert!(
         Cli::try_parse_from(["gruff-rs", "analyse", "--diff-git-unsafe", "--diff", "-"]).is_ok()
@@ -38,7 +39,7 @@ pub(crate) fn diff_flags_accept_changed_region_forms() {
         "HEAD"
     ])
     .is_ok());
-    // ...and are rejected without it.
+    // Omitting the mode still selects a working-tree diff, so even a bare `--diff` requires the opt-in.
     assert!(Cli::try_parse_from(["gruff-rs", "analyse", "--diff"]).is_err());
     assert!(Cli::try_parse_from(["gruff-rs", "analyse", "--diff", "HEAD"]).is_err());
     assert!(Cli::try_parse_from(["gruff-rs", "analyse", "--diff", "staged"]).is_err());

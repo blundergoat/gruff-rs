@@ -1,14 +1,12 @@
-//! Read the unified patch a developer passes to `analyse --diff-patch` or supplies through standard input.
-//!
-//! Keep the new-side paths and line ranges so the report can show findings relevant to the edit.
-//! A deletion with no new lines contributes no line range to inspect.
+//! Map a unified diff from Git, a patch file or stdin to the files and lines a changed-code scan should check.
+//! Discovery uses the destination paths before parsing. Hunk and symbol filters later use the added lines to select findings.
+//! A file that only lost lines can still have findings without a line number.
 
 use super::*;
 
-/// Record the new-side lines a patch lets a changed-code scan inspect.
-///
-/// File-only entries cover changes with no usable hunk context. A file can also have no added lines.
-/// Callers can list the changed files even when none contributes a line to filter.
+/// An empty set in `lines_by_file` marks a changed file with no added lines. An entry in `whole_files` selects every line regardless.
+/// For example, a pure rename selects the whole destination, while a mode change alone selects no lines.
+/// `all_git_paths` also records old paths for validation, including paths that no longer exist.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DiffPatchLineMap {
     pub(crate) lines_by_file: BTreeMap<String, BTreeSet<usize>>,
@@ -64,8 +62,10 @@ pub(crate) struct DiffPatchState {
     remaining_old: usize,
     remaining_new: usize,
     in_git_section: bool,
+    section_no_prefix: bool,
     section_header_dest: Option<String>,
-    section_rename_dest: Option<String>,
+    expected_to_header: Option<&'static str>,
+    section_rename_or_copy_dest: Option<String>,
     section_blob_id: Option<String>,
     section_deleted: bool,
     section_awaiting_plus: bool,
@@ -73,7 +73,7 @@ pub(crate) struct DiffPatchState {
     section_saw_hunk: bool,
     section_saw_change: bool,
     section_needs_content_diff: bool,
-    section_mode_only: bool,
+    section_has_new_mode: bool,
     section_new_file: bool,
     after_hunk: bool,
 }
@@ -90,10 +90,9 @@ pub(crate) enum DiffHunkLineKind {
     OutsideHunk,
 }
 
-/// Collect the new-side line numbers each file gains in a unified diff, so findings can be matched against the changed region.
-///
-/// `patch` is the diff text; trailing carriage returns are ignored, and inside a hunk a `+++` line counts as an added line, not a header.
-/// Returns the added new-side line numbers per named file, an empty set for a file with none, and `saw_hunk` set once a hunk header parses.
+/// Parse `patch` ignoring trailing carriage returns. Inside an open hunk, `+++` introduces added text.
+/// Returns added lines by destination, including empty sets for files with no additions, and sets `saw_hunk` for a valid hunk header.
+/// A partial map can contain valid entries alongside error flags. Callers accepting supplied patches must check those flags before filtering.
 pub(crate) fn parse_unified_diff(patch: &str) -> DiffPatchLineMap {
     let mut line_map = DiffPatchLineMap::default();
     let mut state = DiffPatchState::default();
@@ -148,9 +147,8 @@ fn consume_active_hunk_line(
     false
 }
 
-/// Commit any rename-only, mode-only, empty-new-file, or blob-hash metadata accumulated for the current Git diff section.
-///
-/// `state` is reset for the next section, and `line_map` gains whole-file or empty-line entries and new-side blob digests for surviving paths.
+/// Flag unfinished header pairs and missing content in `line_map` before resetting `state` for the next section.
+/// A Git section can supply a destination and blob ID even without a hunk, as with a pure rename or copy.
 /// Returns unit.
 fn finish_git_section(state: &mut DiffPatchState, line_map: &mut DiffPatchLineMap) {
     if state.section_awaiting_plus || (state.section_saw_plus_plus_plus && !state.section_saw_hunk)
@@ -165,20 +163,17 @@ fn finish_git_section(state: &mut DiffPatchState, line_map: &mut DiffPatchLineMa
         state.section_deleted = false;
         return;
     }
-    if !state.section_saw_change || state.section_needs_content_diff {
+    if !state.section_saw_change
+        || state.section_needs_content_diff
+        || state.expected_to_header.is_some()
+    {
         line_map.saw_incomplete_section = true;
     }
     let destination = git_section::record_section_destination(state, line_map);
     if let (Some(dest), Some(blob)) = (destination, state.section_blob_id.take()) {
         line_map.blob_hashes.insert(dest, blob);
     }
-    state.in_git_section = false;
-    state.section_deleted = false;
-    state.section_saw_plus_plus_plus = false;
-    state.section_saw_change = false;
-    state.section_needs_content_diff = false;
-    state.section_mode_only = false;
-    state.section_new_file = false;
+    *state = DiffPatchState::default();
 }
 
 /// Apply a file or hunk header line to the parse state, so the lines after it are attributed to the right file and new-side line.
@@ -260,23 +255,26 @@ fn handle_binary_or_git_metadata_header(
 mod git_section {
     use super::*;
 
-    /// Record any hunkless rename, empty-new-file, or mode-only destination for the closing Git section.
-    ///
-    /// Consumes `section_rename_dest` and `section_header_dest` from `state` and populates `line_map`.
+    /// Take the destination paths from `state` and record hunkless renames, copies and new files as whole files in `line_map`.
+    /// A mode change alone adds the file with an empty line set so only findings without a line match.
     /// Returns the surviving destination path for blob-hash recording, or None when deleted or unnamed.
     pub(super) fn record_section_destination(
         state: &mut DiffPatchState,
         line_map: &mut DiffPatchLineMap,
     ) -> Option<String> {
-        let rename_dest = state.section_rename_dest.take();
+        let rename_or_copy_dest = state.section_rename_or_copy_dest.take();
         let header_dest = state.section_header_dest.take();
         if state.section_deleted {
             return None;
         }
         if state.section_saw_plus_plus_plus {
-            return state.current_file.clone().or(rename_dest).or(header_dest);
+            return state
+                .current_file
+                .clone()
+                .or(rename_or_copy_dest)
+                .or(header_dest);
         }
-        if let Some(dest) = rename_dest {
+        if let Some(dest) = rename_or_copy_dest {
             line_map.whole_files.insert(dest.clone());
             line_map.lines_by_file.entry(dest.clone()).or_default();
             return Some(dest);
@@ -285,7 +283,7 @@ mod git_section {
             if state.section_new_file {
                 line_map.whole_files.insert(dest.clone());
                 line_map.lines_by_file.entry(dest.clone()).or_default();
-            } else if state.section_mode_only {
+            } else if state.section_has_new_mode {
                 line_map.lines_by_file.entry(dest.clone()).or_default();
             }
             return Some(dest);
@@ -309,18 +307,24 @@ mod git_section {
         state.section_saw_change = false;
         state.section_needs_content_diff = false;
         line_map.saw_git_header = true;
-        if is_mnemonic_prefix_git_header(rest) {
-            line_map.saw_mnemonic_prefix = true;
-        }
-        if let Some((old_path, new_path)) = parse_git_diff_header_paths(rest) {
-            if let Some(old_path) = old_path {
-                line_map.all_git_paths.insert(old_path);
-            }
-            if let Some(new_path) = new_path {
-                line_map.all_git_paths.insert(new_path.clone());
-                state.section_header_dest = Some(new_path);
-            }
-        }
+        let Some((old, new)) = split_git_header_paths(rest) else {
+            line_map.saw_incomplete_section = true;
+            return;
+        };
+        let old = decode_diff_header_path(old);
+        let new = decode_diff_header_path(new);
+        line_map.saw_mnemonic_prefix |= is_mnemonic_prefix_git_header(&old, &new);
+        state.section_no_prefix = !(old.starts_with("a/") && new.starts_with("b/"));
+        let (Some(src), Some(dest)) = (
+            normalized_diff_path(&old, state.section_no_prefix),
+            normalized_diff_path(&new, state.section_no_prefix),
+        ) else {
+            line_map.saw_incomplete_section = true;
+            return;
+        };
+        line_map.all_git_paths.insert(src);
+        line_map.all_git_paths.insert(dest.clone());
+        state.section_header_dest = Some(dest);
     }
 
     /// Record a `--- ` old-file header so the following `+++ ` header forms a valid pair and source paths undergo safety checks.
@@ -341,7 +345,7 @@ mod git_section {
         state.section_saw_hunk = false;
         state.section_awaiting_plus = true;
         if !is_dev_null_diff_path(path) {
-            match parse_diff_path(path) {
+            match parse_diff_path(path, state.section_no_prefix) {
                 Some(src) => {
                     line_map.all_git_paths.insert(src);
                 }
@@ -370,7 +374,7 @@ mod git_section {
         if is_dev_null_diff_path(path) {
             state.current_file = None;
             state.section_deleted = true;
-        } else if let Some(dest) = parse_diff_path(path) {
+        } else if let Some(dest) = parse_diff_path(path, state.section_no_prefix) {
             state.current_file = Some(dest.clone());
             state.section_deleted = false;
             line_map.all_git_paths.insert(dest);
@@ -441,7 +445,7 @@ fn handle_git_section_metadata(
         return true;
     }
     if let Some(rest) = line.strip_prefix("index ") {
-        if index_names_changed_content(rest) {
+        if index_needs_content_diff(rest) {
             state.section_needs_content_diff = true;
         }
         state.section_blob_id = parse_git_index_new_blob(rest);
@@ -450,10 +454,8 @@ fn handle_git_section_metadata(
     false
 }
 
-/// Report whether `line` is a Git similarity (<100%) or dissimilarity header promising a following content diff.
-///
-/// `line` is one metadata line inside a `diff --git` section.
-/// Returns true for `dissimilarity index` or `similarity index <N>%` below 100%, false otherwise.
+/// Returns true if the Git metadata `line` reports dissimilarity or a similarity below 100%.
+/// An unreadable similarity percentage also requires a hunk or binary marker before the section can be accepted.
 fn similarity_needs_content_diff(line: &str) -> bool {
     if line.starts_with("dissimilarity index ") {
         return true;
@@ -465,43 +467,48 @@ fn similarity_needs_content_diff(line: &str) -> bool {
     pct_text.parse::<u32>().map_or(true, |value| value < 100)
 }
 
-/// Record `rename`/`copy` metadata headers inside an open Git section; only `to` headers complete a section change.
-///
-/// `line` is one metadata line; `state` stores rename destinations and change completion, and `line_map` records seen paths.
-/// Returns true when `line` was a `rename` or `copy` header.
+/// Pair `rename from` with `rename to` and `copy from` with `copy to` within the current Git section.
+/// `state` tracks the expected header and destination. `line_map` records paths and flags mismatched or incomplete pairs.
+/// Returns true when `line` is a rename or copy header, even if the pair is invalid.
 fn handle_git_rename_or_copy_metadata(
     line: &str,
     state: &mut DiffPatchState,
     line_map: &mut DiffPatchLineMap,
 ) -> bool {
-    if let Some(raw) = line
-        .strip_prefix("rename to ")
-        .or_else(|| line.strip_prefix("copy to "))
-    {
-        if let Some(path) = parse_git_metadata_path(raw) {
+    for (from, to) in [("rename from ", "rename to "), ("copy from ", "copy to ")] {
+        if let Some(raw) = line.strip_prefix(from) {
+            if state.expected_to_header.is_some() || state.section_rename_or_copy_dest.is_some() {
+                line_map.saw_incomplete_section = true;
+            }
+            if let Some(path) = parse_git_metadata_path(raw) {
+                line_map.all_git_paths.insert(path);
+                state.expected_to_header = Some(to);
+            } else {
+                line_map.saw_incomplete_section = true;
+            }
+            return true;
+        }
+        if let Some(raw) = line.strip_prefix(to) {
+            let Some(path) = parse_git_metadata_path(raw) else {
+                line_map.saw_incomplete_section = true;
+                return true;
+            };
+            if state.expected_to_header.take() != Some(to) {
+                line_map.saw_incomplete_section = true;
+                return true;
+            }
             line_map.all_git_paths.insert(path.clone());
-            state.section_rename_dest = Some(path);
+            state.section_rename_or_copy_dest = Some(path);
+            state.section_saw_change = true;
+            line_map.saw_git_metadata_change = true;
+            return true;
         }
-        state.section_saw_change = true;
-        line_map.saw_git_metadata_change = true;
-        return true;
-    }
-    if let Some(raw) = line
-        .strip_prefix("rename from ")
-        .or_else(|| line.strip_prefix("copy from "))
-    {
-        if let Some(path) = parse_git_metadata_path(raw) {
-            line_map.all_git_paths.insert(path);
-        }
-        return true;
     }
     false
 }
 
-/// Record file-mode headers (`deleted file mode`, `new file mode`, `new mode`, `old mode`) inside an open Git section.
-///
-/// `line` is one header line; `state` and `line_map` record deletion, addition, and mode-only completion flags.
-/// Returns true when `line` matched a Git file-mode header.
+/// Record additions, deletions and new modes in `state` and flag the metadata change in `line_map`.
+/// Returns true for any file-mode header in `line`, including `old mode`, which by itself leaves the change unconfirmed.
 fn handle_git_mode_metadata(
     line: &str,
     state: &mut DiffPatchState,
@@ -512,7 +519,7 @@ fn handle_git_mode_metadata(
     } else if line.starts_with("new file mode ") {
         state.section_new_file = true;
     } else if line.starts_with("new mode ") {
-        state.section_mode_only = true;
+        state.section_has_new_mode = true;
     } else {
         return line.starts_with("old mode ");
     }
@@ -521,11 +528,10 @@ fn handle_git_mode_metadata(
     true
 }
 
-/// Report whether the tail after `"index "` promises a content diff or binary marker before the section ends.
-///
-/// `rest` is the substring immediately after `"index "`.
-/// Returns true when old and new blob prefixes are distinct non-zero hex strings or when the range is truncated.
-fn index_names_changed_content(rest: &str) -> bool {
+/// Returns true when the Git `index` header in `rest` indicates a content change or has missing or non-hexadecimal IDs.
+/// The section then needs a hunk or a binary marker.
+/// An all-zero ID marks an absent side. Adding or deleting an empty file needs no hunk because there are no lines to show.
+fn index_needs_content_diff(rest: &str) -> bool {
     let Some(range) = rest.split_whitespace().next() else {
         return true;
     };
@@ -539,9 +545,17 @@ fn index_names_changed_content(rest: &str) -> bool {
     {
         return true;
     }
-    let old_nonzero = old_hash.bytes().any(|byte| byte != b'0');
-    let new_nonzero = new_hash.bytes().any(|byte| byte != b'0');
-    old_hash != new_hash && old_nonzero && new_nonzero
+    let is_absent = |hash: &str| hash.bytes().all(|byte| byte == b'0');
+    let present = match (is_absent(old_hash), is_absent(new_hash)) {
+        (true, false) => new_hash,
+        (false, true) => old_hash,
+        (false, false) => return old_hash != new_hash,
+        (true, true) => return true,
+    };
+    // Git abbreviates object IDs to at least four digits. Both object formats can name the empty blob.
+    const EMPTY_SHA1: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    const EMPTY_SHA256: &str = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813";
+    present.len() < 4 || !(EMPTY_SHA1.starts_with(present) || EMPTY_SHA256.starts_with(present))
 }
 
 /// Report whether `(old_byte, new_byte)` is a Git `diff.mnemonicPrefix` prefix pair.
@@ -555,54 +569,12 @@ fn is_mnemonic_prefix_pair(old_byte: u8, new_byte: u8) -> bool {
     )
 }
 
-/// Extract single-letter prefixes from an equal-path `diff --git` tail, preserving spaces in filenames.
-///
-/// `trimmed` is the trimmed substring after `"diff --git "`.
-/// Returns `Some((old_prefix, new_prefix))` when both halves share the path after `X/`, or `None` otherwise.
-fn same_path_git_header_prefixes(trimmed: &str) -> Option<(u8, u8)> {
-    for (index, _) in trimmed.match_indices(' ') {
-        let left_raw = &trimmed[..index];
-        let right_raw = &trimmed[index + 1..];
-        let left_owned = unquote_git_path(left_raw);
-        let right_owned = unquote_git_path(right_raw);
-        let left = left_owned.as_deref().unwrap_or(left_raw).as_bytes();
-        let right = right_owned.as_deref().unwrap_or(right_raw).as_bytes();
-        if left.len() >= 3
-            && right.len() >= 3
-            && left[1] == b'/'
-            && right[1] == b'/'
-            && left[2..] == right[2..]
-        {
-            return Some((left[0], right[0]));
-        }
-    }
-    None
-}
-
-/// Report whether a `diff --git` header tail uses `diff.mnemonicPrefix` prefixes such as `i/` and `w/`.
-///
-/// `rest` is the text immediately following `"diff --git "`.
-/// Returns true for recognised mnemonic prefix pairs (`c/i`, `i/w`, `c/w`, `o/w`, `1/2`), false for `a/b` or `--no-prefix`.
-fn is_mnemonic_prefix_git_header(rest: &str) -> bool {
-    let trimmed = rest.trim();
-    if let Some((old_byte, new_byte)) = same_path_git_header_prefixes(trimmed) {
-        return is_mnemonic_prefix_pair(old_byte, new_byte);
-    }
-    let Some((first, tail)) = take_git_header_token(trimmed) else {
-        return false;
-    };
-    let Some((second, _)) = take_git_header_token(tail.trim_start()) else {
-        return false;
-    };
-    let old_owned = unquote_git_path(first);
-    let new_owned = unquote_git_path(second);
-    let old_bytes = old_owned.as_deref().unwrap_or(first).as_bytes();
-    let new_bytes = new_owned.as_deref().unwrap_or(second).as_bytes();
-    old_bytes.len() >= 3
-        && new_bytes.len() >= 3
-        && old_bytes[1] == b'/'
-        && new_bytes[1] == b'/'
-        && is_mnemonic_prefix_pair(old_bytes[0], new_bytes[0])
+/// Returns whether the decoded Git paths `old` and `new` have a recognised mnemonic prefix pair.
+fn is_mnemonic_prefix_git_header(old: &str, new: &str) -> bool {
+    let (old, new) = (old.as_bytes(), new.as_bytes());
+    old.get(1) == Some(&b'/')
+        && new.get(1) == Some(&b'/')
+        && is_mnemonic_prefix_pair(old[0], new[0])
 }
 
 /// Extract the new-side blob hex prefix from a Git `index <old>..<new>[ <mode>]` line.
@@ -620,44 +592,40 @@ fn parse_git_index_new_blob(rest: &str) -> Option<String> {
 
 /// Normalise one path from `rename from`, `rename to`, `copy from`, or `copy to` without stripping `a/` or `b/` prefixes.
 ///
-/// `raw_path` may be C-quoted by Git. Returns the normalised relative path, or None when empty.
+/// `raw_path` may be C-quoted. Returns the normalised path, or None for `/dev/null` or an empty result. Validation checks for traversal later.
 fn parse_git_metadata_path(raw_path: &str) -> Option<String> {
     let decoded = unquote_git_path(raw_path);
-    let trimmed = decoded.as_deref().unwrap_or(raw_path).trim();
-    if trimmed.is_empty() || trimmed == "/dev/null" {
+    let path = decoded.as_deref().unwrap_or(raw_path);
+    if path.is_empty() || path == "/dev/null" {
         return None;
     }
-    let normalized = normalize_report_path(trimmed);
+    let normalized = normalize_report_path(path);
     (!normalized.is_empty()).then_some(normalized)
 }
 
-/// Parse the old and new paths from the tail of a `diff --git <old> <new>` header line.
-///
-/// `rest` is the text immediately after `"diff --git "`, with optional Git C-quoting on either path.
-/// Returns `(old_path, new_path)` with leading `a/` and `b/` stripped, or None when two tokens cannot be separated.
-fn parse_git_diff_header_paths(rest: &str) -> Option<(Option<String>, Option<String>)> {
-    let trimmed = rest.trim();
-    if let Some(after_a) = trimmed.strip_prefix("a/") {
-        for (idx, _) in after_a.match_indices(" b/") {
-            let left = &after_a[..idx];
-            let right = &after_a[idx + 3..];
-            if !left.is_empty() && left == right {
-                let normalized = parse_diff_path(&format!("b/{right}"));
-                return Some((normalized.clone(), normalized));
-            }
+/// Split the two raw paths in `rest` after `diff --git `. Returns None for a missing path.
+/// Git can leave spaces unquoted. Equal paths, with or without a one-letter prefix, meet at the middle space.
+fn split_git_header_paths(rest: &str) -> Option<(&str, &str)> {
+    let middle = rest.len() / 2;
+    if rest.as_bytes().get(middle) == Some(&b' ') {
+        let (left, right) = (&rest[..middle], &rest[middle + 1..]);
+        if left == right
+            || (left.as_bytes().get(1) == Some(&b'/')
+                && right.as_bytes().get(1) == Some(&b'/')
+                && left[2..] == right[2..])
+        {
+            return Some((left, right));
         }
     }
-    let (first, tail) = take_git_header_token(trimmed)?;
-    let (second, rest_after_second) = take_git_header_token(tail.trim_start())?;
-    if !rest_after_second.trim().is_empty() {
-        if let Some(split) = trimmed.rfind(" b/") {
-            return Some((
-                parse_diff_path(&trimmed[..split]),
-                parse_diff_path(&trimmed[split + 1..]),
-            ));
+    // For unequal paths the rename/copy metadata supplies the exact names.
+    if !rest.starts_with('"') {
+        if let Some(split) = rest.rfind(" b/").or_else(|| rest.find(" \"")) {
+            return Some((&rest[..split], &rest[split + 1..]));
         }
     }
-    Some((parse_diff_path(first), parse_diff_path(second)))
+    let (first, tail) = take_git_header_token(rest)?;
+    let second = tail.trim_start();
+    (!second.is_empty()).then_some((first, second))
 }
 
 /// Read one quoted or space-delimited path token from the start of a `diff --git` header tail.
@@ -702,10 +670,8 @@ pub(crate) fn ensure_diff_file_entry(
     }
 }
 
-/// Advance the new-side line counter over one hunk line, recording its line number when added.
-///
-/// `line` is ignored unless `state` has both a current file and an open hunk; added lines are recorded in `line_map`.
-/// Added and context lines advance the new-side counter, while non-hunk text or reaching zero remaining lines closes the hunk.
+/// In an open hunk, advance `state` for an added or context `line` and record additions for the current file in `line_map`.
+/// Once both line counts reach zero, extra body lines mark the hunk malformed even if a missing-newline marker intervenes.
 /// Returns unit.
 pub(crate) fn record_diff_hunk_line(
     line: &str,
@@ -837,19 +803,15 @@ impl DiffHunkLineKind {
     }
 }
 
-/// Strip quotes and tab-separated timestamps from a raw `--- ` or `+++ ` header path.
-///
-/// `raw_path` is the raw text after `"--- "` or `"+++ "`.
-/// Returns the trimmed decoded path string (including `"/dev/null"` when present).
+/// Decode `raw_path` from a Git or unified diff header, separating any tab-delimited timestamp from the file name.
+/// Returns the decoded path, preserving `/dev/null` and spaces that belong to the name.
 fn decode_diff_header_path(raw_path: &str) -> String {
-    let trimmed = raw_path.trim();
-    let stripped = if trimmed.starts_with('"') {
-        take_git_header_token(trimmed).map_or(trimmed, |(token, _)| token)
+    let stripped = if raw_path.starts_with('"') {
+        take_git_header_token(raw_path).map_or(raw_path, |(token, _)| token)
     } else {
-        trimmed.split_once('\t').map_or(trimmed, |(path, _)| path)
+        raw_path.split_once('\t').map_or(raw_path, |(path, _)| path)
     };
-    let unquoted = unquote_git_path(stripped);
-    unquoted.as_deref().unwrap_or(stripped).trim().to_string()
+    unquote_git_path(stripped).unwrap_or_else(|| stripped.to_string())
 }
 
 /// Report whether the raw path text of a `--- ` or `+++ ` header explicitly names `/dev/null`.
@@ -860,19 +822,26 @@ fn is_dev_null_diff_path(raw_path: &str) -> bool {
     decode_diff_header_path(raw_path) == "/dev/null"
 }
 
-/// Turn the path text of a `+++` header into the report-relative path findings use.
+/// Convert a `---` or `+++` header path to the form used in reports.
 ///
-/// `raw_path` may be C-quoted or carry a tab-separated timestamp, and one leading `b/` or `a/` prefix is stripped from it.
+/// `raw_path` may be C-quoted or carry a tab-separated timestamp. `no_prefix` preserves literal a/ and b/ directories.
 /// Returns the normalised path, or None for `/dev/null` or a path that is empty after normalising.
-pub(crate) fn parse_diff_path(raw_path: &str) -> Option<String> {
-    let path = decode_diff_header_path(raw_path);
+pub(crate) fn parse_diff_path(raw_path: &str, no_prefix: bool) -> Option<String> {
+    normalized_diff_path(&decode_diff_header_path(raw_path), no_prefix)
+}
+
+/// Returns the report path for decoded `path`, removing a single Git prefix unless `no_prefix` is set.
+fn normalized_diff_path(path: &str, no_prefix: bool) -> Option<String> {
     if path == "/dev/null" {
         return None;
     }
-    let unprefixed = path
-        .strip_prefix("b/")
-        .or_else(|| path.strip_prefix("a/"))
-        .unwrap_or(&path);
+    let unprefixed = if no_prefix {
+        path
+    } else {
+        path.strip_prefix("b/")
+            .or_else(|| path.strip_prefix("a/"))
+            .unwrap_or(path)
+    };
     let normalized = normalize_report_path(unprefixed);
     (!normalized.is_empty()).then_some(normalized)
 }
@@ -968,17 +937,18 @@ mod git_quoted {
     }
 }
 
-/// Read the old-side count, new-side start line, and new-side count from an `@@ -a[,b] +c[,d] @@` hunk header.
-///
-/// `line` is the hunk header; omitted counts default to 1 per unified diff syntax, and start line 0 becomes 1.
-/// Returns `(old_count, new_start, new_count)`, or `None` when the header does not match unified-diff `@@ -a[,b] +c[,d] @@` syntax.
+/// Parse `line` as an `@@ -a[,b] +c[,d] @@` hunk header. Omitted counts default to 1 and a new-side start of 0 becomes 1.
+/// Returns `(old_count, new_start, new_count)`, or `None` for invalid syntax or a new-side cursor that would overflow.
 fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize)> {
     let body = line.strip_prefix("@@ -")?;
     let closing = body.find(" @@")?;
     let (old_part, new_part) = body[..closing].split_once(" +")?;
     let (_, old_count) = parse_hunk_range_count(old_part)?;
     let (new_start, new_count) = parse_hunk_range_count(new_part)?;
-    Some((old_count, new_start.max(1), new_count))
+    // The cursor advances once for every added or context line, including the last one.
+    let new_start = new_start.max(1);
+    new_start.checked_add(new_count)?;
+    Some((old_count, new_start, new_count))
 }
 
 /// Read the `start[,count]` portion of a unified-diff hunk range such as `10,4` or `10`.
@@ -1259,12 +1229,9 @@ pub(crate) fn recount_suppressions(
     }
 }
 
-/// Decide whether one finding falls inside the changed region by its file and line span.
-///
-/// `finding` gives the file and line span, `patch` the added lines and whole-file changes, and `changed_files` the files the map records.
-///
-/// Returns false for a file outside `changed_files`, and true for a whole-file change or a finding with no line.
-/// Otherwise it returns whether an added line falls from the finding's line through its end line, a missing or earlier end meaning one line.
+/// Returns false outside `changed_files`. Within them, a whole-file change or a `finding` without a line always matches.
+/// Otherwise an added line in `patch` must overlap one of the finding's explicit spans, or its inclusive line range if no spans are supplied.
+/// A missing or earlier end line limits that range to the start line.
 pub(crate) fn patch_intersects_finding(
     finding: &Finding,
     patch: &DiffPatchLineMap,

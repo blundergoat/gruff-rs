@@ -49,8 +49,7 @@ pub(crate) struct AnalyseArgs {
         long,
         value_name = "MODE",
         num_args = 0..=1,
-        default_missing_value = "working-tree",
-        allow_hyphen_values = true
+        default_missing_value = "working-tree"
     )]
     pub(crate) diff: Option<String>,
     /// Git base ref for changed-region filtering; executes Git, so it needs the unsafe-Git opt-in.
@@ -433,6 +432,7 @@ impl Cli {
     {
         let cli = <Self as clap::Parser>::try_parse_from(itr)?;
         if let Commands::Hook(args) = &cli.command {
+            // A Git ref can supply the comparison base for explicit ranges. A patch on stdin would supply a second set of changed lines.
             if args.changed_ranges.is_some() && args.diff.as_deref() == Some("-") {
                 return Err(<Self as clap::CommandFactory>::command().error(
                     clap::error::ErrorKind::ArgumentConflict,

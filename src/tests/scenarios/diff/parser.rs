@@ -47,7 +47,7 @@ pub(crate) fn diff_patch_parser_handles_quoted_paths_and_plus_content_lines() {
         "diff --git \"a/src/\\303\\251.rs\" \"b/src/\\303\\251.rs\"\n",
         "--- \"a/src/\\303\\251.rs\"\n",
         "+++ \"b/src/\\303\\251.rs\"\n",
-        "@@ -1,2 +1,3 @@\n",
+        "@@ -1,1 +1,3 @@\n",
         " context\n",
         "+++ not a file header\n",
         "+added\n",
@@ -55,13 +55,81 @@ pub(crate) fn diff_patch_parser_handles_quoted_paths_and_plus_content_lines() {
 
     let parsed = parse_unified_diff(patch);
 
+    assert!(!parsed.saw_malformed_hunk && !parsed.saw_incomplete_section);
     assert_eq!(
         parsed.lines_by_file.get("src/é.rs"),
         Some(&BTreeSet::from([2, 3]))
     );
 }
 
-/// Pure rename-only headers without hunks select their destination whole-file and compute matching Git blob digests without executing Git.
+/// Rename and copy metadata must pair two valid paths of the same kind within a single section.
+#[test]
+fn diff_patch_parser_requires_complete_metadata() {
+    for metadata in [
+        "rename to new.rs",
+        "copy from old.rs\nrename to new.rs",
+        "rename from \nrename to new.rs",
+        "copy from old.rs\ncopy to ",
+        "rename from old.rs\nnew mode 100755",
+    ] {
+        let patch = format!("diff --git a/old.rs b/new.rs\n{metadata}\n");
+        assert!(
+            parse_unified_diff(&patch).saw_incomplete_section,
+            "{metadata}"
+        );
+    }
+    assert!(parse_unified_diff("diff --git broken\nnew file mode 100644\n").saw_incomplete_section);
+}
+
+/// When an index names only one blob, a missing hunk is valid for an empty blob or a binary patch.
+#[test]
+fn diff_patch_parser_checks_one_sided_blob_changes() {
+    for (mode, index) in [("new", "0000000..1234567"), ("deleted", "1234567..0000000")] {
+        let patch = format!("diff --git a/f b/f\n{mode} file mode 100644\nindex {index}\n");
+        assert!(parse_unified_diff(&patch).saw_incomplete_section);
+        for empty in ["e69de29", "473a0f4"] {
+            assert!(!parse_unified_diff(&patch.replace("1234567", empty)).saw_incomplete_section);
+        }
+        assert!(
+            !parse_unified_diff(&format!("{patch}Binary files a/f and b/f differ\n"))
+                .saw_incomplete_section
+        );
+    }
+}
+
+/// In a no-prefix diff a leading a/ or b/ belongs to the path. Rename metadata always names literal paths.
+#[test]
+fn diff_patch_parser_preserves_literal_git_paths() {
+    for path in ["a/lib.rs", "b/lib.rs", "b/my dir/lib.rs", "src/foo.rs "] {
+        for (old, new) in [("a/", "b/"), ("", "")] {
+            let patch = format!("diff --git {old}{path} {new}{path}\n--- {old}{path}\n+++ {new}{path}\n@@ -1 +1 @@\n-a\n+b\n");
+            let parsed = parse_unified_diff(&patch);
+            assert_eq!(
+                parsed.all_git_paths,
+                BTreeSet::from([path.to_string()]),
+                "{patch}"
+            );
+            assert_eq!(parsed.changed_files(), parsed.all_git_paths);
+        }
+    }
+    for kind in ["copy", "rename"] {
+        let patch =
+            format!("diff --git a/old.rs b/ new.rs\n{kind} from old.rs\n{kind} to  new.rs\n");
+        assert!(parse_unified_diff(&patch).whole_files.contains(" new.rs"));
+    }
+}
+
+/// Reject unrepresentable cursor positions before advancing through additions or context lines.
+#[test]
+fn diff_patch_parser_rejects_hunk_position_overflow() {
+    for hunk in ["-0,0 +MAX @@\n+x", "-1 +MAX @@\n x"] {
+        let patch =
+            format!("--- a/f\n+++ b/f\n@@ {hunk}\n").replace("MAX", &usize::MAX.to_string());
+        assert!(parse_unified_diff(&patch).saw_malformed_hunk);
+    }
+}
+
+/// A pure rename selects the whole destination. Separately, the nested path check must reproduce Git's blob IDs without running Git.
 #[test]
 pub(crate) fn diff_patch_parser_selects_pure_renames_whole_file_and_computes_git_blob_ids() {
     let rename_only = concat!(
@@ -81,13 +149,85 @@ pub(crate) fn diff_patch_parser_selects_pure_renames_whole_file_and_computes_git
 
     // Known Git object IDs for empty content and "hello\n".
     assert_eq!(
-        crate::changed_region::nested_patch_root::git_blob_hex_digest(b""),
-        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        crate::changed_region::nested_patch_root::git_blob_hex_digest(&b""[..], 0).as_deref(),
+        Some("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
     );
     assert_eq!(
-        crate::changed_region::nested_patch_root::git_blob_hex_digest(b"hello\n"),
-        "ce013625030ba8dba906f756967f9e9ca394464a"
+        crate::changed_region::nested_patch_root::git_blob_hex_digest(&b"hello\n"[..], 6)
+            .as_deref(),
+        Some("ce013625030ba8dba906f756967f9e9ca394464a")
     );
+}
+
+/// Compare same-named files in a member and its repository. Unselected files must never break a tie.
+#[test]
+fn nested_patch_uses_only_discovered_paths_for_blob_matching() {
+    let repo = tempdir().expect("repo");
+    let member = repo.path().join("member");
+    fs::create_dir(repo.path().join(".git")).expect("git marker");
+    fs::create_dir(&member).expect("member");
+    fs::write(repo.path().join("lib.rs"), "root\n").expect("root source");
+    fs::write(member.join("lib.rs"), "hello\n").expect("member source");
+    fs::write(member.join("other.rs"), "hello\n").expect("ignored source");
+    write_config(&member, "paths:\n  ignore: [other.rs]\n");
+    let options = AnalysisOptions {
+        diff: Some(DiffSelection::Patch {
+            path: "change.patch".into(),
+            scope: ChangedScope::Hunk,
+        }),
+        ..default_test_options()
+    };
+    let config = load_config(&member, &options).expect("load ignore policy");
+    let files = discover_sources(&member, &options, &config).files;
+    let matches_member = |patch: &str| {
+        fs::write(member.join("change.patch"), patch).expect("patch");
+        crate::changed_region::resolve_diff_filter(&member, &options, &files)
+            .expect("valid patch")
+            .expect("patch filter")
+            .patch
+            .changed_files()
+            .contains("lib.rs")
+    };
+    let edit = "diff --git a/lib.rs b/lib.rs\nindex 1111111..ce01362\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+hello\n";
+    assert!(matches_member(edit));
+    // The ignored file matches the member's blob ID. Counting it would wrongly tip the ambiguous `lib.rs` edit towards the member.
+    let unrelated = edit.replace("lib.rs", "other.rs");
+    let ambiguous = edit.replace("index 1111111..ce01362\n", "");
+    assert!(!matches_member(&format!("{ambiguous}{unrelated}")));
+    fs::write(repo.path().join("lib.rs"), "hello\n").expect("same contents");
+    assert!(!matches_member(edit), "ties belong to the repository root");
+}
+
+/// A link at the repository root must not count as a second copy of the member's file.
+#[cfg(unix)]
+#[test]
+fn nested_patch_ignores_linked_files_and_directories() {
+    use std::os::unix::fs::symlink;
+
+    let repo = tempdir().expect("repo");
+    let member = repo.path().join("member");
+    fs::create_dir(repo.path().join(".git")).expect("git marker");
+    fs::create_dir_all(member.join("src")).expect("member");
+    fs::write(member.join("src/lib.rs"), "hello\n").expect("source");
+    fs::write(member.join("build.rs"), "hello\n").expect("build");
+    symlink(member.join("src"), repo.path().join("src")).expect("directory link");
+    symlink(member.join("build.rs"), repo.path().join("build.rs")).expect("file link");
+    let options = AnalysisOptions {
+        diff: Some(DiffSelection::Patch {
+            path: "change.patch".into(),
+            scope: ChangedScope::Hunk,
+        }),
+        ..default_test_options()
+    };
+    let files = discover_sources(&member, &options, &Config::default()).files;
+    for path in ["src/lib.rs", "build.rs"] {
+        let patch = format!("diff --git a/{path} b/{path}\nindex 1111111..ce01362\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+hello\n");
+        fs::write(member.join("change.patch"), patch).expect("patch");
+        let filter = crate::changed_region::resolve_diff_filter(&member, &options, &files)
+            .expect("valid patch")
+            .expect("patch filter");
+        assert!(filter.patch.changed_files().contains(path), "{path}");
+    }
 }
 
 /// Truncated sections, malformed `@@` hunk headers, unquoted space paths, and quoted tab+timestamp headers behave strictly.
@@ -115,7 +255,7 @@ pub(crate) fn diff_patch_parser_rejects_malformed_hunks_and_handles_spaces_and_q
     assert!(!spaced.all_git_paths.contains("my"));
 
     assert_eq!(
-        crate::diff::parse_diff_path("\"b/src/tab\\tname.rs\"\t2026-01-01 00:00:00 +0000"),
+        crate::diff::parse_diff_path("\"b/src/tab\\tname.rs\"\t2026-01-01 00:00:00 +0000", false),
         Some("src/tab\tname.rs".to_string())
     );
 

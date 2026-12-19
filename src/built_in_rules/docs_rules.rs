@@ -1,9 +1,12 @@
-//! Function documentation rules share one parser-attached outer-rustdoc source.
-//! Public API scans use the same normalized `///` or `/** */` text for presence,
-//! required sections, parameter descriptions, and return-value descriptions.
+//! Check function documentation for missing intent, required sections, parameter names and return descriptions.
+//! The parser combines outer doc comments and literal `#[doc = "…"]` attributes attached to the same function.
+//! The panic check also reads the function body to identify the operation a caller may need to know about.
 
 use super::*;
-use std::borrow::Cow;
+
+#[path = "panic_doc_source.rs"]
+mod panic_doc_source;
+pub(crate) use panic_doc_source::panic_doc_source;
 
 pub(crate) static UNSAFE_FN_SIGNATURE_REGEX: OnceLock<Regex> = OnceLock::new();
 
@@ -52,13 +55,9 @@ pub(crate) fn analyse_public_function_doc(
     }
 }
 
-/// Report an externally public function returning a syntactic `Result<...>` whose rustdoc, if any, has no `# Errors` or `## Errors` section.
-///
-/// A `Result` behind a type alias is not detected by design; see `fn returns_result`.
-///
-/// `block` is the parsed function, `file` is the source file the finding points at, and the finding is appended to `findings`.
-/// It also stays quiet for a `### Errors` heading or for error prose such as `fails if` or `returns an error`.
-/// Returns unit.
+/// Check an externally public function in `block` when its return type ends in `Result`, including `io::Result`. Skip `!` and `Infallible` errors.
+/// An `Errors` heading at levels one to three or prose such as `fails if` or `returns an error` satisfies the rule.
+/// Otherwise append a finding for `file` to `findings`. Returns unit.
 pub(crate) fn analyse_missing_errors_section(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -94,150 +93,9 @@ pub(crate) fn analyse_missing_errors_section(
     ));
 }
 
-/// Use the parsed file `ast` to exclude unused local functions and closures from the enclosing function's panic contract.
-/// Look up names in `references`, which includes constant initializers.
-/// Returns a copy of `runtime` with unused declarations blanked at their original byte offsets, or the original text if nothing changed.
-pub(crate) fn panic_doc_source<'a>(
-    runtime: &'a str,
-    references: &str,
-    ast: &syn::File,
-) -> Cow<'a, str> {
-    let mut source = PanicDocSource {
-        code: Cow::Borrowed(runtime),
-        references,
-        macros: Vec::new(),
-    };
-    source.visit_file(ast);
-    source.code
-}
-
-/// Keep a separate view for rustdoc because line checks still inspect unwraps inside unused closures.
-struct PanicDocSource<'a, 'b> {
-    code: Cow<'a, str>,
-    references: &'b str,
-    macros: Vec<(String, &'b str)>,
-}
-
-impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
-    /// Remember a `macro_rules!` definition in `item` so a later invocation can refer to a local function. Returns unit.
-    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
-        if !item.mac.path.is_ident("macro_rules") {
-            return;
-        }
-        let range = item.mac.delimiter.span().join().byte_range();
-        if let (Some(name), Some(body)) = (&item.ident, self.references.get(range)) {
-            self.macros.push((name.to_string(), body));
-        }
-    }
-
-    /// Leave macros defined in `module` out of sibling modules. Returns unit.
-    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        let inherited = self.macros.len();
-        syn::visit::visit_item_mod(self, module);
-        self.macros.truncate(inherited);
-    }
-
-    /// Blank unused declarations in `block` and check nested scopes in the remaining statements. Returns unit.
-    fn visit_block(&mut self, block: &'ast syn::Block) {
-        let inherited = self.macros.len();
-        for statement in &block.stmts {
-            if unused_local_callable(statement, block, self.references, &self.macros) {
-                let range = statement.span().byte_range();
-                if let Some(body) = self.code.get(range.clone()) {
-                    let blank = " ".repeat(body.len());
-                    self.code.to_mut().replace_range(range, &blank);
-                }
-            } else {
-                self.visit_stmt(statement);
-            }
-        }
-        self.macros.truncate(inherited);
-    }
-}
-
-/// Returns true if masked `code` can refer to a callable named `name`.
-/// Skip field access and explicit field keys. A range such as `..end` can still use a local value.
-fn references_callable(code: &str, name: &str) -> bool {
-    code.match_indices(name).any(|(start, _)| {
-        if !is_word_boundary_match(code.as_bytes(), start, name.len()) {
-            return false;
-        }
-        let before = code[..start].trim_end();
-        let after = code[start + name.len()..].trim_start();
-        let member = before.ends_with('.') && !before.ends_with("..");
-        let field_key = after.starts_with(':') && !after.starts_with("::");
-        !member && !field_key
-    })
-}
-
-/// Returns true if `code` invokes a macro from `macros` whose body refers to the function `name`.
-fn macro_calls_function(code: &str, name: &str, macros: &[(String, &str)]) -> bool {
-    macros.iter().any(|(macro_name, body)| {
-        code.match_indices(macro_name).any(|(start, _)| {
-            let suffix = code[start + macro_name.len()..].trim_start();
-            is_word_boundary_match(code.as_bytes(), start, macro_name.len())
-                && suffix
-                    .strip_prefix('!')
-                    .is_some_and(|args| args.trim_start().starts_with(['(', '[', '{']))
-        }) && references_callable(body, name)
-    })
-}
-
-/// Returns true if `statement` declares a local function or closure with no other reference in `block`.
-/// Search `references` with comments and strings masked. Even passing the name to another function can run the code.
-/// A same-file definition in `macros` can name a function at its invocation site.
-fn unused_local_callable(
-    statement: &syn::Stmt,
-    block: &syn::Block,
-    references: &str,
-    macros: &[(String, &str)],
-) -> bool {
-    let ident = match statement {
-        syn::Stmt::Item(Item::Fn(function)) => &function.sig.ident,
-        syn::Stmt::Local(local) => {
-            let Some(init) = &local.init else {
-                return false;
-            };
-            if !matches!(init.expr.as_ref(), syn::Expr::Closure(_)) {
-                return false;
-            }
-            let pattern = match &local.pat {
-                syn::Pat::Type(typed) => typed.pat.as_ref(),
-                pattern => pattern,
-            };
-            match pattern {
-                syn::Pat::Wild(_) => return true,
-                syn::Pat::Ident(binding) if binding.subpat.is_none() => &binding.ident,
-                _ => return false,
-            }
-        }
-        _ => return false,
-    };
-    let name = ident.to_string();
-    let name = name.strip_prefix("r#").unwrap_or(&name);
-    let scope = block.brace_token.span.join().byte_range();
-    let declaration = statement.span().byte_range();
-    // Rust allows a local function call before its declaration. Keep the warning if either side cannot be checked.
-    [scope.start..declaration.start, declaration.end..scope.end]
-        .into_iter()
-        .all(|range| {
-            references.get(range).is_some_and(|code| {
-                // Macro hygiene resolves local variables at the definition site, but functions at the call site.
-                let used_by_macro = matches!(statement, syn::Stmt::Item(Item::Fn(_)))
-                    && macro_calls_function(code, name, macros);
-                !used_by_macro && !references_callable(code, name)
-            })
-        })
-}
-
-/// Report a public function that can panic but whose rustdoc has no `# Panics` section.
-///
-/// Runtime assertions, explicit panics and the panicking Option and Result methods count.
-/// Only externally public, non-test functions are checked, so private helpers and test scaffolding stay quiet.
-///
-/// `block` is the parsed function, `runtime` the byte-aligned runtime code, and `file` the source file used for findings.
-/// An empty rustdoc, a `Panics` heading or panic prose such as `panics if` also keeps it quiet; otherwise a finding is appended to `findings`.
-/// Returns unit.
+/// Check the externally public function in `block` outside test code. Skip empty rustdoc, a `Panics` heading or prose such as `panics if`.
+/// The byte-aligned `runtime` masks unused local declarations so their panics do not count against the enclosing function.
+/// Returns unit after adding at most one entry to `findings` for `file`, naming the first panic operation found.
 pub(crate) fn analyse_missing_panics_section(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -260,9 +118,8 @@ pub(crate) fn analyse_missing_panics_section(
     }
 }
 
-/// Find the first supported panic operation in the function's masked runtime code.
-///
-/// `body` contains executable source. Returns the method or macro name to show the developer, or None.
+/// Search the masked `body` for runtime assertions, explicit panics and panicking methods such as `unwrap` and `expect_err`.
+/// Returns the first matching method or macro name in source order, or None if no operation matches.
 fn first_panic_operation(body: &str) -> Option<String> {
     static PANIC_OPERATION: OnceLock<Regex> = OnceLock::new();
     let matched = static_regex(&PANIC_OPERATION, r"\b(panic|assert|assert_eq|assert_ne)\s*!\s*[({\[]|\.\s*(unwrap|expect|unwrap_err|expect_err)\s*\(").captures(body)?;
@@ -505,13 +362,9 @@ fn backticked_name_list(names: &[String]) -> String {
     }
 }
 
-/// Report a documented function outside test code whose rustdoc leaves its return undescribed.
-///
-/// By default only public functions with a value return other than a Result are checked.
-/// `everyCallable` adds private and bridge functions, unit and diverging returns, and the success value of a Result.
-///
-/// `block` is the parsed function, `file` is the source file the finding points at, and `config` supplies the rule's `everyCallable` switch.
-/// Returns unit after adding a finding to `findings` when the return remains undescribed.
+/// Check return descriptions outside tests, including private and bridge functions, unit, `!` and `Result` success values by default.
+/// If `config` disables `everyCallable`, check only public functions without bridge attributes that return a value other than `Result`.
+/// Returns unit after adding a finding for `file` to `findings` if `block` has rustdoc but leaves the return undescribed.
 pub(crate) fn analyse_missing_return_doc(
     file: &SourceFile,
     block: &FunctionBlock,
@@ -609,6 +462,7 @@ fn return_doc_kind(
         returned
     };
     let kind = match output {
+        // `Result<!, E>` has no possible success value for the caller to receive.
         Some(syn::Type::Never(_)) if block.returns_result => return None,
         Some(syn::Type::Never(_)) => ReturnDocKind::Never,
         None => ReturnDocKind::Unit,
@@ -1145,14 +999,11 @@ fn callable_label(block: &FunctionBlock) -> &'static str {
 /// `block` is the parsed function whose attached rustdoc, if any, is read.
 /// Returns the rustdoc text with its start line, or empty text with no source line when the function has no supported outer comment.
 pub(crate) fn function_doc_text(block: &FunctionBlock) -> DocCommentText {
-    // Absence means the user supplied no supported outer comment for this function.
     match &block.rustdoc {
-        // Attached rustdoc gives every function-doc rule the same normalized source text.
         Some(rustdoc) => DocCommentText {
             text: rustdoc.text.clone(),
             source_line: Some(rustdoc.start_line),
         },
-        // No supported comment keeps absence distinct from an intentionally empty doc comment.
         None => DocCommentText {
             text: String::new(),
             source_line: None,
@@ -1160,9 +1011,9 @@ pub(crate) fn function_doc_text(block: &FunctionBlock) -> DocCommentText {
     }
 }
 
-/// Normalized function rustdoc plus the source-presence fact used by rule consumers.
-/// Empty text means the user attached an empty doc comment; no source line means
-/// there was no supported outer comment and the missing-public-doc rule may fire.
+/// The documentation rules distinguish a missing comment from an empty one by its source line.
+/// Both can have empty text, but an attached empty comment still satisfies the presence check.
+/// Without a source line, `docs.missing-public-doc` can report the function.
 pub(crate) struct DocCommentText {
     text: String,
     source_line: Option<usize>,

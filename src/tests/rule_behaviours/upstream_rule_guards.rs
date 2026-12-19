@@ -5,10 +5,10 @@
 
 use super::*;
 
-/// Analyse `source` with the Rust documentation checks.
+/// Analyse `source` with the default rules so related checks can be compared on the same example.
 ///
 /// Returns the reported symbol and line of each finding for `rule`, in report order.
-fn m37_locations(source: &str, rule: &str) -> Vec<(Option<String>, Option<usize>)> {
+fn rule_locations(source: &str, rule: &str) -> Vec<(Option<String>, Option<usize>)> {
     analyse_rustdoc_source(source)
         .findings
         .into_iter()
@@ -43,7 +43,7 @@ fn m37_infallible_errors_keep_real_and_single_argument_results() {
     let _guard = analysis_lock();
     let source = "/// Reads the value.\npub fn never() -> Result<(), !> { Ok(()) }\n/// Reads the value.\npub fn empty() -> Result<(), std::convert::Infallible> { Ok(()) }\n/// Reads the value.\npub async fn real() -> std::io::Result<()> { Ok(()) }\n";
     assert_eq!(
-        m37_locations(source, "docs.missing-errors-section"),
+        rule_locations(source, "docs.missing-errors-section"),
         [(Some("real".into()), Some(6))]
     );
 }
@@ -53,11 +53,11 @@ fn m37_const_and_static_unwraps_leave_runtime_calls_on_the_same_line_visible() {
     let _guard = analysis_lock();
     let source = "/// Returns the widths.\npub fn widths() -> usize {\n    const ONE: usize = Some(1).unwrap();\n    static TWO: usize = Some(2).expect(\"two\");\n    ONE + TWO\n}\n/// Returns the other width.\npub const fn width() -> usize {\n    const ONE: usize = Some(1).unwrap(); Some(ONE).unwrap()\n}";
     assert_eq!(
-        m37_locations(source, "docs.missing-panics-section"),
+        rule_locations(source, "docs.missing-panics-section"),
         [(Some("width".into()), Some(8))]
     );
     assert_eq!(
-        m37_locations(source, "waste.unwrap-expect"),
+        rule_locations(source, "waste.unwrap-expect"),
         [(None, Some(9))]
     );
 }
@@ -68,7 +68,7 @@ fn panic_rules_distinguish_inline_const_from_nested_methods() {
     let _guard = analysis_lock();
     let source = "fn width() { let _ = const { Some(1).unwrap() }; }\nconst _: () = {\n struct S; impl S { fn run() { None::<u8>.unwrap(); } }\n trait T { fn run() { None::<u8>.unwrap(); } }\n};";
     assert_eq!(
-        m37_locations(source, "waste.unwrap-expect"),
+        rule_locations(source, "waste.unwrap-expect"),
         [(None, Some(3)), (None, Some(4))]
     );
 }
@@ -77,9 +77,9 @@ fn panic_rules_distinguish_inline_const_from_nested_methods() {
 fn panic_checks_share_parser_offsets_and_runtime_unwrap_exceptions() {
     let _guard = analysis_lock();
     let source = "\u{feff}#!/usr/bin/env -S rust-script\n/// Creates a C string.\npub fn literal() {\n    const FIXED: u32 = Some(3).unwrap(); let _ = std::ffi::CString::new(\"ok\").unwrap();\n}\n/// Checks a value.\npub fn verify(ok: bool) { assert!(ok); }";
-    assert!(m37_locations(source, "waste.unwrap-expect").is_empty());
+    assert!(rule_locations(source, "waste.unwrap-expect").is_empty());
     assert_eq!(
-        m37_locations(source, "docs.missing-panics-section"),
+        rule_locations(source, "docs.missing-panics-section"),
         [
             (Some("literal".into()), Some(3)),
             (Some("verify".into()), Some(7))
@@ -104,7 +104,7 @@ pub fn check(quantity: usize) { let validate = || assert!(quantity > 0); validat
 pub fn load() { validate(); fn validate() { panic!("missing value"); } }
 "#;
     assert_eq!(
-        m37_locations(source, "docs.missing-panics-section"),
+        rule_locations(source, "docs.missing-panics-section"),
         [
             (Some("check".into()), Some(9)),
             (Some("load".into()), Some(11))
@@ -136,8 +136,32 @@ pub fn settings(invoke_check: u8) -> Config {
 }
 "#;
     assert_eq!(
-        m37_locations(source, "docs.missing-panics-section"),
+        rule_locations(source, "docs.missing-panics-section"),
         [(Some("validate".into()), Some(3))]
+    );
+}
+
+/// A wrapper can reach a local function through a second macro. Recursive macro definitions must terminate the search.
+#[test]
+fn panic_docs_follow_macro_wrappers() {
+    let _guard = analysis_lock();
+    let source = r#"macro_rules! inner { () => { check() }; }
+macro_rules! outer { () => { inner!() }; }
+macro_rules! count { () => {}; ($n:tt) => { count!() }; }
+/// Validates the order.
+pub fn validate() {
+    fn check() { panic!("invalid order"); }
+    outer!();
+}
+/// Counts orders.
+pub fn count_orders() {
+    fn check() { panic!("unused"); }
+    count!(1);
+}
+"#;
+    assert_eq!(
+        rule_locations(source, "docs.missing-panics-section"),
+        [(Some("validate".into()), Some(5))]
     );
 }
 
@@ -175,14 +199,14 @@ pub fn run() {
 }
 "#;
     assert_eq!(
-        m37_locations(source, "docs.missing-panics-section"),
+        rule_locations(source, "docs.missing-panics-section"),
         [
             (Some("check".into()), Some(2)),
             (Some("run".into()), Some(9))
         ]
     );
     assert_eq!(
-        m37_locations(source, "waste.unwrap-expect"),
+        rule_locations(source, "waste.unwrap-expect"),
         [(None, Some(7))]
     );
 }
@@ -220,7 +244,7 @@ fn m37_long_signatures_belong_to_trait_declarations_and_inherent_methods() {
     let args = "&self, a:u8,b:u8,c:u8,d:u8,e:u8,f:u8,g:u8,h:u8";
     let source = format!("trait Draw {{\n fn draw({args});\n fn default_draw({args}) {{}}\n}}\nstruct Canvas;\nimpl Draw for Canvas {{\n fn draw({args}) {{}}\n fn default_draw({args}) {{}}\n}}\nimpl Canvas {{\n fn own({args}) {{}}\n}}\n");
     assert_eq!(
-        m37_locations(&source, "size.parameter-count"),
+        rule_locations(&source, "size.parameter-count"),
         [
             (Some("draw".into()), Some(2)),
             (Some("default_draw".into()), Some(3)),

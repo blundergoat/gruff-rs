@@ -1,23 +1,23 @@
 //! Limit findings to the changed code a developer or hook asked to check.
 //!
-//! A hook can pass `--changed-ranges 3-3,8-10` or `--diff-patch` without invoking Git.
-//! Git-backed modes invoke Git explicitly. All modes use the selected hunk or symbol scope to decide which findings remain visible.
+//! Both `analyse` and `hook` accept `--changed-ranges 3-3,8-10` or a patch on stdin with `--diff -` without running Git.
+//! With Git enabled, `analyse` filters by hunk or symbol. A Git comparison in `hook` selects whole files unless explicit ranges are supplied.
 
 use super::*;
 
 /// Choose how far a changed-code scan looks beyond a touched line.
 ///
-/// `Symbol` includes the enclosing declaration. `Hunk` keeps findings within the edited lines.
-/// The CLI and hook use this setting to explain the scope in their output.
+/// Both scopes accept whole-file changes, findings without a line in a changed file, and spans that overlap added lines.
+/// `Symbol` also keeps a finding when another line in its enclosing function changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ChangedScope {
     Symbol,
     Hunk,
 }
 
-/// A resolved changed-region filter: the line map to scope findings against, the
-/// symbol/hunk scope, and whether it came from explicit `--changed-ranges` (which
-/// must not also narrow the analysed file set, since the ranges already scope it).
+/// The patch determines which discovered files to scan and which findings to keep.
+/// Explicit ranges apply to every selected file. Other modes narrow the file list before parsing.
+/// A whole-file comparison skips the later hunk or symbol check.
 pub(crate) struct ResolvedDiffFilter {
     pub(crate) patch: DiffPatchLineMap,
     pub(crate) scope: ChangedScope,
@@ -25,25 +25,20 @@ pub(crate) struct ResolvedDiffFilter {
     pub(crate) files_only: bool,
 }
 
-/// Resolve the requested diff selection into a `ResolvedDiffFilter`, or `None`
-/// when no diff mode was requested. Acquires the line map per mode: a unified
-/// patch (`--diff-patch`), a Git diff (`--diff`/`--since`), or explicit ranges.
-///
-/// `project_root` is passed to the patch reader and is the directory Git runs in; `options` carries the diff selection and Git's path operands.
-/// `files` is the analysed file set that explicit ranges are applied to; the patch and Git modes ignore it.
-/// Returns `Ok(None)` when no diff was requested, otherwise the filter; an `Err` carries the patch, Git or range-parsing failure message.
+/// Resolve the selection in `options` relative to `project_root`, where Git runs with the requested paths.
+/// Discovered `files` supply the targets for explicit ranges and help resolve ambiguous paths in a supplied patch.
+/// Returns the filter, `Ok(None)` for an unfiltered scan, or an error explaining why the patch, Git command or ranges failed.
 pub(crate) fn resolve_diff_filter(
     project_root: &Path,
     options: &AnalysisOptions,
     files: &[SourceFile],
 ) -> Result<Option<ResolvedDiffFilter>, String> {
-    // No diff flag was passed, so the operator asked for a full scan and every finding is kept.
     let Some(selection) = &options.diff else {
         return Ok(None);
     };
     let filter = match selection {
         DiffSelection::Patch { path, scope } => ResolvedDiffFilter {
-            patch: parse_patch_selection(project_root, path)?,
+            patch: parse_patch_selection(project_root, path, files)?,
             scope: *scope,
             explicit_ranges: false,
             files_only: false,
@@ -70,23 +65,23 @@ pub(crate) fn resolve_diff_filter(
     Ok(Some(filter))
 }
 
-/// Read and parse a `--diff-patch` / `--diff -` input into a line map, resolving nested Git patch roots without spawning Git.
-///
-/// Empty or whitespace-only standard input (`-`) is a valid no-change diff and returns an empty `DiffPatchLineMap`.
-/// Empty `--diff-patch <file>` inputs and non-empty text without a hunk or Git metadata change fail closed as unparseable unified diffs.
-///
-/// `project_root` and `path` are handed to `read_diff_patch` to load the patch, and `path` is named in the not-a-diff error.
-/// Returns the parsed and root-resolved line map, or an `Err` carrying a read, path-traversal, or parse failure message.
-fn parse_patch_selection(project_root: &Path, path: &Path) -> Result<DiffPatchLineMap, String> {
+/// Read `path` relative to `project_root` and use discovered `files` to resolve nested patch paths without running Git.
+/// Returns the line map or an error for unreadable input, paths outside the project or an invalid patch.
+/// Only stdin (`-`) accepts blank input. Other input needs a hunk or a Git metadata change.
+fn parse_patch_selection(
+    project_root: &Path,
+    path: &Path,
+    files: &[SourceFile],
+) -> Result<DiffPatchLineMap, String> {
     let patch_text = read_diff_patch(project_root, path)?;
-    // A clean `git diff` piped to stdin produces zero bytes, so empty stdin is a valid empty diff; empty patch files stay fail-closed.
+    // A clean `git diff` can produce an empty pipe, which selects no files.
     if path == Path::new("-") && patch_text.trim().is_empty() {
         return Ok(DiffPatchLineMap::default());
     }
     let mut patch = parse_unified_diff(&patch_text);
     validate_parsed_patch(path, &patch)?;
     if patch.saw_git_header && !patch.changed_files().is_empty() {
-        nested_patch_root::resolve_nested_git_patch(project_root, &mut patch);
+        nested_patch_root::resolve_nested_git_patch(project_root, &mut patch, files);
     }
     Ok(patch)
 }
@@ -135,12 +130,9 @@ pub(crate) fn apply_diff_file_selection(
     discovery: &mut DiscoveryResult,
     diff_filter: Option<&ResolvedDiffFilter>,
 ) {
-    // A full scan was requested, so discovery keeps every file it found.
     let Some(diff_filter) = diff_filter else {
         return;
     };
-    // The caller supplied line ranges rather than a diff, so it never told us which files to keep. Narrowing here would
-    // drop every file the ranges were meant to apply to.
     if diff_filter.explicit_ranges {
         return;
     }
@@ -204,7 +196,7 @@ pub(crate) fn git_diff_patch(
     match mode {
         // Compare the working tree against the last commit, which is what an operator means by "what have I changed".
         "working-tree" => diff_arguments.push("HEAD"),
-        // Only what is already staged, so a partially staged file contributes just the staged hunks.
+        // The staged ranges are usable only if the files on disk still match the index.
         "staged" => diff_arguments.push("--cached"),
         // Git's own default compares the working tree against the index, so no extra operand is needed.
         "unstaged" => {}
@@ -226,8 +218,7 @@ pub(crate) fn git_diff_patch(
     if mode == "staged" {
         refuse_unstaged_edits(project_root, paths)?;
     }
-    // A new file has no committed side to diff against, so `git diff` says nothing about it. Working-tree mode folds those
-    // in as whole-file changes; without this a file the operator just created would be scanned and then filtered away.
+    // `git diff HEAD` omits untracked files, so working-tree scans include each one as a whole-file change.
     if mode == "working-tree" {
         for path in git_untracked_files(project_root, paths)? {
             parsed.whole_files.insert(path.clone());
@@ -424,66 +415,49 @@ pub(crate) fn git_output_bytes_with_stdin(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("unable to execute git {subcommand}: {error}"))?;
-    // git exited between spawn and here, so there is no pipe to write the query into and the caller gets an error instead
-    // of a scan built from a half-sent request.
     let mut child_stdin = child
         .stdin
         .take()
         .ok_or_else(|| "unable to open git stdin".to_string())?;
-    // Write stdin on a separate thread: batched git commands (e.g. `cat-file
-    // --batch -Z`) stream stdout while still reading stdin, so writing the whole
-    // query buffer before reading stdout would deadlock once the stdout pipe fills.
+    // `git cat-file --batch` can fill its output pipe before it finishes reading the query, so the two pipes must drain concurrently.
     let stdin_payload = stdin.to_vec();
     let stdin_writer = std::thread::spawn(move || child_stdin.write_all(&stdin_payload));
     let output = child
         .wait_with_output()
         .map_err(|error| format!("unable to read git output: {error}"))?;
-    // git's exit status is authoritative; a `stdin_writer` broken-pipe error (git exiting
-    // early) surfaces through git's own stderr in `git_stdout_or_error`.
+    // If Git rejects the query and closes its input early, return Git's stderr even when the writer also encounters a broken pipe.
     let _ = stdin_writer.join();
     git_stdout_or_error(output)
 }
 
-/// Turn a finished git process into stdout bytes, or into git's own stderr text when it failed.
-/// The failure string keeps git's own wording, so an operator searching for it finds git's documentation rather than
-/// gruff's paraphrase; an empty stderr on failure yields an empty error string rather than a fabricated reason.
-///
-/// `output` is the completed process; on failure its stderr is trimmed and decoded with invalid UTF-8 replaced.
-/// Returns the stdout bytes unchanged on a successful exit status, otherwise that stderr text as the `Err`.
+/// Returns the raw stdout from `output` on success. An empty result can mean that no paths matched.
+/// On failure, returns Git's trimmed stderr with invalid UTF-8 replaced. Empty stderr leaves the error message empty.
 fn git_stdout_or_error(output: std::process::Output) -> Result<Vec<u8>, String> {
-    // git rejected the request - a bad ref, an unreadable object, a path outside the repo - so there is no diff to trust
-    // and the caller must surface the failure rather than scan an empty result as if nothing had changed.
+    // A missing ref or unreadable object can also leave stdout empty, so Git's exit status decides whether the scan can continue.
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     Ok(output.stdout)
 }
 
-/// List untracked, non-ignored files under `paths` via `git ls-files --others
-/// --exclude-standard`, normalised to report paths. Used to treat new files as
-/// whole-file changes in `working-tree` mode.
-///
-/// `project_root` is the repository Git runs in.
-/// Returns the normalised paths with empty lines dropped; an `Err` carries the `git_output` failure for `git ls-files`.
+/// Find untracked files under `paths` that Git does not ignore so working-tree scans can check each new file in full.
+/// Returns normalised report paths or the error from running `git ls-files` in `project_root`.
 fn git_untracked_files(project_root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
     let output = git_output(
         project_root,
-        &git_args_with_paths(&["ls-files", "--others", "--exclude-standard"], paths),
+        &git_args_with_paths(&["ls-files", "--others", "--exclude-standard", "-z"], paths),
     )?;
-    // A trailing newline leaves one empty entry; keeping it would insert a whole-file change for a path that does not exist.
+    // NUL separation keeps Git from quoting non-ASCII names and embedded newlines.
     Ok(output
-        .lines()
+        .split_terminator('\0')
         .map(normalize_report_path)
         .filter(|path| !path.is_empty())
         .collect())
 }
 
-/// Check which findings the caller should see for their change.
-/// For example, a signature finding stays visible after a body-only edit in symbol scope. Hunk scope keeps only the edited lines.
-///
-/// `finding` first goes through `patch_intersects_finding` with `patch` and `changed_files` under both scopes; `scope` only governs widening.
-/// `function_blocks_by_file` maps a normalised report path to its parsed function blocks, searched only for a line-bearing finding.
-/// Returns `true` when that check accepts the finding or, under `Symbol`, its enclosing block overlaps `patch`; else `false`.
+/// Returns true if `finding` matches `patch` in `changed_files` or `scope` extends the match to its enclosing function.
+/// Symbol scope uses `function_blocks_by_file` to find that function when the finding has a line.
+/// For example, an edit in the body can keep a finding on the function signature visible.
 pub(crate) fn patch_intersects_finding_with_scope(
     finding: &Finding,
     patch: &DiffPatchLineMap,
@@ -491,11 +465,9 @@ pub(crate) fn patch_intersects_finding_with_scope(
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
     scope: ChangedScope,
 ) -> bool {
-    // The common case: the finding sits on a line the change touched, so it belongs to this change under either scope.
     if patch_intersects_finding(finding, patch, changed_files) {
         return true;
     }
-    // Hunk scope stops here by definition - the operator asked for touched lines only, so an untouched line is out.
     if scope == ChangedScope::Hunk {
         return false;
     }
@@ -537,8 +509,7 @@ fn enclosing_block<'a>(
         })
         .min_by_key(|block| block.line_count)
         .or_else(|| {
-            // No name matched - the finding carries a symbol this file spells differently, or none at all - so fall back to
-            // the tightest block containing the line.
+            // A finding can name a symbol differently from the parser, so use the smallest block containing its line as a fallback.
             blocks
                 .iter()
                 .filter(|block| {
@@ -558,21 +529,23 @@ fn symbol_matches(symbol: Option<&str>, block_name: &str) -> bool {
     symbol.is_none_or(|symbol| symbol == block_name || symbol.ends_with(&format!(".{block_name}")))
 }
 
+/// Map patch paths to a nested project without running Git.
+/// For example, `lib.rs` can exist in both the repository root and the member where the scan started.
+/// The patch's blob IDs can identify which file was edited even when both names match.
 pub(crate) mod nested_patch_root {
     use super::*;
 
-    /// Resolve a Git diff parsed from stdin or a patch file when invoked inside a nested package below the Git repository root.
-    ///
-    /// Runs without executing `git` (preserving ADR-008 and ADR-019) by locating `.git` on parent directories and comparing
-    /// Git blob digests computed directly from disk bytes. Ties resolve to the repository root.
-    ///
-    /// `project_root` anchors the scan; `patch` is mutated in place with paths rebased relative to `project_root`.
-    /// Returns unit.
-    pub(crate) fn resolve_nested_git_patch(project_root: &Path, patch: &mut DiffPatchLineMap) {
+    /// Rebase the changed paths in `patch` relative to `project_root`, using only names from the discovered `files` to choose a base.
+    /// If no enclosing `.git` entry is found, leave the paths as supplied. Returns unit.
+    pub(super) fn resolve_nested_git_patch(
+        project_root: &Path,
+        patch: &mut DiffPatchLineMap,
+        files: &[SourceFile],
+    ) {
         let canonical_project = project_root
             .canonicalize()
             .unwrap_or_else(|_| project_root.to_path_buf());
-        // Anchor repository lookup to the scanned project so programmatic tests running from another CWD never bind to an unrelated repo.
+        // A caller can start outside the scanned repository, so look for its root from the project directory.
         let Some(repo_root) = find_git_repo_root(&canonical_project) else {
             return;
         };
@@ -585,7 +558,7 @@ pub(crate) mod nested_patch_root {
             return;
         }
         let chosen_base = if launch_dir != repo_root
-            && patch_prefers_launch_base(patch, &launch_dir, &repo_root)
+            && patch_prefers_launch_base(patch, &launch_dir, &repo_root, &canonical_project, files)
         {
             &launch_dir
         } else {
@@ -609,51 +582,50 @@ pub(crate) mod nested_patch_root {
         None
     }
 
-    /// Decide whether `patch` names files relative to `launch_base` instead of `repo_root` per FAMILY-CONTRACT.md section 7.
-    ///
-    /// Checks launch-directory presence first, then new-content blob matches, falling back to surviving destination counts only on 0 vs 0.
-    /// Any tie resolves to `repo_root` (returns false).
+    /// Compare destinations in `patch` against names discovered in `files` under `project_root`.
+    /// Returns true when `launch_base` has more matching blobs than `repo_root`, or more readable files if neither has a match.
+    /// Equal positive match counts favour the repository root even if more files exist in the launch directory.
     fn patch_prefers_launch_base(
         patch: &DiffPatchLineMap,
         launch_base: &Path,
         repo_root: &Path,
+        project_root: &Path,
+        files: &[SourceFile],
     ) -> bool {
-        let candidate_paths: BTreeSet<String> = if patch.all_git_paths.is_empty() {
-            patch.changed_files()
-        } else {
-            patch.all_git_paths.clone()
-        };
-        let present_below = candidate_paths
+        let admitted: BTreeSet<_> = files
             .iter()
-            .filter(|rel| is_regular_file(&launch_base.join(rel)))
-            .count();
-        if present_below == 0 {
+            .map(|file| Path::new(&file.display_path))
+            .collect();
+        let destinations = patch.changed_files();
+        let score = |base: &Path| {
+            let (mut matched, mut present) = (0usize, 0usize);
+            for rel in &destinations {
+                let candidate = base.join(rel);
+                let display = candidate
+                    .strip_prefix(project_root)
+                    .unwrap_or(Path::new(rel));
+                if !admitted.contains(display) {
+                    continue;
+                }
+                let Some(file) = open_regular_file(base, Path::new(rel)) else {
+                    continue;
+                };
+                present += 1;
+                if let Some(prefix) = patch.blob_hashes.get(rel) {
+                    if file_matches_git_blob(file, prefix) {
+                        matched += 1;
+                    }
+                }
+            }
+            (matched, present)
+        };
+        let (launch_matches, launch_file_count) = score(launch_base);
+        if launch_file_count == 0 {
             return false;
         }
-
-        let (mut blob_below, mut blob_at_root) = (0usize, 0usize);
-        for (rel, expected_prefix) in &patch.blob_hashes {
-            if file_matches_git_blob(&launch_base.join(rel), expected_prefix) {
-                blob_below += 1;
-            }
-            if file_matches_git_blob(&repo_root.join(rel), expected_prefix) {
-                blob_at_root += 1;
-            }
-        }
-        if blob_below > 0 || blob_at_root > 0 {
-            return blob_below > blob_at_root;
-        }
-
-        let surviving = patch.changed_files();
-        let dest_below = surviving
-            .iter()
-            .filter(|rel| is_regular_file(&launch_base.join(rel)))
-            .count();
-        let dest_at_root = surviving
-            .iter()
-            .filter(|rel| is_regular_file(&repo_root.join(rel)))
-            .count();
-        dest_below > dest_at_root
+        let (root_matches, root_file_count) = score(repo_root);
+        launch_matches > root_matches
+            || (launch_matches == 0 && root_matches == 0 && launch_file_count > root_file_count)
     }
 
     /// Rebase all changed-file keys in `patch` from `chosen_base` into `project_root`, dropping paths outside `project_root`.
@@ -694,167 +666,84 @@ pub(crate) mod nested_patch_root {
         (!normalized.is_empty()).then_some(normalized)
     }
 
-    /// Report whether `path` is a regular file on disk without following symlinks (blocking symlink escapes and special files).
-    ///
-    /// Returns true only when `symlink_metadata` succeeds and reports a regular file.
-    fn is_regular_file(path: &Path) -> bool {
-        fs::symlink_metadata(path)
-            .ok()
-            .is_some_and(|meta| meta.file_type().is_file())
+    /// Open the validated path `rel` under `base`, resolving each component from the previous directory without following links.
+    /// Returns a regular file or None. Missing, linked and unreadable paths contribute nothing to the choice of patch root.
+    #[cfg(unix)]
+    fn open_regular_file(base: &Path, rel: &Path) -> Option<fs::File> {
+        use rustix::fs::{open, openat, statat, AtFlags, FileType, Mode, OFlags};
+
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let directory = flags | OFlags::DIRECTORY;
+        let mut parent = open(base, directory, Mode::empty()).ok()?;
+        for part in rel.parent()?.iter() {
+            parent = openat(&parent, part, directory, Mode::empty()).ok()?;
+        }
+        let leaf = rel.file_name()?;
+        let info = statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if !FileType::from_raw_mode(info.st_mode).is_file() {
+            return None;
+        }
+        // A replacement between stat and open must neither block this scan nor redirect the read.
+        let descriptor = openat(
+            &parent,
+            leaf,
+            flags | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+        )
+        .ok()?;
+        let file = fs::File::from(descriptor);
+        file.metadata().ok()?.is_file().then_some(file)
     }
 
-    /// Report whether the regular file at `path` hashes to a Git blob object ID starting with `expected_prefix`.
-    ///
-    /// Checks `symlink_metadata` first so symlinks and special files (such as FIFOs) are never opened, then streams bytes in chunks.
-    /// Returns true when the computed Git blob digest starts with `expected_prefix`, and false when non-regular, unreadable, or mismatched.
-    fn file_matches_git_blob(path: &Path, expected_prefix: &str) -> bool {
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return false;
-        };
-        if !meta.file_type().is_file() {
-            return false;
+    /// Returns the regular file at validated `rel` under canonical `base`, or None if a path check or the read-only open fails.
+    /// A linked or redirected path must not count as another copy when choosing the patch root.
+    #[cfg(not(unix))]
+    fn open_regular_file(base: &Path, rel: &Path) -> Option<fs::File> {
+        let mut path = base.to_path_buf();
+        for part in rel {
+            path.push(part);
+            if path.symlink_metadata().ok()?.is_symlink() {
+                return None;
+            }
         }
-        let Ok(mut file) = fs::File::open(path) else {
+        if !path.is_file() || path.canonicalize().ok()? != path {
+            return None;
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let file = options.open(&path).ok()?;
+        file.metadata().ok()?.is_file().then_some(file)
+    }
+
+    /// Returns whether the bytes of the opened `file` match Git's `expected_prefix` for this destination.
+    fn file_matches_git_blob(file: fs::File, expected_prefix: &str) -> bool {
+        let Ok(meta) = file.metadata() else {
             return false;
         };
-        let expected_len = meta.len();
-        let mut hasher = GitBlobHasher::new(expected_len);
+        git_blob_hex_digest(file, meta.len())
+            .is_some_and(|digest| digest.starts_with(expected_prefix))
+    }
+
+    /// Stream Git's blob header and `content` through SHA-1 for compatibility with Git object names.
+    /// Returns the object name, or None on a read error or a change in length from `expected_len`.
+    pub(crate) fn git_blob_hex_digest(mut content: impl Read, expected_len: u64) -> Option<String> {
+        // Git's legacy object name is a path hint only. It never authorizes a file read.
+        let mut hasher = sha1::Sha1::new_with_prefix(format!("blob {expected_len}\0"));
         let mut buf = [0u8; 8192];
-        let mut read_total = 0u64;
+        let mut remaining = expected_len;
         loop {
-            match file.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    read_total = read_total.saturating_add(n as u64);
-                    if read_total > expected_len {
-                        return false;
-                    }
-                    hasher.update(&buf[..n]);
-                }
-                Err(_) => return false,
+            let n = content.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
             }
+            remaining = remaining.checked_sub(n as u64)?;
+            hasher.update(&buf[..n]);
         }
-        read_total == expected_len && hasher.finish_hex().starts_with(expected_prefix)
-    }
-
-    /// Compute the 40-character lowercase hexadecimal Git blob object ID for `content` without executing `git`.
-    ///
-    /// Formats the Git blob header (`blob <len>\0`) before `content` and computes its 160-bit digest per RFC 3174.
-    /// Returns the 40-character hex digest string.
-    #[cfg(test)]
-    pub(crate) fn git_blob_hex_digest(content: &[u8]) -> String {
-        let mut hasher = GitBlobHasher::new(content.len() as u64);
-        hasher.update(content);
-        hasher.finish_hex()
-    }
-
-    /// Incremental RFC 3174 Git blob hasher avoiding whole-file copies in memory.
-    struct GitBlobHasher {
-        state: [u32; 5],
-        block: [u8; 64],
-        block_len: usize,
-        total_len: u64,
-    }
-
-    impl GitBlobHasher {
-        /// Initialize a hasher seeded with the Git `blob <content_len>\0` header.
-        fn new(content_len: u64) -> Self {
-            let mut hasher = Self {
-                state: [
-                    0x6745_2301u32,
-                    0xEFCD_AB89u32,
-                    0x98BA_DCFEu32,
-                    0x1032_5476u32,
-                    0xC3D2_E1F0u32,
-                ],
-                block: [0u8; 64],
-                block_len: 0,
-                total_len: 0,
-            };
-            let header = format!("blob {content_len}\0");
-            hasher.update(header.as_bytes());
-            hasher
-        }
-
-        /// Feed `bytes` into the rolling 64-byte compression buffer.
-        ///
-        /// Returns unit.
-        fn update(&mut self, bytes: &[u8]) {
-            self.total_len = self.total_len.wrapping_add(bytes.len() as u64);
-            let mut offset = 0usize;
-            while offset < bytes.len() {
-                let take = (64 - self.block_len).min(bytes.len() - offset);
-                self.block[self.block_len..self.block_len + take]
-                    .copy_from_slice(&bytes[offset..offset + take]);
-                self.block_len += take;
-                offset += take;
-                if self.block_len == 64 {
-                    compress_git_object_block(&mut self.state, &self.block);
-                    self.block_len = 0;
-                }
-            }
-        }
-
-        /// Pad the remaining bytes, flush final block(s), and produce the lowercase hex digest.
-        ///
-        /// Returns the 40-character lowercase hexadecimal Git blob object ID.
-        fn finish_hex(mut self) -> String {
-            let bit_len = self.total_len.wrapping_mul(8);
-            self.block[self.block_len] = 0x80;
-            self.block_len += 1;
-            if self.block_len > 56 {
-                self.block[self.block_len..64].fill(0);
-                compress_git_object_block(&mut self.state, &self.block);
-                self.block_len = 0;
-            }
-            self.block[self.block_len..56].fill(0);
-            self.block[56..64].copy_from_slice(&bit_len.to_be_bytes());
-            compress_git_object_block(&mut self.state, &self.block);
-            format!(
-                "{:08x}{:08x}{:08x}{:08x}{:08x}",
-                self.state[0], self.state[1], self.state[2], self.state[3], self.state[4]
-            )
-        }
-    }
-
-    /// Run one 64-byte compression round on `state` using the 160-bit Git object digest schedule.
-    ///
-    /// `state` holds the five 32-bit accumulator words updated in place; `chunk` must be 64 bytes long.
-    /// Returns unit.
-    fn compress_git_object_block(state: &mut [u32; 5], chunk: &[u8]) {
-        let mut words = [0u32; 80];
-        for (slot, raw) in words.iter_mut().take(16).zip(chunk.chunks_exact(4)) {
-            *slot = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
-        }
-        for index in 16..80 {
-            words[index] =
-                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
-                    .rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = *state;
-        for (round, &word) in words.iter().enumerate() {
-            let (mixed, constant) = match round {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
-                _ => (b ^ c ^ d, 0xCA62_C1D6u32),
-            };
-            let next = a
-                .rotate_left(5)
-                .wrapping_add(mixed)
-                .wrapping_add(e)
-                .wrapping_add(constant)
-                .wrapping_add(word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = next;
-        }
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
+        (remaining == 0).then(|| crate::report_identity::lower_hex(&hasher.finalize()))
     }
 }

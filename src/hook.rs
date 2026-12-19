@@ -36,7 +36,7 @@ pub(crate) fn run_hook_command(mut args: HookArgs, writer: OutputWriter) -> Exit
 
     let changed_region_active = args.changed_ranges.is_some() || diff_is_stdin;
     let new_only_active = args.baseline.is_some() || diff_is_git;
-    let options = options_from_hook(&args, true);
+    let options = options_from_hook(&args);
     let (project_root, mut options, config) =
         match resolve_project_root_and_config(options, args.deep_scan_budget.as_ref()) {
             Ok(triple) => triple,
@@ -182,7 +182,7 @@ fn hook_run_mode(args: &HookArgs) -> String {
     if args.changed_ranges.is_some() {
         return "changed-ranges".to_string();
     }
-    // When a hook names a Git comparison without explicit ranges, report that mode in the audit.
+    // The audit uses the same mode for a patch on stdin and a Git comparison.
     if args.diff.is_some() {
         return "diff".to_string();
     }
@@ -286,32 +286,21 @@ fn confidence_rank_of(label: &str) -> usize {
     }
 }
 
-/// Build the analysis options for a hook scan, which never fails on the analyser's own threshold because the hook gates the payload.
-///
-/// `args` supplies the paths, configuration choice, baseline and changed ranges.
-/// `include_changed_ranges` decides whether `args.changed_ranges` becomes an explicit-ranges diff selection with `args.changed_scope`.
-/// Returns JSON-format options with no failure threshold and default selectors, with the baseline disabled when `args` names none.
-fn options_from_hook(args: &HookArgs, include_changed_ranges: bool) -> AnalysisOptions {
-    let diff = if include_changed_ranges {
-        if let Some(ranges) = &args.changed_ranges {
-            Some(DiffSelection::ExplicitRanges {
-                ranges: ranges.clone(),
-                scope: args.changed_scope,
-            })
-        } else if let Some(mode) = &args.diff {
-            if mode == "-" {
-                Some(DiffSelection::Patch {
-                    path: PathBuf::from("-"),
-                    scope: args.changed_scope,
-                })
-            } else {
-                Some(DiffSelection::GitFiles { mode: mode.clone() })
-            }
-        } else {
-            None
-        }
-    } else {
-        None
+/// Returns JSON options for the paths, config and baseline in `args`. The hook applies its threshold to the published findings.
+/// Explicit ranges select lines in the current scan even when Git supplies the comparison base.
+/// Without ranges, a patch on stdin selects changed regions and a Git diff selects whole files.
+fn options_from_hook(args: &HookArgs) -> AnalysisOptions {
+    let diff = match (&args.changed_ranges, args.diff.as_deref()) {
+        (Some(ranges), _) => Some(DiffSelection::ExplicitRanges {
+            ranges: ranges.clone(),
+            scope: args.changed_scope,
+        }),
+        (None, Some("-")) => Some(DiffSelection::Patch {
+            path: PathBuf::from("-"),
+            scope: args.changed_scope,
+        }),
+        (None, Some(mode)) => Some(DiffSelection::GitFiles { mode: mode.into() }),
+        (None, None) => None,
     };
     AnalysisOptions {
         paths: args.paths.clone(),
@@ -393,10 +382,9 @@ fn apply_hook_new_only(
     )
 }
 
-/// Narrow base-tree export options to the diff's changed files when a Git diff already narrowed the current hook scan.
-///
-/// `report` carries the resolved diff context; `options` supplies the original hook analysis options.
-/// Returns options scoped to `changed_files` when non-empty, or a clone of `options` otherwise.
+/// Limit the base export to the changed files in `report` only when `options` selected whole files through Git.
+/// Explicit ranges apply to every requested path, so the base scan needs the original paths too.
+/// Returns a copy of the options with the selected paths, keeping the original paths when the list is empty or absent.
 fn narrowed_hook_base_options(
     report: &AnalysisReport,
     options: &AnalysisOptions,
@@ -404,7 +392,9 @@ fn narrowed_hook_base_options(
     let Some(diff_ctx) = report.machine_context.diff.as_ref() else {
         return options.clone();
     };
-    if diff_ctx.changed_files.is_empty() {
+    if !matches!(options.diff, Some(DiffSelection::GitFiles { .. }))
+        || diff_ctx.changed_files.is_empty()
+    {
         return options.clone();
     }
     AnalysisOptions {
@@ -569,13 +559,16 @@ pub(crate) fn apply_size_comparison(
     mode: &str,
 ) -> Result<(), String> {
     let prior = hook_base_report(project_root, options, config, mode)?;
-    // A successful Git export can lack a newly added operand. Read and parse errors still invalidate the base.
-    if prior
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.diagnostic_type != "missing-path" && diagnostic.is_failure())
-    {
-        return Err("unable to analyse prior function sizes".into());
+    // A new file can be missing from the base, but a skipped or failed scan could make an existing size violation appear new.
+    if let Some(problem) = prior.diagnostics.iter().find(|diagnostic| {
+        diagnostic.diagnostic_type == "bounded-deep-scan"
+            || (diagnostic.diagnostic_type != "missing-path" && diagnostic.is_failure())
+    }) {
+        return Err(format!(
+            "unable to analyse prior function sizes for {} ({})",
+            problem.file_path.as_deref().unwrap_or("project"),
+            problem.diagnostic_type
+        ));
     }
     // The map holds only one measurement per identity. Require a unique match on both sides before using it.
     let prior_counts = hook_identity_counts(&prior.findings);
