@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- Gruff no longer asks for a `# Panics` section solely because an unused local function or closure can panic.
 - Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, and skip unrelated broken files on zero-match `hook <dir> --diff -` runs.
 
 ## v0.7.0 - 2026-12-12

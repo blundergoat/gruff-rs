@@ -22,6 +22,11 @@ The native rule catalogue is the single source for reviewed false-positive guida
 | Test quality | Duplicate test bodies, unwrap/expect that hides setup or fixture failures, ignored tests without reasons, long test bodies, trivial assertions, and `#[should_panic]` attributes without an `expected = "..."` clause. |
 | Design | Project-level module fan-out, large-module, and public API surface checks. |
 
+`docs.missing-panics-section` ignores a nested function or a closure assigned directly with `let` when its enclosing block never refers to it.
+A call, a callback argument or another reference keeps its panic in scope because the code may run.
+Gruff also checks whether an invoked `macro_rules!` macro in the same file names the local function.
+Reading a field such as `config.check` does not call a local function named `check`.
+
 `docs.missing-return-doc` accepts a `&self` getter summary that starts with its value noun followed by `of`, such as `Direction of the search` on `direction`.
 A conversion summary such as `Converts an i128 to a Number` also counts when `Number` is the parsed direct return type or the value inside `Option<Number>`.
 Action prose without a return value, an unmatched destination, a complex return type, or a boolean result without its meaning still needs return prose.

@@ -364,8 +364,15 @@ fn analyse_runtime_rules(
     let source = runtime_panic_source(unit.source, ast);
     let code = strip_rust_comments_after_string_mask(&strip_rust_string_literals(&source));
     if families.block_docs {
+        // A constant can hold a function pointer that the caller invokes later.
+        // When runtime masking hid such references, align the original text with the parser's offsets after the BOM and shebang.
+        let references = matches!(source, std::borrow::Cow::Owned(_)).then(|| {
+            let original = &unit.source[unit.source.len() - source.len()..];
+            strip_rust_comments_after_string_mask(&strip_rust_string_literals(original))
+        });
+        let panic_docs = panic_doc_source(&code, references.as_deref().unwrap_or(&code), ast);
         for block in blocks {
-            analyse_missing_panics_section(unit.file, block, &code, findings);
+            analyse_missing_panics_section(unit.file, block, &panic_docs, findings);
         }
     }
     if families.line_rules {

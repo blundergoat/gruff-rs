@@ -87,6 +87,106 @@ fn panic_checks_share_parser_offsets_and_runtime_unwrap_exceptions() {
     );
 }
 
+/// Declaring a local check does not run it. Calling it, even before the local function's declaration, exposes the panic to callers.
+#[test]
+fn panic_docs_distinguish_unused_local_checks_from_calls() {
+    let _guard = analysis_lock();
+    let source = r#"/// Displays the available quantity.
+pub fn display(quantity: usize) {
+    fn validate() { panic!("invalid quantity"); }
+    let later = || assert!(quantity > 0);
+    // Neither validate() nor later() runs here.
+    let _ = "later()";
+}
+/// Checks the available quantity.
+pub fn check(quantity: usize) { let validate = || assert!(quantity > 0); validate(); }
+/// Checks a stored value.
+pub fn load() { validate(); fn validate() { panic!("missing value"); } }
+"#;
+    assert_eq!(
+        m37_locations(source, "docs.missing-panics-section"),
+        [
+            (Some("check".into()), Some(9)),
+            (Some("load".into()), Some(11))
+        ]
+    );
+}
+
+/// A macro can call a local function by name. Reading a field with that name leaves the function unused.
+#[test]
+fn panic_docs_distinguish_macro_calls_from_field_reads() {
+    let _guard = analysis_lock();
+    let source = r#"macro_rules! invoke_check { () => { check() }; }
+/// Validates the order.
+pub fn validate() {
+    fn check() { panic!("invalid order"); }
+    invoke_check!();
+}
+pub struct Config { pub check: bool }
+/// Reads the validation setting.
+pub fn enabled(config: Config) -> bool {
+    fn check() { panic!("unused"); }
+    config.check
+}
+/// Builds the validation settings.
+pub fn settings(invoke_check: u8) -> Config {
+    fn check() { panic!("unused"); }
+    println!("invoke_check!()");
+    Config { check: invoke_check != 0 }
+}
+"#;
+    assert_eq!(
+        m37_locations(source, "docs.missing-panics-section"),
+        [(Some("validate".into()), Some(3))]
+    );
+}
+
+/// Skipping a local check must leave the next panic visible, even on the same line.
+#[test]
+fn panic_docs_name_the_first_operation_that_can_run() {
+    let _guard = analysis_lock();
+    let report = analyse_rustdoc_source(
+        "/// Reads the quantity.\npub fn read(n: Option<u8>) -> u8 { let _ = || panic!(); n.expect(\"missing quantity\") }",
+    );
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "docs.missing-panics-section")
+        .expect("the caller can still reach expect");
+    assert!(finding.message.contains("`expect`"), "{}", finding.message);
+}
+
+/// Passing a closure to another function can run it. The separate unwrap check still inspects unused closures.
+#[test]
+fn panic_docs_keep_callbacks_and_leave_unwrap_checks_alone() {
+    let _guard = analysis_lock();
+    let source = r#"/// Checks each quantity.
+pub fn check(values: &[usize]) {
+    let validate = |v: &usize| assert!(*v > 0);
+    values.iter().for_each(validate);
+}
+/// Stores a deferred check.
+pub fn display(value: Option<usize>) { let _later = || value.unwrap(); }
+/// Runs the configured check.
+pub fn run() {
+    fn fail() { panic!("failed"); }
+    const CHECK: fn() = fail;
+    CHECK();
+}
+"#;
+    assert_eq!(
+        m37_locations(source, "docs.missing-panics-section"),
+        [
+            (Some("check".into()), Some(2)),
+            (Some("run".into()), Some(9))
+        ]
+    );
+    assert_eq!(
+        m37_locations(source, "waste.unwrap-expect"),
+        [(None, Some(7))]
+    );
+}
+
 #[test]
 fn m37_panic_messages_name_the_operation_in_each_function() {
     let _guard = analysis_lock();
