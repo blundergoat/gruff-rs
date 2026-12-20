@@ -580,31 +580,17 @@ fn source_proven_external_test_modules(
         .collect()
 }
 
-/// Read only direct crate-root or `mod.rs` declarations for their sibling `tests.rs`.
-/// A path override or another owner makes the user's test-only ownership claim ambiguous.
-///
-/// `parent` is a parsed source, considered only when it is a directory-scanned `main.rs`, `lib.rs` or `mod.rs` with a syntax tree.
-/// Returns the sibling `tests.rs` path and one flag per out-of-line module named `tests` or carrying a `path` or `cfg_attr` attribute.
-/// A flag is true only for `mod tests` with a test cfg and no such attribute; None when the parent does not qualify or declares no such module.
+/// Collect out-of-line modules in `parent` that can load its sibling `tests.rs`.
+/// Returns the sibling path and a test-only flag for each possible owner, or None without a parsed declaration.
+/// Only a directory scan can establish test-only ownership. An explicit file can still reveal a production use.
 fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool>)> {
-    // An explicitly named file may have an unseen production owner.
-    if parent.file.origin != SourceOrigin::Directory {
-        return None;
-    }
-    // A source without parsed Rust cannot prove the declaration the user wrote.
-    let Some(ast) = &parent.rust_ast else {
-        return None;
-    };
+    let ast = parent.rust_ast.as_ref()?;
     let parent_path = Path::new(&parent.file.display_path);
-    // Other module files have different child-path rules, so their ownership stays unproved.
-    if !matches!(
+    // In production.rs a bare mod tests looks under production/, but a path attribute is relative to the source directory.
+    let direct_parent = matches!(
         parent_path.file_name().and_then(|name| name.to_str()),
         Some("main.rs" | "lib.rs" | "mod.rs")
-    ) {
-        return None;
-    }
-    let child_path =
-        normalize_report_path(&parent_path.with_file_name("tests.rs").to_string_lossy());
+    );
     let mut declarations = Vec::new();
     // Only external declarations can assign this file; inline modules remain local to the parent.
     for item in &ast.items {
@@ -615,17 +601,58 @@ fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool
         if module.content.is_some() {
             continue;
         }
-        let has_path_override = module
+        if module
             .attrs
             .iter()
-            .any(|attr| attr.path().is_ident("path") || attr.path().is_ident("cfg_attr"));
-        // A custom path may assign `tests.rs` to another production module.
-        if module.ident != "tests" && !has_path_override {
-            continue;
+            .any(|attr| may_load_sibling_tests(&attr.meta))
+        {
+            declarations.push(false);
+        } else if direct_parent
+            && module.ident == "tests"
+            && !module.attrs.iter().any(|attr| attr.path().is_ident("path"))
+        {
+            // A conditional attribute can leave the default module active in production. Count the owner even when its gate is uncertain.
+            declarations.push(
+                parent.file.origin == SourceOrigin::Directory
+                    && has_cfg_test_attr(&module.attrs)
+                    && !module
+                        .attrs
+                        .iter()
+                        .any(|attr| attr.path().is_ident("cfg_attr")),
+            );
         }
-        let test_only =
-            module.ident == "tests" && !has_path_override && has_cfg_test_attr(&module.attrs);
-        declarations.push(test_only);
     }
-    (!declarations.is_empty()).then_some((child_path, declarations))
+    (!declarations.is_empty()).then(|| {
+        let child = parent_path.with_file_name("tests.rs");
+        (
+            normalize_report_path(&child.to_string_lossy()),
+            declarations,
+        )
+    })
+}
+
+/// Returns true when `meta` can redirect a module to the sibling `tests.rs`. An unknown path keeps the production warning.
+fn may_load_sibling_tests(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let attributes = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            );
+            // The first argument is the condition. Any following attribute could apply in a production build.
+            attributes.map_or(true, |args| args.iter().skip(1).any(may_load_sibling_tests))
+        }
+        syn::Meta::NameValue(pair) if pair.path.is_ident("path") => {
+            let syn::Expr::Lit(value) = &pair.value else {
+                return true;
+            };
+            let syn::Lit::Str(path) = &value.lit else {
+                return true;
+            };
+            let path = normalize_report_path(&path.value());
+            path == "tests.rs"
+                || (Path::new(&path).ends_with("tests.rs")
+                    && !crate::diff::is_relative_scan_path(&path))
+        }
+        _ => meta.path().is_ident("path"),
+    }
 }

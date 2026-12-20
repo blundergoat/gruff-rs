@@ -48,7 +48,7 @@ pub(crate) struct AnalysisOptions {
 }
 
 #[derive(Clone, Debug)]
-/// Describe the changed-code scope selected from the CLI.
+/// Describe the changed-code scope for a scan or its Git comparison.
 ///
 /// Patches, ranges and Git analysis can select hunks or symbols. A Git hook compares whole files after narrowing the file list.
 /// An absent selection scans the requested files in full.
@@ -68,6 +68,11 @@ pub(crate) enum DiffSelection {
         mode: String,
         /// The hook pins a commit before discovery for ref and working-tree comparisons. Index comparisons leave this unset.
         commit: Option<String>,
+    },
+    /// Replay a hook's file selection after discovery in the exported base tree, which has no Git repository.
+    PriorFiles {
+        mode: String,
+        files: BTreeSet<String>,
     },
     ExplicitRanges {
         ranges: String,
@@ -101,7 +106,9 @@ impl RequestedScope {
         };
         let diff_label = options.diff.as_ref().map(|selection| match selection {
             DiffSelection::Patch { path, .. } => format!("diff-patch · {}", path.display()),
-            DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode, .. } => {
+            DiffSelection::Git { mode, .. }
+            | DiffSelection::GitFiles { mode, .. }
+            | DiffSelection::PriorFiles { mode, .. } => {
                 format!("diff · {mode}")
             }
             DiffSelection::ExplicitRanges { ranges, .. } => format!("changed-ranges · {ranges}"),

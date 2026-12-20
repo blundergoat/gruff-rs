@@ -262,7 +262,7 @@ the full Rust suite does not exercise the analyzer's own source-shape rubric.
 **Created:** 2026-05-23
 **Decision changed:** Run the focused dogfood scan after a rule helper gains branching state, before full preflight.
 **Trigger phase:** VERIFY
-**Incident count:** 4
+**Incident count:** 6
 **Latest occurrence:** 2026-12-20
 
 **Prevention:** Run `bin/gruff-rs analyse . --format text --no-baseline` after formatting. Include the callers in the check because a short change can push an existing function or file past its limit.
@@ -278,6 +278,10 @@ dogfood gate before closing verification.
 **Recurrence 2026-12-04:** M28's unsafe-impl tests passed before the dogfood scan reported 54 code lines against a limit of 50 in `src/built_in_rules/behavior_rules.rs` (search: "fn analyse_safety_line"). The rule now selects the site label and remediation in `unsafe_site`.
 
 **Recurrence 2026-12-20:** The Git diff regression tests passed while preflight flagged the length of `src/analysis.rs` (search: "fn collect_report_inputs") and `src/hook.rs`. Extracting the file filter and removing the unused switch from `options_from_hook` kept both within the configured limits.
+
+**Recurrence 2026-12-20:** Replaying the hook's file selection in the Git base brought `resolve_diff_filter` in `src/changed_region.rs` to 56 lines against a limit of 50. The hook regressions passed. The self-scan caught the excess and passed after `hook_git_patch` took over the Git lookup.
+
+**Recurrence 2026-12-20:** The self-scan flagged length and complexity in `patch_prefers_launch_base` in `src/changed_region.rs` and complexity in `unused_local_callable` in `src/built_in_rules/panic_doc_source.rs`. Extracting `matching_patch_copies` and `closure_binding` kept both callers within their limits.
 
 ## Lesson: Cargo Test Accepts One Name Filter Before Harness Args
 

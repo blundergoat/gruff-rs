@@ -827,7 +827,9 @@ fn machine_diff_context(
     let mode = match selection {
         DiffSelection::Patch { path, .. } if path == Path::new("-") => "stdin".to_string(),
         DiffSelection::Patch { .. } => "patch".to_string(),
-        DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode, .. } => mode.clone(),
+        DiffSelection::Git { mode, .. }
+        | DiffSelection::GitFiles { mode, .. }
+        | DiffSelection::PriorFiles { mode, .. } => mode.clone(),
         DiffSelection::ExplicitRanges { .. } => "changed-ranges".to_string(),
     };
     Some(MachineDiffContext {

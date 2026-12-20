@@ -179,16 +179,32 @@ pub(crate) fn diff_patch_parser_selects_pure_renames_whole_file_and_computes_git
     // Known Git object IDs for empty content and "hello\n".
     use crate::changed_region::nested_patch_root::git_blob_hex_digests;
     assert_eq!(
-        git_blob_hex_digests(&b""[..], 0).unwrap()[0],
+        git_blob_hex_digests(&b""[..], 0, false).unwrap()[0],
         "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
     );
     assert_eq!(
-        git_blob_hex_digests(&b"hello\n"[..], 6).unwrap(),
+        git_blob_hex_digests(&b"hello\n"[..], 6, false).unwrap(),
         [
             "ce013625030ba8dba906f756967f9e9ca394464a",
             "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4",
         ]
     );
+}
+
+/// A CRLF pair can straddle two read buffers. A final bare CR is content, and binary data has no text fallback.
+#[test]
+fn normalized_blob_preserves_bytes_across_read_boundaries() {
+    use crate::changed_region::nested_patch_root::git_blob_hex_digests;
+    let prefix = "x".repeat(8191);
+    let checkout = format!("{prefix}\r\nend\r");
+    let stored = format!("{prefix}\nend\r");
+    let len = stored.len() as u64;
+    let expected = git_blob_hex_digests(stored.as_bytes(), len, false).unwrap();
+    assert_eq!(
+        git_blob_hex_digests(checkout.as_bytes(), len, true),
+        Some(expected)
+    );
+    assert!(git_blob_hex_digests(&b"x\0\r\n"[..], 3, true).is_none());
 }
 
 /// Compare same-named files in a member and its repository. Unselected files must never break a tie.
@@ -223,12 +239,65 @@ fn nested_patch_uses_only_discovered_paths_for_blob_matching() {
     let edit = "diff --git a/lib.rs b/lib.rs\nindex 1111111..ce01362\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+hello\n";
     assert!(matches_member(edit));
     assert!(matches_member(&edit.replace("ce01362", "2cf8d83")));
+    // Git can store LF while checking out CRLF. A raw match still outranks a possible line-ending conversion.
+    fs::write(member.join("lib.rs"), "hello\r\n").unwrap();
+    assert!(matches_member(edit));
+    assert!(matches_member(&edit.replace("ce01362", "2cf8d83")));
+    fs::write(repo.path().join("lib.rs"), "hello\n").unwrap();
+    assert!(!matches_member(edit));
+    fs::write(member.join("lib.rs"), "hello\n").unwrap();
+    fs::write(repo.path().join("lib.rs"), "hello\r\n").unwrap();
+    assert!(matches_member(edit));
+    fs::write(repo.path().join("lib.rs"), "root\n").unwrap();
     // The ignored file matches the member's blob ID. Counting it would wrongly tip the ambiguous `lib.rs` edit towards the member.
     let unrelated = edit.replace("lib.rs", "other.rs");
     let ambiguous = edit.replace("index 1111111..ce01362\n", "");
     assert!(!matches_member(&format!("{ambiguous}{unrelated}")));
     fs::write(repo.path().join("lib.rs"), "hello\n").expect("same contents");
     assert!(!matches_member(edit), "ties belong to the repository root");
+}
+
+/// Identical CRLF checkouts can represent different Git blobs. A member-only rename breaks the ambiguity unless both copies match exactly.
+#[test]
+fn nested_patch_uses_destinations_when_both_crlf_matches_are_inferred() {
+    let repo = tempdir().expect("repo");
+    let member = repo.path().join("member");
+    fs::create_dir(repo.path().join(".git")).expect("git marker");
+    fs::create_dir(&member).expect("member");
+    fs::write(repo.path().join(".gitattributes"), "*.rs -text\n").unwrap();
+    fs::write(member.join(".gitattributes"), "*.rs text eol=crlf\n").unwrap();
+    fs::write(member.join("new.rs"), "fn moved() {}\n").unwrap();
+    let patch = concat!(
+        "diff --git a/lib.rs b/lib.rs\nindex 1111111..ce01362\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+hello\n",
+        "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n",
+    );
+    fs::write(member.join("change.patch"), patch).unwrap();
+    let options = AnalysisOptions {
+        diff: Some(DiffSelection::Patch {
+            path: "change.patch".into(),
+            scope: ChangedScope::Hunk,
+        }),
+        ..default_test_options()
+    };
+    for text in ["hello\r\n", "hello\n"] {
+        fs::write(repo.path().join("lib.rs"), text).unwrap();
+        fs::write(member.join("lib.rs"), text).unwrap();
+        let files = discover_sources(&member, &options, &Config::default()).files;
+        let filter = crate::changed_region::resolve_diff_filter(&member, &options, &files)
+            .unwrap()
+            .unwrap();
+        if text.contains('\r') {
+            assert_eq!(
+                filter.patch.changed_files(),
+                BTreeSet::from(["lib.rs".into(), "new.rs".into()])
+            );
+        } else {
+            assert!(
+                filter.patch.changed_files().is_empty(),
+                "exact ties favour the repository"
+            );
+        }
+    }
 }
 
 /// A link at the repository root must not count as a second copy of the member's file.

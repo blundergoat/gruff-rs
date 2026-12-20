@@ -249,12 +249,20 @@ fn hook_diff_exports_literal_paths() {
 /// A second parent that uses it in production must keep the unwrap warning.
 #[test]
 fn hook_diff_keeps_external_test_ownership_without_scanning_the_parent() {
-    for production_owner in [false, true] {
+    for production_owner in [
+        None,
+        Some("mod tests;"),
+        Some("#[cfg_attr(test, allow(dead_code))]\nmod tests;"),
+    ] {
         let project = unwrap_project();
         let root = project.path();
         fs::write(root.join("src/lib.rs"), "#[cfg(test)]\nmod tests;\n").expect("parent");
-        if production_owner {
-            fs::write(root.join("src/main.rs"), "mod tests;\nfn main() {}\n").expect("other owner");
+        if let Some(declaration) = production_owner {
+            fs::write(
+                root.join("src/main.rs"),
+                format!("{declaration}\nfn main() {{}}\n"),
+            )
+            .expect("other owner");
         }
         let path = root.join("src/tests.rs");
         fs::write(&path, "fn setup() {}\n").expect("original");
@@ -267,9 +275,98 @@ fn hook_diff_keeps_external_test_ownership_without_scanning_the_parent() {
             rows(&result, "findings")
                 .iter()
                 .any(|row| row["ruleId"] == "waste.unwrap-expect"),
-            production_owner
+            production_owner.is_some(),
+            "{production_owner:?}"
         );
     }
+}
+
+/// A sibling can compile the same helper in production under a different module name.
+/// Only an override pointing at tests.rs should cancel the test-only exemption.
+#[test]
+fn hook_diff_checks_path_overrides_before_exempting_tests() {
+    let project = unwrap_project();
+    let root = project.path();
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod production;\n#[cfg(test)]\nmod tests;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/production.rs"),
+        "#[path = \"tests.rs\"] mod shared;\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/other.rs"), "fn other() {}\n").unwrap();
+    let child = root.join("src/tests.rs");
+    fs::write(&child, "fn helper() {}\n").unwrap();
+    commit_all(root);
+    fs::write(child, "fn helper(v: Option<u8>) { v.unwrap(); }\n").unwrap();
+    let hook = "hook . --diff HEAD --diff-git-unsafe --no-config";
+    let result = run(root, hook);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["run"]["analysedFiles"], 1);
+    assert!(rows(&result, "findings")
+        .iter()
+        .any(|row| { row["ruleId"] == "waste.unwrap-expect" && row["file"] == "src/tests.rs" }));
+    fs::write(
+        root.join("src/production.rs"),
+        "#[path = \"other.rs\"] mod shared;\n",
+    )
+    .unwrap();
+    let unrelated = run(root, hook);
+    assert_eq!(unrelated.status.code(), Some(0));
+    assert!(!rows(&unrelated, "findings")
+        .iter()
+        .any(|row| row["ruleId"] == "waste.unwrap-expect"));
+}
+
+/// Switching a module from test-only to production makes its existing unwrap new to a directory scan.
+/// A caller naming the file explicitly already saw that warning in the base.
+#[test]
+fn hook_diff_preserves_test_module_origin_in_the_base() {
+    let project = unwrap_project();
+    let root = project.path();
+    fs::write(
+        root.join(".gruff-rs.yaml"),
+        "schemaVersion: gruff-rs.config.v1\nrules:\n  select: [waste.unwrap-expect]\n",
+    )
+    .unwrap();
+    let parent = root.join("src/lib.rs");
+    let child = root.join("src/tests.rs");
+    let sibling = root.join("src/production.rs");
+    let test_only = "mod production;\n#[cfg(test)]\nmod tests;\n";
+    fs::write(&parent, test_only).unwrap();
+    fs::write(&sibling, "").unwrap();
+    fs::write(root.join("src/mock.rs"), "").unwrap();
+    fs::write(&child, UNWRAP_SOURCE).unwrap();
+    commit_all(root);
+    fs::write(&parent, "mod production;\nmod tests;\n").unwrap();
+    fs::write(child, format!("{UNWRAP_SOURCE}\n")).unwrap();
+    let flags = "--diff HEAD --diff-git-unsafe --fail-on-new";
+    let directory = run(root, &format!("hook . {flags}"));
+    let findings = rows(&directory, "findings");
+    assert_eq!(directory.status.code(), Some(1), "{findings:?}");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["ruleId"], "waste.unwrap-expect");
+    assert_eq!(findings[0]["baselineStatus"], "new");
+    let explicit = run(root, &format!("hook src/tests.rs {flags}"));
+    assert_eq!(explicit.status.code(), Some(0));
+    assert!(rows(&explicit, "findings").is_empty());
+
+    // The unchanged lib.rs must still prove test-only ownership in the base when a sibling starts using the file.
+    fs::write(parent, test_only).unwrap();
+    fs::write(
+        sibling,
+        "#[cfg_attr(test, path = \"mock.rs\")]\n#[cfg_attr(not(test), path = \"./tests.rs\")]\nmod shared;\n",
+    )
+    .unwrap();
+    let shared = run(root, &format!("hook src {flags}"));
+    assert_eq!(shared.status.code(), Some(1));
+    let findings = rows(&shared, "findings");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["file"], "src/tests.rs");
+    assert_eq!(findings[0]["baselineStatus"], "new");
 }
 
 /// An explicit ref must exist even if the spelling is also a built-in mode.

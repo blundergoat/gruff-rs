@@ -53,16 +53,17 @@ pub(crate) fn resolve_diff_filter(
             };
             (patch, *scope)
         }
-        DiffSelection::GitFiles { mode, commit } => {
-            let patch = match commit {
-                Some(base) if mode == "working-tree" => {
-                    read_git_diff(project_root, paths, GitComparison::WorkingTree(base))?
-                }
-                Some(base) => read_git_diff(project_root, paths, GitComparison::Ref(base))?,
-                None => git_diff_patch(project_root, mode, paths)?,
-            };
-            (patch, ChangedScope::Symbol)
-        }
+        DiffSelection::GitFiles { mode, commit } => (
+            hook_git_patch(project_root, paths, mode, commit.as_deref())?,
+            ChangedScope::Symbol,
+        ),
+        DiffSelection::PriorFiles { files, .. } => (
+            DiffPatchLineMap {
+                whole_files: files.clone(),
+                ..Default::default()
+            },
+            ChangedScope::Symbol,
+        ),
         DiffSelection::ExplicitRanges { ranges, scope } => {
             (explicit_ranges_patch(ranges, files)?, *scope)
         }
@@ -71,7 +72,10 @@ pub(crate) fn resolve_diff_filter(
         patch,
         scope,
         explicit_ranges: matches!(selection, DiffSelection::ExplicitRanges { .. }),
-        files_only: matches!(selection, DiffSelection::GitFiles { .. }),
+        files_only: matches!(
+            selection,
+            DiffSelection::GitFiles { .. } | DiffSelection::PriorFiles { .. }
+        ),
     }))
 }
 
@@ -193,17 +197,16 @@ fn test_module_parents(
     if directories.is_empty() {
         return None;
     }
+    // Any Rust sibling can load the file through a path attribute, even when its module has another name.
     Some(
         files
             .iter()
             .filter(|file| {
-                matches!(
-                    file.absolute_path.file_name().and_then(|s| s.to_str()),
-                    Some("lib.rs" | "main.rs" | "mod.rs")
-                ) && file
-                    .absolute_path
-                    .parent()
-                    .is_some_and(|dir| directories.contains(dir))
+                file.is_rust
+                    && file
+                        .absolute_path
+                        .parent()
+                        .is_some_and(|dir| directories.contains(dir))
                     && !changed.contains(&file.display_path)
             })
             .cloned()
@@ -235,10 +238,41 @@ pub(crate) fn explicit_ranges_patch(
     Ok(line_map)
 }
 
+/// Choose files to export from `base_ref` under `project_root`. Only a directory-selected `tests.rs` needs unchanged Rust siblings.
+/// Returns the paths selected by `options` plus that ownership context, or an error if Git cannot list the tree.
+pub(crate) fn git_base_tree_paths(
+    project_root: &Path,
+    base_ref: &str,
+    options: &AnalysisOptions,
+) -> Result<Vec<String>, String> {
+    let Some(DiffSelection::PriorFiles { files, .. }) = &options.diff else {
+        return list_git_tree_paths(project_root, base_ref, &options.paths);
+    };
+    let directories: BTreeSet<_> = files
+        .iter()
+        .map(Path::new)
+        .filter(|path| path.ends_with("tests.rs"))
+        .filter_map(Path::parent)
+        .collect();
+    if directories.is_empty() {
+        let paths: Vec<_> = files.iter().map(PathBuf::from).collect();
+        return list_git_tree_paths(project_root, base_ref, &paths);
+    }
+    // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
+    let mut paths = list_git_tree_paths(project_root, base_ref, &options.paths)?;
+    paths.retain(|path| {
+        let source = Path::new(path);
+        files.contains(path)
+            || (source.extension().is_some_and(|ext| ext == "rs")
+                && source.parent().is_some_and(|dir| directories.contains(dir)))
+    });
+    Ok(paths)
+}
+
 /// List files under `paths` in the `base_ref` tree relative to `project_root`. An empty path list selects the whole tree.
 /// Git separates names with NUL bytes so non-ASCII names arrive unquoted.
 /// Returns paths in Git order with blank entries dropped, or an error if the ref starts with a dash or Git fails.
-pub(crate) fn git_base_tree_paths(
+fn list_git_tree_paths(
     project_root: &Path,
     base_ref: &str,
     paths: &[PathBuf],
@@ -267,6 +301,23 @@ pub(crate) fn git_base_tree_paths(
         .filter(|path| !path.trim().is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// Select the hook's `paths` under `project_root` against its pinned `commit`, or use `mode` directly for an index comparison.
+/// Returns the Git patch or a lookup error. Working-tree mode also includes untracked files when the base is pinned.
+fn hook_git_patch(
+    project_root: &Path,
+    paths: &[PathBuf],
+    mode: &str,
+    commit: Option<&str>,
+) -> Result<DiffPatchLineMap, String> {
+    match commit {
+        Some(base) if mode == "working-tree" => {
+            read_git_diff(project_root, paths, GitComparison::WorkingTree(base))
+        }
+        Some(base) => read_git_diff(project_root, paths, GitComparison::Ref(base)),
+        None => git_diff_patch(project_root, mode, paths),
+    }
 }
 
 /// Read changes for a caller who explicitly enabled Git-backed scanning with `--diff-git-unsafe`.
@@ -718,34 +769,36 @@ pub(crate) mod nested_patch_root {
             .iter()
             .map(|file| Path::new(&file.display_path))
             .collect();
-        let destinations = patch.changed_files();
-        let score = |base: &Path| {
-            let (mut matched, mut present) = (0usize, 0usize);
-            for rel in &destinations {
-                let candidate = base.join(rel);
-                let display = candidate
-                    .strip_prefix(project_root)
-                    .unwrap_or(Path::new(rel));
-                if !admitted.contains(display) {
-                    continue;
-                }
-                let Some(file) = open_regular_file(base, Path::new(rel)) else {
-                    continue;
-                };
-                present += 1;
-                if let Some(prefix) = patch.blob_hashes.get(rel) {
-                    if file_matches_git_blob(file, prefix) {
-                        matched += 1;
-                    }
-                }
+        let candidate = |base: &Path, rel: &str| {
+            let path = base.join(rel);
+            let display = path.strip_prefix(project_root).unwrap_or(Path::new(rel));
+            if !admitted.contains(display) {
+                return None;
             }
-            (matched, present)
+            open_regular_file(base, Path::new(rel))
         };
-        let (launch_matches, launch_file_count) = score(launch_base);
-        if launch_file_count == 0 {
+        let destinations = patch.changed_files();
+        // With no local candidate, repository-relative paths win without reading any file contents.
+        if !destinations
+            .iter()
+            .any(|rel| candidate(launch_base, rel).is_some())
+        {
             return false;
         }
-        let (root_matches, root_file_count) = score(repo_root);
+        let (mut launch_matches, mut root_matches) = (0, 0);
+        let (mut launch_file_count, mut root_file_count) = (0, 0);
+        for rel in destinations {
+            let launch = candidate(launch_base, &rel);
+            let root = candidate(repo_root, &rel);
+            launch_file_count += usize::from(launch.is_some());
+            root_file_count += usize::from(root.is_some());
+            let Some(prefix) = patch.blob_hashes.get(&rel) else {
+                continue;
+            };
+            let (below, at_root) = matching_patch_copies(launch, root, prefix);
+            launch_matches += usize::from(below);
+            root_matches += usize::from(at_root);
+        }
         launch_matches > root_matches
             || (launch_matches == 0 && root_matches == 0 && launch_file_count > root_file_count)
     }
@@ -842,39 +895,113 @@ pub(crate) mod nested_patch_root {
         file.metadata().ok()?.is_file().then_some(file)
     }
 
-    /// Returns whether the bytes of the opened `file` match Git's `expected_prefix` for this destination.
-    fn file_matches_git_blob(file: fs::File, expected_prefix: &str) -> bool {
+    /// Returns which copies of a destination match `prefix` under `launch` and `root`. Exact matches take precedence.
+    /// Without Git, two possible CRLF conversions cannot distinguish the copies. Leave the decision to the other destinations.
+    fn matching_patch_copies(
+        mut launch: Option<fs::File>,
+        mut root: Option<fs::File>,
+        prefix: &str,
+    ) -> (bool, bool) {
+        let mut matches = |normalize| {
+            let check = |file: &mut fs::File| file_matches_git_blob(file, prefix, normalize);
+            (
+                launch.as_mut().is_some_and(check),
+                root.as_mut().is_some_and(check),
+            )
+        };
+        let exact = matches(false);
+        if exact != (false, false) {
+            return exact;
+        }
+        match matches(true) {
+            (true, true) => (false, false),
+            inferred => inferred,
+        }
+    }
+
+    /// Return whether the opened file matches expected_prefix without running Git or any checkout filters.
+    /// With normalize set, retry text with LF endings. Git includes the converted byte length in its blob header.
+    fn file_matches_git_blob(file: &mut fs::File, expected_prefix: &str, normalize: bool) -> bool {
+        use std::io::Seek;
         let Ok(meta) = file.metadata() else {
             return false;
         };
-        git_blob_hex_digests(file, meta.len()).is_some_and(|digests| {
+        let mut len = meta.len();
+        // Bound each pass even if the file grows during the scan. One extra byte exposes growth in the raw digest.
+        let limit = len.saturating_add(1);
+        if normalize {
+            if file.rewind().is_err() {
+                return false;
+            }
+            let Some(converted) = read_blob_chunks(file.take(limit), true, |_| {}) else {
+                return false;
+            };
+            if converted >= len || file.rewind().is_err() {
+                return false;
+            }
+            len = converted;
+        }
+        git_blob_hex_digests(file.take(limit), len, normalize).is_some_and(|digests| {
             digests
                 .iter()
                 .any(|digest| digest.starts_with(expected_prefix))
         })
     }
 
-    /// Stream `content` once for both Git object formats. An abbreviated ID does not identify its format.
+    /// Stream file to consume in bounded chunks. With normalize set, collapse CRLF pairs and preserve lone carriage returns.
+    /// Returns the byte count or None for a read error or an attempt to normalize binary data.
+    fn read_blob_chunks(
+        mut file: impl Read,
+        normalize: bool,
+        mut consume: impl FnMut(&[u8]),
+    ) -> Option<u64> {
+        let mut buf = [0u8; 8192];
+        let mut pending = 0;
+        let mut total = 0;
+        loop {
+            let n = file.read(&mut buf[pending..]).ok()?;
+            let end = pending + n;
+            if end == 0 {
+                return Some(total);
+            }
+            if !normalize {
+                consume(&buf[..end]);
+                total += end as u64;
+                continue;
+            }
+            if buf[..end].contains(&0) {
+                return None;
+            }
+            // A CR at the end of a block may pair with the first byte of the next block.
+            pending = usize::from(n > 0 && buf[end - 1] == b'\r');
+            let mut len = 0;
+            for index in 0..end - pending {
+                if buf[index] != b'\r' || buf[..end].get(index + 1) != Some(&b'\n') {
+                    buf[len] = buf[index];
+                    len += 1;
+                }
+            }
+            consume(&buf[..len]);
+            total += len as u64;
+            buf[0] = b'\r';
+        }
+    }
+
+    /// Stream `content` once for both Git object formats, folding CRLF to LF when `normalize` is set.
     /// Returns SHA-1 and SHA-256 names, or None on a read error or a change in length from `expected_len`.
     pub(crate) fn git_blob_hex_digests(
-        mut content: impl Read,
+        content: impl Read,
         expected_len: u64,
+        normalize: bool,
     ) -> Option<[String; 2]> {
         let header = format!("blob {expected_len}\0");
         let mut sha1 = sha1::Sha1::new_with_prefix(&header);
         let mut sha256 = Sha256::new_with_prefix(&header);
-        let mut buf = [0u8; 8192];
-        let mut remaining = expected_len;
-        loop {
-            let n = content.read(&mut buf).ok()?;
-            if n == 0 {
-                break;
-            }
-            remaining = remaining.checked_sub(n as u64)?;
-            sha1.update(&buf[..n]);
-            sha256.update(&buf[..n]);
-        }
-        (remaining == 0).then(|| {
+        let length = read_blob_chunks(content, normalize, |bytes| {
+            sha1.update(bytes);
+            sha256.update(bytes);
+        })?;
+        (length == expected_len).then(|| {
             [
                 crate::report_identity::lower_hex(&sha1.finalize()),
                 crate::report_identity::lower_hex(&sha256.finalize()),

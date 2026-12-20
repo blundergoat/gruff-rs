@@ -380,9 +380,8 @@ fn apply_hook_new_only(
     )
 }
 
-/// Limit the base export to the changed files in `report` only when `options` selected whole files through Git.
-/// Explicit ranges apply to every requested path, so the base scan needs the original paths too.
-/// Returns a copy of the options with the selected paths, keeping the original paths when the list is empty or absent.
+/// Returns `options` with the whole-file selection from `report` for a Git hook. Other scans keep their original scope.
+/// Discovery needs the caller's paths on both sides. Naming a directory's files individually would lose test-only ownership.
 fn narrowed_hook_base_options(
     report: &AnalysisReport,
     options: &AnalysisOptions,
@@ -396,7 +395,10 @@ fn narrowed_hook_base_options(
         return options.clone();
     }
     AnalysisOptions {
-        paths: diff_ctx.changed_files.iter().map(PathBuf::from).collect(),
+        diff: Some(DiffSelection::PriorFiles {
+            mode: diff_ctx.mode.clone(),
+            files: diff_ctx.changed_files.iter().cloned().collect(),
+        }),
         ..options.clone()
     }
 }
@@ -635,7 +637,7 @@ fn hook_base_report(
 ) -> Result<AnalysisReport, String> {
     let base_ref = hook_diff_base_ref(mode);
     let base_tree = TempBaseTree::create()?;
-    export_git_base_tree(project_root, base_ref, &options.paths, base_tree.path())?;
+    export_git_base_tree(project_root, base_ref, options, base_tree.path())?;
     let base_options = AnalysisOptions {
         paths: options.paths.clone(),
         config: None,
@@ -643,7 +645,10 @@ fn hook_base_report(
         format: OutputFormat::Json,
         fail_on: FailThreshold::None,
         include_ignored: false,
-        diff: None,
+        diff: options
+            .diff
+            .clone()
+            .filter(|selection| matches!(selection, DiffSelection::PriorFiles { .. })),
         history_file: None,
         baseline: None,
         generate_baseline: None,
@@ -682,7 +687,7 @@ fn hook_diff_base_ref(mode: &str) -> &str {
 
 /// Write the files of the `base_ref` tree into `output_root`, so the pre-change state can be scanned like a working tree.
 ///
-/// `project_root` is the repository git runs in, `base_ref` is the commit-ish to read, and `paths` narrows the `git ls-tree` listing.
+/// `project_root` is the repository Git runs in and `options` supplies the requested paths and any whole-file selection.
 /// `output_root` is the directory the files are written beneath, at their tree-relative paths.
 ///
 /// Returns Err when git fails, a listed path is unsafe or not a blob, the batch output is malformed, or a file cannot be written.
@@ -690,12 +695,12 @@ fn hook_diff_base_ref(mode: &str) -> &str {
 fn export_git_base_tree(
     project_root: &Path,
     base_ref: &str,
-    paths: &[PathBuf],
+    options: &AnalysisOptions,
     output_root: &Path,
 ) -> Result<(), String> {
     // Ask Git for NUL-separated paths so a file such as `café.rs` reaches the comparison by its real name.
     // Git's display quoting can otherwise turn it into a name the path validator rejects.
-    let listed = git_base_tree_paths(project_root, base_ref, paths)?;
+    let listed = git_base_tree_paths(project_root, base_ref, options)?;
     let base_paths = listed.iter().map(String::as_str).collect::<Vec<_>>();
     let blobs = git_cat_file_batch(project_root, base_ref, &base_paths)?;
     let mut parser = CatFileBatchParser::new(&blobs);

@@ -133,6 +133,51 @@ pub fn validate() {
     assert!(rule_locations(&private, rule).is_empty());
 }
 
+/// Each call sees the latest macro in its scope, even when the local function it calls is declared later.
+/// Leaving the nested module restores the outer definition.
+#[test]
+fn panic_docs_follow_only_the_visible_macro_definition() {
+    let _guard = analysis_lock();
+    let source = r#"#[macro_use]
+mod first { macro_rules! invoke { () => { check() }; } }
+mod nested {
+    #[macro_use]
+    mod second { macro_rules! invoke { () => { () }; } }
+    /// Validate the order.
+    pub fn validate() { fn check() { panic!("unused"); } invoke!(); }
+}
+/// Process the order.
+pub fn process() { fn check() { panic!("invalid order"); } invoke!(); }
+/// Send the order.
+pub fn send() {
+    invoke!();
+    macro_rules! invoke { () => { () }; }
+    invoke!();
+    fn check() { panic!("invalid order"); }
+}
+/// Store the order.
+pub fn store() {
+    fn check() { panic!("unused"); }
+    macro_rules! invoke { () => { () }; }
+    invoke!();
+}
+/// Archive the order.
+pub fn archive() {
+    macro_rules! local { () => { check() }; }
+    macro_rules! local { () => { () }; }
+    local!();
+    fn check() { panic!("unused"); }
+}
+"#;
+    assert_eq!(
+        rule_locations(source, "docs.missing-panics-section"),
+        [
+            (Some("process".into()), Some(10)),
+            (Some("send".into()), Some(12))
+        ]
+    );
+}
+
 /// A macro can call a local function by name. Reading a field with that name leaves the function unused.
 #[test]
 fn panic_docs_distinguish_macro_calls_from_field_reads() {
