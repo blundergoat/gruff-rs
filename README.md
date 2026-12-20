@@ -37,7 +37,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 ## Requirements
 
 - Installing the crate requires Cargo and Rust `1.90` or newer.
-- Git runs only when you pass a Git-backed diff mode such as `--diff` or `--since`.
+- Git-backed diffs require `--diff-git-unsafe`. A patch piped to `--diff -` runs without Git.
 
 ## Install
 
@@ -299,6 +299,8 @@ Baselines suppress reviewed findings by a line-free identity and a reviewed coun
 A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 
 Changed-code scans keep findings whose location or enclosing declaration overlaps a changed hunk. JSON output counts the findings left out as out of scope in `summary.suppressedFindings`.
+
+For a Git comparison, `analyse --diff-base REF` and `analyse --diff --diff-base REF` select the same base as `analyse --since REF`. All three forms require `--diff-git-unsafe`.
 
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse --format json --changed-ranges "3-3,8-10" src/foo.rs

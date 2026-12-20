@@ -104,7 +104,7 @@ git diff | ./.cargo-tools/bin/gruff-rs hook src --diff - --format json --fail-on
 ./.cargo-tools/bin/gruff-rs analyse src --diff staged --diff-git-unsafe --fail-on warning
 ```
 
-Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref) and `--since`.
+Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref), `--since` and `--diff-base`.
 
 ## Report size crossings
 

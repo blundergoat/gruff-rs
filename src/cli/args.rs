@@ -52,6 +52,9 @@ pub(crate) struct AnalyseArgs {
         default_missing_value = "working-tree"
     )]
     pub(crate) diff: Option<String>,
+    /// Compare the working tree with REF, with or without a bare `--diff`. Requires the unsafe-Git opt-in.
+    #[arg(long, value_name = "REF", conflicts_with_all = ["since", "diff_patch", "changed_ranges"], requires = "diff_git_unsafe")]
+    pub(crate) diff_base: Option<String>,
     /// Git base ref for changed-region filtering; executes Git, so it needs the unsafe-Git opt-in.
     #[arg(long, value_name = "REF", conflicts_with_all = ["diff", "diff_patch"], requires = "diff_git_unsafe")]
     pub(crate) since: Option<String>,
@@ -82,7 +85,7 @@ pub(crate) struct AnalyseArgs {
     /// Do not apply the default gruff-baseline.json file even when it exists.
     #[arg(long)]
     pub(crate) no_baseline: bool,
-    /// Opt in to the Git-executing diff modes (`--diff`, `--since`). Git-free
+    /// Opt in to the Git-executing diff modes (`--diff`, `--diff-base`, `--since`). Git-free
     /// modes (`--diff-patch`, `--changed-ranges`) never need it.
     #[arg(long, hide = true)]
     pub(crate) diff_git_unsafe: bool,
@@ -442,6 +445,14 @@ impl Cli {
         }
         let needs_opt_in = match &cli.command {
             Commands::Analyse(args) => {
+                if args.diff_base.is_some()
+                    && !matches!(args.diff.as_deref(), None | Some("working-tree"))
+                {
+                    return Err(<Self as clap::CommandFactory>::command().error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "`--diff-base` can only accompany a working-tree diff",
+                    ));
+                }
                 !args.diff_git_unsafe && args.diff.as_deref().is_some_and(|mode| mode != "-")
             }
             Commands::Hook(args) => {

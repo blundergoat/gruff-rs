@@ -7,13 +7,13 @@
 
 ## Decision
 
-`analyse` exposes two Git-executing changed-region modes — `--diff <mode>` and `--since <ref>` — that run `git` as a subprocess (`src/changed_region.rs`: `git -C <project_root> <args>` via `std::process::Command`, argv only, with a `--` path-operand separator). These modes are sanctioned only as a **bounded, opt-in exception** to the default no-execute posture of ADR-008, satisfying the trust-boundary decision ADR-009 explicitly deferred ("Implement Git-ref diff by shelling out immediately … Rejected until a trust-boundary ADR exists").
+Git-backed `--diff` modes and the `analyse` options `--since` and `--diff-base` run Git as a subprocess. `src/changed_region.rs` (`git_diff_patch`) passes arguments directly to Git and separates paths with `--`. ADR-008 permits this bounded exception only with explicit opt-in.
 
 The exception is valid only while ALL of the following hold:
 
-1. **Opt-in.** The modes require the `--diff-git-unsafe` flag (clap `requires = "diff_git_unsafe"`); invoking `--diff`/`--since` without it is a hard error (non-zero exit), not a silent fallback.
+1. **Opt-in.** In `src/cli/args.rs`, `Cli::parse` calls `Cli::try_parse_from` to enforce `--diff-git-unsafe` for Git-backed `--diff` modes on `analyse` and `hook`. Clap requires the same opt-in for `analyse --since` and `analyse --diff-base`. Omission is a hard error.
 2. **Named for the risk and hidden.** The opt-in is literally `--diff-git-unsafe` and is hidden from `--help` (`hide = true`), so the Git-executing path is never the obvious default an agent reaches for.
-3. **Git-free modes are the default-safe path.** `--diff-patch <file>` and `--changed-ranges <a-b,…>` parse caller-supplied input as data and never run Git; they need no opt-in and are the recommended path for a coding-agent hook.
+3. **Git-free input.** Literal `--diff -` on `analyse` and `hook` reads a unified patch from stdin. `analyse --diff-patch <file>` and explicit `--changed-ranges` also accept caller-supplied data without a Git opt-in.
 4. **Read-only, no shell.** Git is invoked through argv (never `sh -c`), scoped with `-C <project_root>`, and path operands are passed after `--`.
 5. **Default scans are unaffected.** Every invocation that does not pass `--diff-git-unsafe` keeps ADR-008's no-execute guarantee in full.
 

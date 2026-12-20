@@ -4,20 +4,23 @@
 
 ### Added
 
-- `hook --report-size-crossings` reports oversized functions that reach the upper size band.
+- `hook --report-size-crossings` reports oversized functions that reach the upper size band. If the hook cannot measure prior function sizes, it exits with code `2`.
 - `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules. `--profile default` preserves the configured selection.
 - `gruff-rs list` prints the command table.
 - JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.rs.paths.scanned`.
-- `hook --diff -` and `analyse --diff -` now accept unified patches on standard input without spawning Git or requiring `--diff-git-unsafe`; Git-executing `--diff` modes and `--since` stay gated behind `--diff-git-unsafe`, and `--diff-patch -` remains an `analyse` alias.
+- `hook --diff -` and `analyse --diff -` accept unified patches on standard input without running Git. `analyse --diff-patch -` still works.
+- `analyse --diff-base REF` selects a Git base with or without a bare `--diff`. Like `--since` and Git-backed `--diff` modes, it requires `--diff-git-unsafe`.
 
 ### Changed
 
 - `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
 - Valid empty stdin patches now exit `0` with `analysedFiles: 0` and zero diagnostics, and valid quiet or zero-match diff runs no longer emit unconditional `patch-filter` or `partial-context-rule-suppressed` diagnostics under `--fail-on-diagnostics`.
+- YAML parsing limits alias expansion and omits source excerpts from errors. Scans still use the last value of a repeated config key. Remove duplicate keys before running `migrate-config`, which rejects ambiguous settings.
 
 ### Fixed
 
-- Gruff no longer asks for a `# Panics` section solely because an unused local function or closure can panic.
+- The `# Panics` check follows calls through macro wrappers and ignores unused local functions and closures.
+- `hook --diff working-tree` now includes untracked files with non-ASCII names.
 - Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, and skip unrelated broken files on zero-match `hook <dir> --diff -` runs.
 
 ## v0.7.0 - 2026-12-12

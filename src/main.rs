@@ -470,12 +470,14 @@ pub(crate) fn apply_fail_on_new(config: &mut Config) {
 fn options_from_analyse(args: AnalyseArgs, fail_on: FailThreshold) -> AnalysisOptions {
     let execution = execution_selectors_from(&args);
     let display = display_selectors_from(&args);
-    let diff = match (args.changed_ranges, args.since, args.diff_patch, args.diff) {
+    // A bare --diff defaults to the working tree. An explicit base replaces its default HEAD.
+    let base = args.since.or(args.diff_base);
+    let diff = match (args.changed_ranges, base, args.diff_patch, args.diff) {
         (Some(ranges), None, None, None) => Some(DiffSelection::ExplicitRanges {
             ranges,
             scope: args.changed_scope,
         }),
-        (None, Some(base), None, None) => Some(DiffSelection::Git {
+        (None, Some(base), None, _) => Some(DiffSelection::Git {
             mode: base,
             scope: args.changed_scope,
         }),
