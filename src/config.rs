@@ -50,13 +50,29 @@ pub(crate) struct AnalysisOptions {
 #[derive(Clone, Debug)]
 /// Describe the changed-code scope selected from the CLI.
 ///
-/// Each variant keeps the user's source choice together with the requested symbol or hunk behavior.
-/// No value means the command analyses the complete selected files.
+/// Patches, ranges and Git analysis can select hunks or symbols. A Git hook compares whole files after narrowing the file list.
+/// An absent selection scans the requested files in full.
 pub(crate) enum DiffSelection {
-    Patch { path: PathBuf, scope: ChangedScope },
-    Git { mode: String, scope: ChangedScope },
-    GitFiles { mode: String },
-    ExplicitRanges { ranges: String, scope: ChangedScope },
+    Patch {
+        path: PathBuf,
+        scope: ChangedScope,
+    },
+    Git {
+        mode: String,
+        scope: ChangedScope,
+        /// A ref from `--since` or `--diff-base` can have the same spelling as a mode.
+        explicit_ref: bool,
+    },
+    GitFiles {
+        /// Keep the requested mode so a working-tree comparison still includes untracked files.
+        mode: String,
+        /// The hook pins a commit before discovery for ref and working-tree comparisons. Index comparisons leave this unset.
+        commit: Option<String>,
+    },
+    ExplicitRanges {
+        ranges: String,
+        scope: ChangedScope,
+    },
 }
 
 /// Hold the path and diff labels displayed in the HTML report masthead.
@@ -85,7 +101,7 @@ impl RequestedScope {
         };
         let diff_label = options.diff.as_ref().map(|selection| match selection {
             DiffSelection::Patch { path, .. } => format!("diff-patch · {}", path.display()),
-            DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode } => {
+            DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode, .. } => {
                 format!("diff · {mode}")
             }
             DiffSelection::ExplicitRanges { ranges, .. } => format!("changed-ranges · {ranges}"),

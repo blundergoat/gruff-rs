@@ -202,10 +202,124 @@ fn hook_diff_includes_untracked_unicode_paths() {
         .any(|row| { row["ruleId"] == "waste.unwrap-expect" && row["file"] == "src/café.rs" }));
 }
 
-/// Leading blank lines put only the base file over the scan budget. The oversized function itself stays identical.
-/// Without a prior measurement the hook must exit 2 instead of reporting a new violation.
+/// A Git attribute can hide text hunks even when the source is readable.
 #[test]
-fn hook_diff_size_comparison_requires_a_measured_base() {
+fn hook_diff_selects_binary_marked_rust_sources() {
+    let project = unwrap_project();
+    let root = project.path();
+    fs::write(root.join(".gitattributes"), "*.rs -diff\n").expect("attributes");
+    fs::write(root.join("src/lib.rs"), "pub fn old() {}\n").expect("original");
+    commit_all(root);
+    fs::write(root.join("src/lib.rs"), UNWRAP_SOURCE).expect("edit");
+    let result = run(
+        root,
+        "hook . --diff HEAD --diff-git-unsafe --no-config --fail-on-new",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(rows(&result, "findings")
+        .iter()
+        .any(|row| row["ruleId"] == "waste.unwrap-expect"));
+}
+
+/// Both the directory and explicit operand must select `:notes.rs` and match the prior finding there.
+/// Checking the file count distinguishes a matched finding from a scan that silently skipped the file.
+#[cfg(unix)]
+#[test]
+fn hook_diff_exports_literal_paths() {
+    let project = unwrap_project();
+    let root = project.path();
+    let path = root.join(":notes.rs");
+    fs::write(&path, UNWRAP_SOURCE).expect("literal path");
+    fs::write(root.join("notes.rs"), "pub fn other() {}\n").expect("plain path");
+    commit_all(root);
+    fs::write(&path, format!("{UNWRAP_SOURCE}\n")).expect("edit");
+    for operand in [".", ":notes.rs"] {
+        let result = run(
+            root,
+            &format!("hook {operand} --diff HEAD --diff-git-unsafe --no-config --fail-on-new"),
+        );
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        let report: Value = serde_json::from_slice(&result.stdout).expect("hook report");
+        assert_eq!(report["run"]["analysedFiles"], 1, "{operand}");
+        assert!(rows(&result, "findings").is_empty());
+    }
+}
+
+/// An unchanged parent can prove a helper is test-only without adding to the analysed file count.
+/// A second parent that uses it in production must keep the unwrap warning.
+#[test]
+fn hook_diff_keeps_external_test_ownership_without_scanning_the_parent() {
+    for production_owner in [false, true] {
+        let project = unwrap_project();
+        let root = project.path();
+        fs::write(root.join("src/lib.rs"), "#[cfg(test)]\nmod tests;\n").expect("parent");
+        if production_owner {
+            fs::write(root.join("src/main.rs"), "mod tests;\nfn main() {}\n").expect("other owner");
+        }
+        let path = root.join("src/tests.rs");
+        fs::write(&path, "fn setup() {}\n").expect("original");
+        commit_all(root);
+        fs::write(&path, "fn setup(v: Option<i32>) { v.unwrap(); }\n").expect("edit");
+        let result = run(root, "hook . --diff HEAD --diff-git-unsafe --no-config");
+        let report: Value = serde_json::from_slice(&result.stdout).expect("hook report");
+        assert_eq!(report["run"]["analysedFiles"], 1);
+        assert_eq!(
+            rows(&result, "findings")
+                .iter()
+                .any(|row| row["ruleId"] == "waste.unwrap-expect"),
+            production_owner
+        );
+    }
+}
+
+/// An explicit ref must exist even if the spelling is also a built-in mode.
+#[test]
+fn analyse_explicit_base_names_are_never_modes() {
+    let project = unwrap_project();
+    commit_all(project.path());
+    for name in ["staged", "unstaged", "working-tree"] {
+        let result = run(
+            project.path(),
+            &format!("analyse . --format json --no-config --diff-base {name} --diff-git-unsafe"),
+        );
+        assert_eq!(result.status.code(), Some(2), "{name}");
+        assert_eq!(rows(&result, "diagnostics")[0]["type"], "changed-region");
+    }
+}
+
+/// Even on a clean tree, a branch and a remote shorthand cannot share the size comparison name.
+#[test]
+fn hook_size_comparison_refuses_ambiguous_remote_head() {
+    let project = unwrap_project();
+    let root = project.path();
+    commit_all(root);
+    for args in [
+        &["branch", "example"][..],
+        &[
+            "symbolic-ref",
+            "refs/remotes/example/HEAD",
+            "refs/heads/example",
+        ][..],
+    ] {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("test refs");
+        assert!(output.status.success(), "{output:?}");
+    }
+    let result = run(
+        root,
+        "hook . --diff example --diff-git-unsafe --no-config --report-size-crossings",
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(rows(&result, "diagnostics")[0]["type"], "changed-region");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("ambiguous size comparison ref"));
+}
+
+/// Leading blank lines exceed the scan budget on one side at a time. Both measurements must be available.
+#[test]
+fn hook_diff_size_comparison_requires_both_measurements() {
     let project = unwrap_project();
     let root = project.path();
     let path = root.join("src/lib.rs");
@@ -217,6 +331,19 @@ fn hook_diff_size_comparison_requires_a_measured_base() {
     let result = run(root, "hook . --diff working-tree --diff-git-unsafe --no-config --report-size-crossings --deep-scan-budget 100:100000");
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("prior function sizes"));
+
+    let project = unwrap_project();
+    let root = project.path();
+    commit_all(root);
+    fs::write(
+        root.join("src/lib.rs"),
+        format!("{}{UNWRAP_SOURCE}", "\n".repeat(110)),
+    )
+    .expect("over budget");
+    let result = run(root, "hook . --diff working-tree --diff-git-unsafe --no-config --report-size-crossings --deep-scan-budget 100:100000");
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("current function sizes"));
+    assert!(rows(&result, "findings").is_empty());
 }
 
 /// An applied baseline cannot exempt a secret from `hook --fail-on-new`, because no baseline can review one.

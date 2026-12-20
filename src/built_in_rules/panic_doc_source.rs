@@ -24,7 +24,7 @@ pub(crate) fn panic_doc_source<'a>(
 
 /// Keep a separate view for rustdoc because line checks still inspect unwraps inside unused closures.
 /// Blanking declarations in `code` preserves the parser's byte offsets. Name lookups in `references` still see constant initializers.
-/// Each block or module inherits the macros seen so far and discards its own definitions on exit.
+/// Blocks and modules inherit visible macros. Only modules with `#[macro_use]` export their definitions on exit.
 struct PanicDocSource<'a, 'b> {
     code: Cow<'a, str>,
     references: &'b str,
@@ -43,11 +43,17 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
         }
     }
 
-    /// Leave macros defined in `module` out of sibling modules. Returns unit.
+    /// Retain macros from `module` for following items only when it carries `macro_use`. Returns unit.
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let inherited = self.macros.len();
         syn::visit::visit_item_mod(self, module);
-        self.macros.truncate(inherited);
+        if !module
+            .attrs
+            .iter()
+            .any(|attr| attr.path().is_ident("macro_use"))
+        {
+            self.macros.truncate(inherited);
+        }
     }
 
     /// Blank unused declarations in `block` and check nested scopes in the remaining statements. Returns unit.

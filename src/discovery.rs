@@ -12,6 +12,9 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct DiscoveryResult {
     pub(crate) files: Vec<SourceFile>,
+    /// Unchanged parents the hook may read to decide whether a changed `tests.rs` is test-only.
+    /// An empty list means all potential parents are already selected or absent. None means discovery retained no ownership context.
+    pub(crate) test_module_parents: Option<Vec<SourceFile>>,
     pub(crate) complete_root: bool,
     pub(crate) missing_paths: Vec<String>,
     pub(crate) ignored_paths: Vec<String>,
@@ -71,6 +74,7 @@ pub(crate) fn discover_sources(
     let (ignored_paths, ignored_path_details) = collected_ignored(&ignored_paths);
     DiscoveryResult {
         files,
+        test_module_parents: None,
         complete_root,
         missing_paths,
         ignored_paths,

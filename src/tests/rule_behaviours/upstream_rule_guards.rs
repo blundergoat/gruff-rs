@@ -112,6 +112,27 @@ pub fn load() { validate(); fn validate() { panic!("missing value"); } }
     );
 }
 
+/// An imported macro can refer to a local function. A private sibling macro cannot.
+#[test]
+fn panic_docs_follow_macro_use_modules() {
+    let _guard = analysis_lock();
+    let source = r#"#[macro_use]
+mod macros { macro_rules! invoke { () => { check() }; } }
+/// Validate the order.
+pub fn validate() {
+    fn check() { panic!("invalid order"); }
+    invoke!();
+}
+"#;
+    let rule = "docs.missing-panics-section";
+    assert_eq!(
+        rule_locations(source, rule),
+        [(Some("validate".into()), Some(4))]
+    );
+    let private = source.replace("#[macro_use]", "macro_rules! invoke { () => { () }; }");
+    assert!(rule_locations(&private, rule).is_empty());
+}
+
 /// A macro can call a local function by name. Reading a field with that name leaves the function unused.
 #[test]
 fn panic_docs_distinguish_macro_calls_from_field_reads() {

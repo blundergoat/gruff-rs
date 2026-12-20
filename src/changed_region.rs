@@ -36,33 +36,60 @@ pub(crate) fn resolve_diff_filter(
     let Some(selection) = &options.diff else {
         return Ok(None);
     };
-    let filter = match selection {
-        DiffSelection::Patch { path, scope } => ResolvedDiffFilter {
-            patch: parse_patch_selection(project_root, path, files)?,
-            scope: *scope,
-            explicit_ranges: false,
-            files_only: false,
-        },
-        DiffSelection::Git { mode, scope } => ResolvedDiffFilter {
-            patch: git_diff_patch(project_root, mode, &options.paths)?,
-            scope: *scope,
-            explicit_ranges: false,
-            files_only: false,
-        },
-        DiffSelection::GitFiles { mode } => ResolvedDiffFilter {
-            patch: git_diff_patch(project_root, mode, &options.paths)?,
-            scope: ChangedScope::Symbol,
-            explicit_ranges: false,
-            files_only: true,
-        },
-        DiffSelection::ExplicitRanges { ranges, scope } => ResolvedDiffFilter {
-            patch: explicit_ranges_patch(ranges, files)?,
-            scope: *scope,
-            explicit_ranges: true,
-            files_only: false,
-        },
+    let paths = &options.paths;
+    let (patch, scope) = match selection {
+        DiffSelection::Patch { path, scope } => {
+            (parse_patch_selection(project_root, path, files)?, *scope)
+        }
+        DiffSelection::Git {
+            mode,
+            scope,
+            explicit_ref,
+        } => {
+            let patch = if *explicit_ref {
+                read_git_diff(project_root, paths, GitComparison::Ref(mode))?
+            } else {
+                git_diff_patch(project_root, mode, paths)?
+            };
+            (patch, *scope)
+        }
+        DiffSelection::GitFiles { mode, commit } => {
+            let patch = match commit {
+                Some(base) if mode == "working-tree" => {
+                    read_git_diff(project_root, paths, GitComparison::WorkingTree(base))?
+                }
+                Some(base) => read_git_diff(project_root, paths, GitComparison::Ref(base))?,
+                None => git_diff_patch(project_root, mode, paths)?,
+            };
+            (patch, ChangedScope::Symbol)
+        }
+        DiffSelection::ExplicitRanges { ranges, scope } => {
+            (explicit_ranges_patch(ranges, files)?, *scope)
+        }
     };
-    Ok(Some(filter))
+    Ok(Some(ResolvedDiffFilter {
+        patch,
+        scope,
+        explicit_ranges: matches!(selection, DiffSelection::ExplicitRanges { .. }),
+        files_only: matches!(selection, DiffSelection::GitFiles { .. }),
+    }))
+}
+
+/// Read the unified diff a `--diff-patch` run filters by, from standard input when the path is `-`.
+///
+/// `project_root` anchors a relative `path`, and `path` is the patch file, or `-` for standard input.
+/// Returns the patch text, or Err naming stdin or `path` when it cannot be read.
+fn read_diff_patch(project_root: &Path, path: &Path) -> Result<String, String> {
+    if path == Path::new("-") {
+        let mut patch = String::new();
+        std::io::stdin()
+            .read_to_string(&mut patch)
+            .map_err(|error| format!("unable to read --diff-patch from stdin: {error}"))?;
+        return Ok(patch);
+    }
+    let patch_path = absolutize(project_root, path);
+    fs::read_to_string(&patch_path)
+        .map_err(|error| format!("unable to read --diff-patch {}: {error}", path.display()))
 }
 
 /// Read `path` relative to `project_root` and use discovered `files` to resolve nested patch paths without running Git.
@@ -123,8 +150,10 @@ fn validate_parsed_patch(path: &Path, patch: &DiffPatchLineMap) -> Result<(), St
 /// Narrow discovery to the patch's changed files for file-based diff modes.
 /// Explicit-range mode keeps every analysed file because the ranges already scope the findings.
 ///
-/// `discovery` is changed in place: its `files` keep only entries whose display path the patch lists as changed.
-/// `diff_filter` is the resolved filter; `None`, a full scan, leaves `discovery` untouched.
+/// A whole-file hook saves possible parents of changed test modules before narrowing `discovery`.
+/// These parents can establish test ownership without contributing findings or increasing the scanned file count.
+///
+/// An absent `diff_filter` leaves `discovery` untouched.
 /// Returns unit.
 pub(crate) fn apply_diff_file_selection(
     discovery: &mut DiscoveryResult,
@@ -138,10 +167,48 @@ pub(crate) fn apply_diff_file_selection(
     }
     let initial_count = discovery.files.len();
     let changed = diff_filter.patch.changed_files();
+    if diff_filter.files_only {
+        discovery.test_module_parents = test_module_parents(&discovery.files, &changed);
+    }
     discovery
         .files
         .retain(|file| changed.contains(&file.display_path));
     discovery.complete_root &= discovery.files.len() == initial_count;
+}
+
+/// Find possible parents of each directory-selected `tests.rs` in `changed` among the discovered `files`.
+/// Returns only unchanged siblings because selected parents already supply declarations. Returns None when no child needs context.
+fn test_module_parents(
+    files: &[SourceFile],
+    changed: &BTreeSet<String>,
+) -> Option<Vec<SourceFile>> {
+    let directories: BTreeSet<_> = files
+        .iter()
+        .filter(|file| {
+            file.origin == SourceOrigin::Directory && changed.contains(&file.display_path)
+        })
+        .filter(|file| file.absolute_path.ends_with("tests.rs"))
+        .filter_map(|file| file.absolute_path.parent())
+        .collect();
+    if directories.is_empty() {
+        return None;
+    }
+    Some(
+        files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.absolute_path.file_name().and_then(|s| s.to_str()),
+                    Some("lib.rs" | "main.rs" | "mod.rs")
+                ) && file
+                    .absolute_path
+                    .parent()
+                    .is_some_and(|dir| directories.contains(dir))
+                    && !changed.contains(&file.display_path)
+            })
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Build a `DiffPatchLineMap` from explicit `--changed-ranges` (e.g. `3-3,8-10`)
@@ -168,6 +235,40 @@ pub(crate) fn explicit_ranges_patch(
     Ok(line_map)
 }
 
+/// List files under `paths` in the `base_ref` tree relative to `project_root`. An empty path list selects the whole tree.
+/// Git separates names with NUL bytes so non-ASCII names arrive unquoted.
+/// Returns paths in Git order with blank entries dropped, or an error if the ref starts with a dash or Git fails.
+pub(crate) fn git_base_tree_paths(
+    project_root: &Path,
+    base_ref: &str,
+    paths: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    if base_ref.starts_with('-') {
+        return Err(format!(
+            "invalid Git ref `{base_ref}`: refs cannot start with `-`"
+        ));
+    }
+    let listed = git_output(
+        project_root,
+        &git_args_with_paths(
+            &[
+                "ls-tree",
+                "-z",
+                "-r",
+                "--name-only",
+                "--end-of-options",
+                base_ref,
+            ],
+            paths,
+        ),
+    )?;
+    Ok(listed
+        .split('\0')
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Read changes for a caller who explicitly enabled Git-backed scanning with `--diff-git-unsafe`.
 /// With `working-tree`, new untracked files enter the report as whole-file changes.
 /// `mode` selects `working-tree`, `staged`, `unstaged`, or a Git ref to compare against.
@@ -179,6 +280,31 @@ pub(crate) fn git_diff_patch(
     project_root: &Path,
     mode: &str,
     paths: &[PathBuf],
+) -> Result<DiffPatchLineMap, String> {
+    let comparison = match mode {
+        "working-tree" => GitComparison::WorkingTree("HEAD"),
+        "staged" => GitComparison::Staged,
+        "unstaged" => GitComparison::Unstaged,
+        base => GitComparison::Ref(base),
+    };
+    read_git_diff(project_root, paths, comparison)
+}
+
+/// Keep a caller-supplied ref distinct from mode names, even for a branch called staged.
+#[derive(Clone, Copy)]
+enum GitComparison<'a> {
+    WorkingTree(&'a str),
+    Ref(&'a str),
+    Staged,
+    Unstaged,
+}
+
+/// Run the resolved `comparison` under `project_root` for the selected `paths`.
+/// Returns changed regions or an error for a failed Git read or an inconsistent staged selection.
+fn read_git_diff(
+    project_root: &Path,
+    paths: &[PathBuf],
+    comparison: GitComparison<'_>,
 ) -> Result<DiffPatchLineMap, String> {
     // `--relative` keeps patch paths relative to `project_root` even inside a nested member crate;
     // `--no-ext-diff`/`--no-textconv` stop an untrusted repo's configured diff drivers from executing.
@@ -193,15 +319,10 @@ pub(crate) fn git_diff_patch(
         "--dst-prefix=b/",
         "--unified=0",
     ];
-    match mode {
-        // Compare the working tree against the last commit, which is what an operator means by "what have I changed".
-        "working-tree" => diff_arguments.push("HEAD"),
-        // The staged ranges are usable only if the files on disk still match the index.
-        "staged" => diff_arguments.push("--cached"),
-        // Git's own default compares the working tree against the index, so no extra operand is needed.
-        "unstaged" => {}
-        // Anything else is taken as a ref the operator named, such as a branch or tag to compare against.
-        base => {
+    match comparison {
+        GitComparison::Staged => diff_arguments.push("--cached"),
+        GitComparison::Unstaged => {}
+        GitComparison::WorkingTree(base) | GitComparison::Ref(base) => {
             if base.starts_with('-') {
                 return Err(format!(
                     "invalid Git ref `{base}`: refs cannot start with `-`"
@@ -215,11 +336,11 @@ pub(crate) fn git_diff_patch(
     let mut parsed = parse_unified_diff(&patch);
     // Analysis reads files from disk, so a staged file with later unstaged edits would be scanned on lines the staged ranges do not describe.
     // Refuse such files by name instead of reporting a falsely clean result.
-    if mode == "staged" {
+    if matches!(comparison, GitComparison::Staged) {
         refuse_unstaged_edits(project_root, paths)?;
     }
     // `git diff HEAD` omits untracked files, so working-tree scans include each one as a whole-file change.
-    if mode == "working-tree" {
+    if matches!(comparison, GitComparison::WorkingTree(_)) {
         for path in git_untracked_files(project_root, paths)? {
             parsed.whole_files.insert(path.clone());
             parsed.lines_by_file.entry(path).or_default();
@@ -340,7 +461,7 @@ pub(crate) fn git_args_with_paths(prefix: &[&str], paths: &[PathBuf]) -> Vec<Str
         .collect()
 }
 
-/// Prepare `git -C <root> <args>` for an explicitly requested Git operation. Refs and paths are passed as separate arguments.
+/// Prepare Git with the comparison `args`. A name like `:notes.rs` must select the same literal file in the working tree and the base.
 ///
 /// Git can still get diff drivers from repository settings and attributes. `git_diff_patch` disables external diff and text conversion separately.
 /// Keep those flags off other Git commands because `cat-file` and `ls-tree` reject them.
@@ -351,6 +472,7 @@ fn git_command(project_root: &Path, args: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
         .arg("--no-pager")
+        .arg("--literal-pathspecs")
         .arg("-C")
         .arg(project_root)
         .arg("-c")
@@ -725,15 +847,22 @@ pub(crate) mod nested_patch_root {
         let Ok(meta) = file.metadata() else {
             return false;
         };
-        git_blob_hex_digest(file, meta.len())
-            .is_some_and(|digest| digest.starts_with(expected_prefix))
+        git_blob_hex_digests(file, meta.len()).is_some_and(|digests| {
+            digests
+                .iter()
+                .any(|digest| digest.starts_with(expected_prefix))
+        })
     }
 
-    /// Stream Git's blob header and `content` through SHA-1 for compatibility with Git object names.
-    /// Returns the object name, or None on a read error or a change in length from `expected_len`.
-    pub(crate) fn git_blob_hex_digest(mut content: impl Read, expected_len: u64) -> Option<String> {
-        // Git's legacy object name is a path hint only. It never authorizes a file read.
-        let mut hasher = sha1::Sha1::new_with_prefix(format!("blob {expected_len}\0"));
+    /// Stream `content` once for both Git object formats. An abbreviated ID does not identify its format.
+    /// Returns SHA-1 and SHA-256 names, or None on a read error or a change in length from `expected_len`.
+    pub(crate) fn git_blob_hex_digests(
+        mut content: impl Read,
+        expected_len: u64,
+    ) -> Option<[String; 2]> {
+        let header = format!("blob {expected_len}\0");
+        let mut sha1 = sha1::Sha1::new_with_prefix(&header);
+        let mut sha256 = Sha256::new_with_prefix(&header);
         let mut buf = [0u8; 8192];
         let mut remaining = expected_len;
         loop {
@@ -742,8 +871,14 @@ pub(crate) mod nested_patch_root {
                 break;
             }
             remaining = remaining.checked_sub(n as u64)?;
-            hasher.update(&buf[..n]);
+            sha1.update(&buf[..n]);
+            sha256.update(&buf[..n]);
         }
-        (remaining == 0).then(|| crate::report_identity::lower_hex(&hasher.finalize()))
+        (remaining == 0).then(|| {
+            [
+                crate::report_identity::lower_hex(&sha1.finalize()),
+                crate::report_identity::lower_hex(&sha256.finalize()),
+            ]
+        })
     }
 }

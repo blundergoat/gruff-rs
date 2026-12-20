@@ -37,6 +37,9 @@ pub(crate) fn diff_patch_parser_maps_new_side_lines_for_renames_crlf_and_deletio
         Some(&BTreeSet::new())
     );
     assert!(!parsed.lines_by_file.contains_key("bin.dat"));
+    assert!(parsed.whole_files.contains("bin.dat"));
+    let deleted = "diff --git a/removed.rs b/removed.rs\ndeleted file mode 100644\nBinary files a/removed.rs and /dev/null differ\n";
+    assert!(parse_unified_diff(deleted).changed_files().is_empty());
     assert!(parse_unified_diff("").lines_by_file.is_empty());
     assert!(!parse_unified_diff("").saw_hunk);
 }
@@ -116,7 +119,33 @@ fn diff_patch_parser_preserves_literal_git_paths() {
         let patch =
             format!("diff --git a/old.rs b/ new.rs\n{kind} from old.rs\n{kind} to  new.rs\n");
         assert!(parse_unified_diff(&patch).whole_files.contains(" new.rs"));
+        for (old, new) in [("a/", "b/"), ("", "")] {
+            let patch = format!("diff --git {old}a/file.rs {new}b/file.rs\n{kind} from a/file.rs\n{kind} to b/file.rs\n--- {old}a/file.rs\n+++ {new}b/file.rs\n@@ -1 +1 @@\n-old\n+new\n");
+            let parsed = parse_unified_diff(&patch);
+            assert_eq!(parsed.changed_files(), BTreeSet::from(["b/file.rs".into()]));
+            assert_eq!(parsed.lines_by_file["b/file.rs"], BTreeSet::from([1]));
+        }
     }
+}
+
+/// Both sides of a mode change are mandatory. Empty hunk sides alone can start at zero.
+#[test]
+fn patch_requires_paired_modes_and_valid_start_lines() {
+    let header = "diff --git a/f b/f\n";
+    let pair = "old mode 100644\nnew mode 100755\n";
+    for line in ["old mode 100644", "new mode 100755"] {
+        for prefix in ["", pair] {
+            let patch = format!("{header}{prefix}{line}\n");
+            assert!(parse_unified_diff(&patch).saw_incomplete_section, "{patch}");
+        }
+    }
+    let valid = parse_unified_diff(&format!("{header}{pair}"));
+    assert!(!valid.saw_incomplete_section && valid.changed_files().contains("f"));
+    for range in ["-0 +1", "-1 +0", "-0,1 +0,1"] {
+        let patch = format!("--- a/f\n+++ b/f\n@@ {range} @@\n-a\n+b\n");
+        assert!(parse_unified_diff(&patch).saw_malformed_hunk);
+    }
+    assert!(!parse_unified_diff("--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+b\n").saw_malformed_hunk);
 }
 
 /// Reject unrepresentable cursor positions before advancing through additions or context lines.
@@ -148,14 +177,17 @@ pub(crate) fn diff_patch_parser_selects_pure_renames_whole_file_and_computes_git
     );
 
     // Known Git object IDs for empty content and "hello\n".
+    use crate::changed_region::nested_patch_root::git_blob_hex_digests;
     assert_eq!(
-        crate::changed_region::nested_patch_root::git_blob_hex_digest(&b""[..], 0).as_deref(),
-        Some("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+        git_blob_hex_digests(&b""[..], 0).unwrap()[0],
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
     );
     assert_eq!(
-        crate::changed_region::nested_patch_root::git_blob_hex_digest(&b"hello\n"[..], 6)
-            .as_deref(),
-        Some("ce013625030ba8dba906f756967f9e9ca394464a")
+        git_blob_hex_digests(&b"hello\n"[..], 6).unwrap(),
+        [
+            "ce013625030ba8dba906f756967f9e9ca394464a",
+            "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4",
+        ]
     );
 }
 
@@ -190,6 +222,7 @@ fn nested_patch_uses_only_discovered_paths_for_blob_matching() {
     };
     let edit = "diff --git a/lib.rs b/lib.rs\nindex 1111111..ce01362\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old\n+hello\n";
     assert!(matches_member(edit));
+    assert!(matches_member(&edit.replace("ce01362", "2cf8d83")));
     // The ignored file matches the member's blob ID. Counting it would wrongly tip the ambiguous `lib.rs` edit towards the member.
     let unrelated = edit.replace("lib.rs", "other.rs");
     let ambiguous = edit.replace("index 1111111..ce01362\n", "");

@@ -34,23 +34,6 @@ impl DiffPatchLineMap {
     }
 }
 
-/// Read the unified diff a `--diff-patch` run filters by, from standard input when the path is `-`.
-///
-/// `project_root` anchors a relative `path`, and `path` is the patch file, or `-` for standard input.
-/// Returns the patch text, or Err naming stdin or `path` when it cannot be read.
-pub(crate) fn read_diff_patch(project_root: &Path, path: &Path) -> Result<String, String> {
-    if path == Path::new("-") {
-        let mut patch = String::new();
-        std::io::stdin()
-            .read_to_string(&mut patch)
-            .map_err(|error| format!("unable to read --diff-patch from stdin: {error}"))?;
-        return Ok(patch);
-    }
-    let patch_path = absolutize(project_root, path);
-    fs::read_to_string(&patch_path)
-        .map_err(|error| format!("unable to read --diff-patch {}: {error}", path.display()))
-}
-
 /// Track where the patch reader is in the file and new-side hunk.
 ///
 /// Until a file and line have been read, there is no changed line for a finding to match.
@@ -73,7 +56,9 @@ pub(crate) struct DiffPatchState {
     section_saw_hunk: bool,
     section_saw_change: bool,
     section_needs_content_diff: bool,
+    section_has_old_mode: bool,
     section_has_new_mode: bool,
+    section_binary: bool,
     section_new_file: bool,
     after_hunk: bool,
 }
@@ -166,6 +151,7 @@ fn finish_git_section(state: &mut DiffPatchState, line_map: &mut DiffPatchLineMa
     if !state.section_saw_change
         || state.section_needs_content_diff
         || state.expected_to_header.is_some()
+        || state.section_has_old_mode != state.section_has_new_mode
     {
         line_map.saw_incomplete_section = true;
     }
@@ -243,6 +229,7 @@ fn handle_binary_or_git_metadata_header(
         state.current_new_line = None;
         state.after_hunk = false;
         if state.in_git_section {
+            state.section_binary = true;
             state.section_saw_change = true;
             state.section_needs_content_diff = false;
             line_map.saw_git_metadata_change = true;
@@ -255,7 +242,7 @@ fn handle_binary_or_git_metadata_header(
 mod git_section {
     use super::*;
 
-    /// Take the destination paths from `state` and record hunkless renames, copies and new files as whole files in `line_map`.
+    /// Record the destination from `state` in `line_map`. Without hunks, renames, copies, new files and binary changes select the whole file.
     /// A mode change alone adds the file with an empty line set so only findings without a line match.
     /// Returns the surviving destination path for blob-hash recording, or None when deleted or unnamed.
     pub(super) fn record_section_destination(
@@ -283,6 +270,9 @@ mod git_section {
             if state.section_new_file {
                 line_map.whole_files.insert(dest.clone());
                 line_map.lines_by_file.entry(dest.clone()).or_default();
+            } else if state.section_binary {
+                // Git attributes can suppress hunks for readable sources. Keep the surviving destination.
+                line_map.whole_files.insert(dest.clone());
             } else if state.section_has_new_mode {
                 line_map.lines_by_file.entry(dest.clone()).or_default();
             }
@@ -498,6 +488,10 @@ fn handle_git_rename_or_copy_metadata(
                 return true;
             }
             line_map.all_git_paths.insert(path.clone());
+            // A prefixless move from a/ to b/ looks prefixed until the literal destination is known.
+            state.section_no_prefix |= path
+                .strip_prefix("b/")
+                .is_some_and(|dest| Some(dest) == state.section_header_dest.as_deref());
             state.section_rename_or_copy_dest = Some(path);
             state.section_saw_change = true;
             line_map.saw_git_metadata_change = true;
@@ -507,8 +501,8 @@ fn handle_git_rename_or_copy_metadata(
     false
 }
 
-/// Record additions, deletions and new modes in `state` and flag the metadata change in `line_map`.
-/// Returns true for any file-mode header in `line`, including `old mode`, which by itself leaves the change unconfirmed.
+/// Record additions, deletions and permission changes in `state`. A permission change needs exactly one old mode followed by one new mode.
+/// Returns true when `line` is a mode header. The caller checks `line_map` for incomplete sections before accepting a stdin patch.
 fn handle_git_mode_metadata(
     line: &str,
     state: &mut DiffPatchState,
@@ -518,10 +512,16 @@ fn handle_git_mode_metadata(
         state.section_deleted = true;
     } else if line.starts_with("new file mode ") {
         state.section_new_file = true;
+    } else if line.starts_with("old mode ") {
+        line_map.saw_incomplete_section |= state.section_has_old_mode;
+        state.section_has_old_mode = true;
+        return true;
     } else if line.starts_with("new mode ") {
+        line_map.saw_incomplete_section |=
+            !state.section_has_old_mode || state.section_has_new_mode;
         state.section_has_new_mode = true;
     } else {
-        return line.starts_with("old mode ");
+        return false;
     }
     state.section_saw_change = true;
     line_map.saw_git_metadata_change = true;
@@ -937,14 +937,17 @@ mod git_quoted {
     }
 }
 
-/// Parse `line` as an `@@ -a[,b] +c[,d] @@` hunk header. Omitted counts default to 1 and a new-side start of 0 becomes 1.
+/// Parse a hunk header in `line`. Omitted counts default to one. Only empty ranges can start at zero.
 /// Returns `(old_count, new_start, new_count)`, or `None` for invalid syntax or a new-side cursor that would overflow.
 fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize)> {
     let body = line.strip_prefix("@@ -")?;
     let closing = body.find(" @@")?;
     let (old_part, new_part) = body[..closing].split_once(" +")?;
-    let (_, old_count) = parse_hunk_range_count(old_part)?;
+    let (old_start, old_count) = parse_hunk_range_count(old_part)?;
     let (new_start, new_count) = parse_hunk_range_count(new_part)?;
+    if (old_start == 0 && old_count > 0) || (new_start == 0 && new_count > 0) {
+        return None;
+    }
     // The cursor advances once for every added or context line, including the last one.
     let new_start = new_start.max(1);
     new_start.checked_add(new_count)?;

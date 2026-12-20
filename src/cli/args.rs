@@ -232,13 +232,14 @@ impl HookArgs {
                 format!("{revision}^{{commit}}"),
             ],
         )?;
-        // Git can pick a commit even when a branch and a tag share a name.
-        // Count only exact matches because for-each-ref also lists names below a matching prefix.
+        // Git can resolve a short name such as origin to a local branch or the remote's default branch.
+        // Count only exact matches because for-each-ref also lists unrelated refs below the same prefix.
         let names = [
             format!("refs/{revision}"),
             format!("refs/heads/{revision}"),
             format!("refs/tags/{revision}"),
             format!("refs/remotes/{revision}"),
+            format!("refs/remotes/{revision}/HEAD"),
         ];
         let mut query = vec!["for-each-ref".into(), "--format=%(refname)".into()];
         query.extend_from_slice(&names);

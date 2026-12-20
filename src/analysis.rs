@@ -711,7 +711,7 @@ fn analysed_findings(
 ) -> AnalysisArtifacts {
     let mut artifacts = analyse_discovered_sources_with_artifacts(
         project_root,
-        &discovery.files,
+        discovery,
         config,
         coverage,
         // Every run keeps the parsed functions: the baseline identity names a finding by the function it sits
@@ -817,7 +817,7 @@ fn apply_changed_region_to_inputs(
 ///
 /// `options` supplies the requested diff selection and `diff_filter` the resolved filter whose patch lists the changed files.
 /// Returns the diff mode and the changed files, or None when either the filter or the selection is absent.
-/// The mode is `stdin` for a patch read from `-`, `patch` for a patch file, `changed-ranges` for explicit ranges, or the git mode as given.
+/// Patch sources use `stdin`, `patch` or `changed-ranges`. Git comparisons retain the requested mode or ref even after the hook resolves a commit.
 fn machine_diff_context(
     options: &AnalysisOptions,
     diff_filter: Option<&ResolvedDiffFilter>,
@@ -827,7 +827,7 @@ fn machine_diff_context(
     let mode = match selection {
         DiffSelection::Patch { path, .. } if path == Path::new("-") => "stdin".to_string(),
         DiffSelection::Patch { .. } => "patch".to_string(),
-        DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode } => mode.clone(),
+        DiffSelection::Git { mode, .. } | DiffSelection::GitFiles { mode, .. } => mode.clone(),
         DiffSelection::ExplicitRanges { .. } => "changed-ranges".to_string(),
     };
     Some(MachineDiffContext {
@@ -1169,6 +1169,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
+                test_module_parents: None,
                 complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),

@@ -4,7 +4,7 @@
 //! The result reports findings and diagnostics with the exit status that tells the caller whether to continue.
 
 use super::*;
-use crate::changed_region::{git_args_with_paths, git_output, git_output_bytes_with_stdin};
+use crate::changed_region::{git_base_tree_paths, git_output, git_output_bytes_with_stdin};
 use crate::cli::HookArgs;
 
 pub(crate) const HOOK_CONTRACT_VERSION: &str = "gruff.hook.v2";
@@ -48,8 +48,8 @@ pub(crate) fn run_hook_command(mut args: HookArgs, writer: OutputWriter) -> Exit
             }
         };
 
-    if args.report_size_crossings {
-        if let Err(error) = pin_size_commit(&project_root, &mut args, &mut options) {
+    if diff_is_git {
+        if let Err(error) = pin_hook_commit(&project_root, &mut args, &mut options) {
             writer.emit_unconditional(&render_fatal("changed-region", &error));
             return ExitCode::from(2);
         }
@@ -299,7 +299,10 @@ fn options_from_hook(args: &HookArgs) -> AnalysisOptions {
             path: PathBuf::from("-"),
             scope: args.changed_scope,
         }),
-        (None, Some(mode)) => Some(DiffSelection::GitFiles { mode: mode.into() }),
+        (None, Some(mode)) => Some(DiffSelection::GitFiles {
+            mode: mode.into(),
+            commit: None,
+        }),
         (None, None) => None,
     };
     AnalysisOptions {
@@ -349,12 +352,7 @@ fn apply_hook_new_only(
             if report.diagnostics.iter().any(RunDiagnostic::is_failure) {
                 return Ok(());
             }
-            // Working-tree discovery resolves HEAD independently. The prior scan must use the commit pinned in args.diff.
-            if matches!(&options.diff, Some(DiffSelection::GitFiles { mode }) if mode == "working-tree")
-                && HookArgs::resolve_size_commit(project_root, "HEAD")? != mode
-            {
-                return Err("HEAD changed during the size comparison".into());
-            }
+            // Selection and prior measurements share the commit pinned before discovery.
             return apply_size_comparison(report, project_root, &base_options, config, mode);
         }
         let base_identities =
@@ -517,22 +515,43 @@ pub(crate) fn diff_base_stable_identities(
     Ok(hook_identity_counts(&prior.findings))
 }
 
-/// Resolve the comparison before the scan, retaining working-tree mode to include untracked files.
+/// Resolve a ref once so file selection and the prior scan use the same commit even if the branch moves.
+/// Staged and unstaged selections use Git's index directly and skip this step.
 ///
-/// `project_root` anchors Git. Update `args` for replay and `options` for the current scan.
+/// Run Git under `project_root`. Store the commit in `args` for replay and in `options` alongside the original selection mode.
 /// Returns unit on success or an error if the requested commit cannot be pinned.
-fn pin_size_commit(
+fn pin_hook_commit(
     project_root: &Path,
     args: &mut HookArgs,
     options: &mut AnalysisOptions,
 ) -> Result<(), String> {
-    let mode = args.diff.as_deref().ok_or("missing size comparison")?;
-    let commit = HookArgs::resolve_size_commit(project_root, hook_diff_base_ref(mode))?;
-    if mode != "working-tree" {
-        options.diff = Some(DiffSelection::GitFiles {
-            mode: commit.clone(),
-        });
+    let Some(DiffSelection::GitFiles {
+        mode,
+        commit: pinned,
+    }) = &mut options.diff
+    else {
+        return Ok(());
+    };
+    if matches!(mode.as_str(), "staged" | "unstaged") {
+        return Ok(());
     }
+    let base = hook_diff_base_ref(mode);
+    let commit = if args.report_size_crossings {
+        HookArgs::resolve_size_commit(project_root, base)?
+    } else {
+        git_output(
+            project_root,
+            &[
+                "rev-parse".into(),
+                "--verify".into(),
+                "--end-of-options".into(),
+                format!("{base}^{{commit}}"),
+            ],
+        )?
+        .trim()
+        .to_owned()
+    };
+    *pinned = Some(commit.clone());
     args.diff = Some(commit);
     Ok(())
 }
@@ -547,10 +566,26 @@ fn grew_under_same_limit(before: &Value, after: &Value) -> bool {
         && matches!((before["measured"].as_u64(), after["measured"].as_u64()), (Some(old), Some(new)) if old < new)
 }
 
+/// A missing base file is a new file, but a skipped scan cannot prove whether a function crossed the limit.
+/// Check `report` for incomplete measurements. Returns unit on success or an error identifying the affected `side`.
+fn require_size_measurements(report: &AnalysisReport, side: &str) -> Result<(), String> {
+    if let Some(problem) = report.diagnostics.iter().find(|diagnostic| {
+        diagnostic.diagnostic_type == "bounded-deep-scan"
+            || (diagnostic.diagnostic_type != "missing-path" && diagnostic.is_failure())
+    }) {
+        return Err(format!(
+            "unable to analyse {side} function sizes for {} ({})",
+            problem.file_path.as_deref().unwrap_or("project"),
+            problem.diagnostic_type
+        ));
+    }
+    Ok(())
+}
+
 /// Keep new findings and functions that grew from the lower band into the upper band.
 ///
 /// Compare `report` against `mode` under `project_root` using the same `options` and `config`.
-/// Returns unit on success or an error if the prior analysis cannot supply reliable measurements.
+/// Returns unit on success or an error if either scan cannot supply reliable measurements.
 pub(crate) fn apply_size_comparison(
     report: &mut AnalysisReport,
     project_root: &Path,
@@ -558,18 +593,9 @@ pub(crate) fn apply_size_comparison(
     config: &Config,
     mode: &str,
 ) -> Result<(), String> {
+    require_size_measurements(report, "current")?;
     let prior = hook_base_report(project_root, options, config, mode)?;
-    // A new file can be missing from the base, but a skipped or failed scan could make an existing size violation appear new.
-    if let Some(problem) = prior.diagnostics.iter().find(|diagnostic| {
-        diagnostic.diagnostic_type == "bounded-deep-scan"
-            || (diagnostic.diagnostic_type != "missing-path" && diagnostic.is_failure())
-    }) {
-        return Err(format!(
-            "unable to analyse prior function sizes for {} ({})",
-            problem.file_path.as_deref().unwrap_or("project"),
-            problem.diagnostic_type
-        ));
-    }
+    require_size_measurements(&prior, "prior")?;
     // The map holds only one measurement per identity. Require a unique match on both sides before using it.
     let prior_counts = hook_identity_counts(&prior.findings);
     let current_counts = hook_identity_counts(&report.findings);
@@ -679,41 +705,6 @@ fn export_git_base_tree(
         write_base_tree_blob(output_root, &safe, content)?;
     }
     parser.finish()
-}
-
-/// List the paths in the `base_ref` tree recursively, using git's NUL-separated output so non-ASCII names arrive unquoted.
-///
-/// `project_root` is the repository git runs in, `base_ref` is the tree's commit-ish, and `paths` narrows the listing.
-/// Returns the listed paths in git's order with blank entries dropped, or Err when the git command fails.
-fn git_base_tree_paths(
-    project_root: &Path,
-    base_ref: &str,
-    paths: &[PathBuf],
-) -> Result<Vec<String>, String> {
-    if base_ref.starts_with('-') {
-        return Err(format!(
-            "invalid Git ref `{base_ref}`: refs cannot start with `-`"
-        ));
-    }
-    let listed = git_output(
-        project_root,
-        &git_args_with_paths(
-            &[
-                "ls-tree",
-                "-z",
-                "-r",
-                "--name-only",
-                "--end-of-options",
-                base_ref,
-            ],
-            paths,
-        ),
-    )?;
-    Ok(listed
-        .split('\0')
-        .filter(|path| !path.trim().is_empty())
-        .map(str::to_string)
-        .collect())
 }
 
 /// Read the content of every listed base-tree path in one `git cat-file --batch -Z` call.

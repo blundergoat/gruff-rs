@@ -420,6 +420,21 @@ pub(crate) fn hook_size_crossings_preserve_new_only_and_require_git_permission()
     )
     .expect("new file has no prior version");
     assert_has_rule(&new_report, "size.function-length");
+
+    // Selecting an untracked file still requires the pinned base. Falling back to the live HEAD would hide a missing base.
+    let select = |base: &str| {
+        let options = AnalysisOptions {
+            diff: Some(DiffSelection::GitFiles {
+                mode: "working-tree".into(),
+                commit: Some(base.into()),
+            }),
+            ..added_options()
+        };
+        crate::changed_region::resolve_diff_filter(repo.path(), &options, &[])
+    };
+    assert!(select("HEAD^").is_err());
+    let selected = select("HEAD").expect("valid base").expect("filter");
+    assert!(selected.patch.whole_files.contains("src/added.rs"));
 }
 
 /// Ask for an explicit opt-in before entering a Git-backed hook comparison.

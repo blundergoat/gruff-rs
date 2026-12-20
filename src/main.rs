@@ -125,8 +125,7 @@ use dashboard::run_dashboard;
 use diff::apply_diff_patch_filter;
 use diff::{
     apply_changed_region_filter, normalize_report_path, parse_unified_diff,
-    patch_intersects_finding, patch_range_intersects, read_diff_patch, summarize_changed_findings,
-    DiffPatchLineMap,
+    patch_intersects_finding, patch_range_intersects, summarize_changed_findings, DiffPatchLineMap,
 };
 use discovery::{classify_ignored_path, discover_sources, DiscoveryResult};
 use gate::{Gate, GateOnMatch, GateScope};
@@ -463,7 +462,8 @@ pub(crate) fn apply_fail_on_new(config: &mut Config) {
 /// Map the parsed `analyse` flags onto the analysis options, choosing at most one changed-region selection.
 ///
 /// `args` is consumed for its paths, config, baseline, selector and changed-region flags, and `fail_on` becomes the options' fail threshold.
-/// A `diff` value of `-` selects a patch at path `-`, and any other `diff` value is a Git mode, as `since` is.
+/// A `diff` value of `-` reads a patch from stdin. Other values select a Git mode or ref.
+/// Both `since` and `diff_base` always name a ref, even when a branch is called `staged`.
 /// Panics through `unreachable!` if `args` sets more than one changed-region flag, which clap normally prevents.
 ///
 /// Returns the options, with `diff` set to None when no changed-region flag was given.
@@ -479,6 +479,7 @@ fn options_from_analyse(args: AnalyseArgs, fail_on: FailThreshold) -> AnalysisOp
         }),
         (None, Some(base), None, _) => Some(DiffSelection::Git {
             mode: base,
+            explicit_ref: true,
             scope: args.changed_scope,
         }),
         (None, None, Some(path), None) => Some(DiffSelection::Patch {
@@ -491,6 +492,7 @@ fn options_from_analyse(args: AnalyseArgs, fail_on: FailThreshold) -> AnalysisOp
         }),
         (None, None, None, Some(mode)) => Some(DiffSelection::Git {
             mode,
+            explicit_ref: false,
             scope: args.changed_scope,
         }),
         (None, None, None, None) => None,
