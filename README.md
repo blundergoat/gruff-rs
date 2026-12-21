@@ -302,6 +302,8 @@ Changed-code scans keep findings whose location or enclosing declaration overlap
 
 For a Git comparison, `analyse --diff-base REF` and `analyse --diff --diff-base REF` select the same base as `analyse --since REF`. All three forms require `--diff-git-unsafe`.
 
+An explicit Git ref such as `--diff HEAD --diff-git-unsafe` selects tracked changes. To include untracked files as well, use `--diff working-tree --diff-git-unsafe` with `analyse` or `hook`, including when you run `hook --fail-on-new`.
+
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse --format json --changed-ranges "3-3,8-10" src/foo.rs
 ./.cargo-tools/bin/gruff-rs analyse --format json --since HEAD --diff-git-unsafe src/foo.rs

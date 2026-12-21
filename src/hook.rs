@@ -348,8 +348,9 @@ fn apply_hook_new_only(
         }
         let base_options = narrowed_hook_base_options(report, options);
         if args.report_size_crossings {
-            // Keep the original scan failure in the report. A second error from the prior scan could hide what went wrong in the edit.
+            // Keep the original scan failure in the report without leaking unfiltered pre-existing findings alongside it.
             if report.diagnostics.iter().any(RunDiagnostic::is_failure) {
+                report.findings.clear();
                 return Ok(());
             }
             // Selection and prior measurements share the commit pinned before discovery.

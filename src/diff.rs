@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod binary;
+
 /// An empty set in `lines_by_file` marks a changed file with no added lines. An entry in `whole_files` selects every line regardless.
 /// For example, a pure rename selects the whole destination, while a mode change alone selects no lines.
 /// `all_git_paths` also records old paths for validation, including paths that no longer exist.
@@ -82,12 +84,17 @@ pub(crate) fn parse_unified_diff(patch: &str) -> DiffPatchLineMap {
     let mut line_map = DiffPatchLineMap::default();
     let mut state = DiffPatchState::default();
 
-    for raw_line in patch.lines() {
+    let mut lines = patch.lines().peekable();
+    while let Some(raw_line) = lines.next() {
         let line = raw_line.trim_end_matches('\r');
         if consume_active_hunk_line(line, &mut state, &mut line_map) {
             continue;
         }
         if should_handle_diff_header(line, &mut state, &mut line_map) {
+            if line == "GIT binary patch" && !binary::consume_blocks(&mut lines) {
+                line_map.saw_incomplete_section = true;
+                break;
+            }
             continue;
         }
         record_diff_hunk_line(line, &mut state, &mut line_map);
@@ -225,7 +232,7 @@ fn handle_binary_or_git_metadata_header(
         state.after_hunk = false;
         return true;
     }
-    if line.starts_with("Binary files ") || line == "GIT binary patch" {
+    if binary::is_binary_marker(line) {
         state.current_new_line = None;
         state.after_hunk = false;
         if state.in_git_section {
@@ -233,7 +240,13 @@ fn handle_binary_or_git_metadata_header(
             state.section_saw_change = true;
             state.section_needs_content_diff = false;
             line_map.saw_git_metadata_change = true;
+        } else if line == "GIT binary patch" {
+            line_map.saw_incomplete_section = true;
         }
+        return true;
+    }
+    if state.in_git_section && line.starts_with("Binary files ") {
+        line_map.saw_incomplete_section = true;
         return true;
     }
     false
@@ -435,8 +448,11 @@ fn handle_git_section_metadata(
         return true;
     }
     if let Some(rest) = line.strip_prefix("index ") {
-        if index_needs_content_diff(rest) {
+        if binary::index_needs_content_diff(rest) {
             state.section_needs_content_diff = true;
+        } else if state.section_new_file || state.section_deleted {
+            // An all-zero to empty-blob index proves an empty addition or deletion needs no text hunk.
+            state.section_needs_content_diff = false;
         }
         state.section_blob_id = parse_git_index_new_blob(rest);
         return true;
@@ -508,17 +524,23 @@ fn handle_git_mode_metadata(
     state: &mut DiffPatchState,
     line_map: &mut DiffPatchLineMap,
 ) -> bool {
-    if line.starts_with("deleted file mode ") {
+    if let Some(mode) = line.strip_prefix("deleted file mode ") {
+        line_map.saw_incomplete_section |= !binary::is_valid_git_mode(mode);
         state.section_deleted = true;
-    } else if line.starts_with("new file mode ") {
+        state.section_needs_content_diff = true;
+    } else if let Some(mode) = line.strip_prefix("new file mode ") {
+        line_map.saw_incomplete_section |= !binary::is_valid_git_mode(mode);
         state.section_new_file = true;
-    } else if line.starts_with("old mode ") {
-        line_map.saw_incomplete_section |= state.section_has_old_mode;
+        state.section_needs_content_diff = true;
+    } else if let Some(mode) = line.strip_prefix("old mode ") {
+        line_map.saw_incomplete_section |=
+            !binary::is_valid_git_mode(mode) || state.section_has_old_mode;
         state.section_has_old_mode = true;
         return true;
-    } else if line.starts_with("new mode ") {
-        line_map.saw_incomplete_section |=
-            !state.section_has_old_mode || state.section_has_new_mode;
+    } else if let Some(mode) = line.strip_prefix("new mode ") {
+        line_map.saw_incomplete_section |= !binary::is_valid_git_mode(mode)
+            || !state.section_has_old_mode
+            || state.section_has_new_mode;
         state.section_has_new_mode = true;
     } else {
         return false;
@@ -526,36 +548,6 @@ fn handle_git_mode_metadata(
     state.section_saw_change = true;
     line_map.saw_git_metadata_change = true;
     true
-}
-
-/// Returns true when the Git `index` header in `rest` indicates a content change or has missing or non-hexadecimal IDs.
-/// The section then needs a hunk or a binary marker.
-/// An all-zero ID marks an absent side. Adding or deleting an empty file needs no hunk because there are no lines to show.
-fn index_needs_content_diff(rest: &str) -> bool {
-    let Some(range) = rest.split_whitespace().next() else {
-        return true;
-    };
-    let Some((old_hash, new_hash)) = range.split_once("..") else {
-        return true;
-    };
-    if old_hash.is_empty()
-        || new_hash.is_empty()
-        || !old_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !new_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return true;
-    }
-    let is_absent = |hash: &str| hash.bytes().all(|byte| byte == b'0');
-    let present = match (is_absent(old_hash), is_absent(new_hash)) {
-        (true, false) => new_hash,
-        (false, true) => old_hash,
-        (false, false) => return old_hash != new_hash,
-        (true, true) => return true,
-    };
-    // Git abbreviates object IDs to at least four digits. Both object formats can name the empty blob.
-    const EMPTY_SHA1: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-    const EMPTY_SHA256: &str = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813";
-    present.len() < 4 || !(EMPTY_SHA1.starts_with(present) || EMPTY_SHA256.starts_with(present))
 }
 
 /// Report whether `(old_byte, new_byte)` is a Git `diff.mnemonicPrefix` prefix pair.

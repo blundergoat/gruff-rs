@@ -1,6 +1,6 @@
 ---
 category: config
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-21
 ---
 
 ## Footgun: Stripping `paths.ignore` Defaults From `.gruff-rs.yaml`
@@ -131,9 +131,13 @@ Polyglot and nested-Rust repositories (such as Tauri apps with `src-tauri/Cargo.
 ## Footgun: A Project Marker Above TMPDIR Can Expand A CLI Test Scan
 
 **Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
-**Decision changed:** Check the temporary directory and its ancestors for project markers when a tiny CLI test scans for minutes.
+**Decision changed:** Check the temporary directory and its ancestors for project markers before running CLI regressions.
 **Trigger phase:** VERIFY
+**Incident count:** 2
+**Latest occurrence:** 2026-12-21
 
 **Prevention:** Choose a writable `TMPDIR` outside any tree marked by `.git`, `Cargo.toml` or `.gruff-rs.yaml`. Leave existing markers alone. Even with `--no-config`, `src/command_setup.rs` (search: `fn project_root_from_targets`) walks up from a markerless test project. Coverage checks in `src/analysis.rs` (search: `fn discover_project_rust_universe`) can then walk that entire root.
 
 With `/tmp/.git` present, the migration and parse-error cases in `tests/cli_regressions.rs` (search: `fn migration_handles_flow_mappings_and_refuses_existing_outputs`) were still running after 60 seconds. After stopping those scans and checking the alternate directory, `TMPDIR=/var/tmp cargo test --test cli_regressions --quiet` completed all 17 cases in 0.51 seconds.
+
+**Recurrence 2026-12-21:** The CLI regressions failed during preflight with `/tmp/.git` present. Leaving that directory untouched and running `TMPDIR=/var/tmp cargo test --test cli_regressions --quiet` gave `20 passed; 0 failed`. The full preflight also passed with the same `TMPDIR`.

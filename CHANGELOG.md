@@ -21,7 +21,8 @@
 
 - The `# Panics` check follows calls through macro wrappers and ignores unused local functions and closures.
 - `hook --diff working-tree` now includes untracked files with non-ASCII names.
-- Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, and skip unrelated broken files on zero-match `hook <dir> --diff -` runs.
+- Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, validate base85 row lengths, octal modes, binary blocks, and lone new-file headers, and skip unrelated broken or non-portable files on zero-match `hook <dir> --diff -` runs.
+- `hook --report-size-crossings` now emits JSON `usage-error` for `--diff` with `--baseline` or `^!`/`^@`/`^-` ranges, clears findings on fatal current diagnostics, and rejects ambiguous refs.
 
 ## v0.7.0 - 2026-12-12
 

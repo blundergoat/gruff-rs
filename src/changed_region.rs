@@ -538,6 +538,31 @@ fn git_command(project_root: &Path, args: &[String]) -> std::process::Command {
     command
 }
 
+/// Resolve `revision` to one unambiguous Git commit ID under `project_root`.
+/// Returns the trimmed commit hash, or an error string when the ref is missing, non-commit, or ambiguous.
+pub(crate) fn git_resolve_unambiguous_commit(
+    project_root: &Path,
+    revision: &str,
+) -> Result<String, String> {
+    let args = [
+        "-c".to_string(),
+        "core.warnAmbiguousRefs=true".to_string(),
+        "rev-parse".to_string(),
+        "--verify".to_string(),
+        "--end-of-options".to_string(),
+        format!("{revision}^{{commit}}"),
+    ];
+    let output = git_command(project_root, &args)
+        .output()
+        .map_err(|error| format!("unable to execute git rev-parse: {error}"))?;
+    let stdout = git_stdout_or_error(output.clone())?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.to_ascii_lowercase().contains("ambiguous") {
+        return Err("ambiguous size comparison ref".into());
+    }
+    Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+}
+
 /// Run a git command under `project_root` and return its stdout, mapping a non-zero exit to an `Err` with git's stderr,
 /// and a spawn failure to an `Err` naming the subcommand.
 ///
@@ -771,9 +796,10 @@ pub(crate) mod nested_patch_root {
             .collect();
         let candidate = |base: &Path, rel: &str| {
             let path = base.join(rel);
-            let display = path.strip_prefix(project_root).unwrap_or(Path::new(rel));
-            if !admitted.contains(display) {
-                return None;
+            if let Ok(display) = path.strip_prefix(project_root) {
+                if !admitted.contains(display) {
+                    return None;
+                }
             }
             open_regular_file(base, Path::new(rel))
         };

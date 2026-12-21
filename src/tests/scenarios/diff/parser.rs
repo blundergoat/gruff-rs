@@ -65,7 +65,7 @@ pub(crate) fn diff_patch_parser_handles_quoted_paths_and_plus_content_lines() {
     );
 }
 
-/// Rename and copy metadata must pair two valid paths of the same kind within a single section.
+/// A metadata pair must supply both values within a single section.
 #[test]
 fn diff_patch_parser_requires_complete_metadata() {
     for metadata in [
@@ -74,6 +74,8 @@ fn diff_patch_parser_requires_complete_metadata() {
         "rename from \nrename to new.rs",
         "copy from old.rs\ncopy to ",
         "rename from old.rs\nnew mode 100755",
+        "old mode \nnew mode 100755",
+        "old mode 100644\nnew mode ",
     ] {
         let patch = format!("diff --git a/old.rs b/new.rs\n{metadata}\n");
         assert!(
@@ -98,6 +100,20 @@ fn diff_patch_parser_checks_one_sided_blob_changes() {
                 .saw_incomplete_section
         );
     }
+}
+
+/// Require a complete forward block and, when present, a complete reverse block.
+#[test]
+fn binary_patch_needs_encoded_data() {
+    let header = "diff --git a/f b/f\nGIT binary patch\n";
+    let block = "literal 3\nKcmZQzVg>*J3IGNG\n\n";
+    for tail in ["", "literal 3\n", "literal 3\nKcmZQzVg>*J3IGNG\n"] {
+        assert!(parse_unified_diff(&format!("{header}{tail}")).saw_incomplete_section);
+    }
+    let complete = format!("{header}{block}");
+    assert!(!parse_unified_diff(&complete).saw_incomplete_section);
+    assert!(parse_unified_diff(&format!("{complete}delta 3\n")).saw_incomplete_section);
+    assert!(!parse_unified_diff(&format!("{complete}{block}")).saw_incomplete_section);
 }
 
 /// In a no-prefix diff a leading a/ or b/ belongs to the path. Rename metadata always names literal paths.
@@ -441,4 +457,33 @@ pub(crate) fn diff_patch_parser_rejects_malformed_hunks_and_handles_spaces_and_q
     let minus_traversal =
         parse_unified_diff("--- ../outside.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n");
     assert!(minus_traversal.all_git_paths.contains("../outside.rs"));
+
+    // Positive CRLF binary patch, empty new file, and strict rejections for base85 lengths, 3rd blocks, modes, and lone new-file mode.
+    let crlf_binary = parse_unified_diff(
+        "diff --git a/src/bin.rs b/src/bin.rs\r\nGIT binary patch\r\nliteral 0\r\nHcmV?d00001\r\n\r\n",
+    );
+    assert!(!crlf_binary.saw_incomplete_section && !crlf_binary.saw_malformed_hunk);
+    assert!(crlf_binary.whole_files.contains("src/bin.rs"));
+
+    let empty_new = parse_unified_diff(
+        "diff --git a/src/empty.rs b/src/empty.rs\nnew file mode 100644\nindex 0000000..e69de29\n",
+    );
+    assert!(!empty_new.saw_incomplete_section);
+    assert!(empty_new.whole_files.contains("src/empty.rs"));
+
+    for malformed in [
+        "diff --git a/src/bin.rs b/src/bin.rs\nGIT binary patch\nliteral 3\nKcmZQzVg>*J\n\n",
+        "diff --git a/src/bin.rs b/src/bin.rs\nGIT binary patch\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\n",
+        "GIT binary patch\nliteral 0\nHcmV?d00001\n\n",
+        "diff --git a/src/bin.rs b/src/bin.rs\nBinary files a/src/bin.rs\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode invalid\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nnew file mode 100649\nindex 0000000..e69de29\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nnew file mode 100644\n",
+    ] {
+        let parsed = parse_unified_diff(malformed);
+        assert!(
+            parsed.saw_incomplete_section || parsed.saw_malformed_hunk,
+            "expected malformed/incomplete rejection for: {malformed:?}"
+        );
+    }
 }

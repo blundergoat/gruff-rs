@@ -573,13 +573,15 @@ fn analyse_in_project(
     config: &Config,
 ) -> Result<AnalysisReport, RunFailure> {
     let mut discovery = discover_sources(project_root, options, config);
-    validate_source_paths(project_root, &discovery.files)?;
     let mut diagnostics = missing_path_diagnostics(&discovery.missing_paths);
-    diagnostics.extend(excluded_security_rule_diagnostics(config));
     let diff_filter = resolve_diff_filter(project_root, options, &discovery.files)
         .map_err(RunFailure::ChangedRegion)?;
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);
     apply_diff_file_selection(&mut discovery, diff_filter.as_ref());
+    validate_source_paths(project_root, &discovery.files)?;
+    if diff_filter.is_none() || !discovery.files.is_empty() {
+        diagnostics.extend(excluded_security_rule_diagnostics(config));
+    }
     let coverage = project_coverage(
         project_root,
         options,

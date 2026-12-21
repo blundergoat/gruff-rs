@@ -52,7 +52,7 @@ pub(crate) struct AnalyseArgs {
         default_missing_value = "working-tree"
     )]
     pub(crate) diff: Option<String>,
-    /// Compare the working tree with REF, with or without a bare `--diff`. Requires the unsafe-Git opt-in.
+    /// Compare tracked working-tree changes with REF, with or without a bare `--diff`. Requires the unsafe-Git opt-in.
     #[arg(long, value_name = "REF", conflicts_with_all = ["since", "diff_patch", "changed_ranges"], requires = "diff_git_unsafe")]
     pub(crate) diff_base: Option<String>,
     /// Git base ref for changed-region filtering; executes Git, so it needs the unsafe-Git opt-in.
@@ -170,13 +170,13 @@ pub(crate) struct HookArgs {
     pub(crate) changed_scope: ChangedScope,
     /// Changed-region/new-only source: `-` reads a unified diff from stdin without executing Git.
     /// Git modes (`working-tree`, `staged`, `unstaged`, or a Git ref) require the unsafe-Git opt-in.
-    #[arg(long, value_name = "MODE", conflicts_with = "baseline")]
+    #[arg(long, value_name = "MODE")]
     pub(crate) diff: Option<String>,
     /// Report oversized functions entering the upper band with --diff working-tree or a commit ref.
     #[arg(long)]
     pub(crate) report_size_crossings: bool,
     /// Apply a baseline file for native new-only comparison.
-    #[arg(long, value_name = "PATH", conflicts_with = "diff")]
+    #[arg(long, value_name = "PATH")]
     pub(crate) baseline: Option<PathBuf>,
     /// Opt in to the Git-executing `--diff` mode. The Git-free modes
     /// (`--changed-ranges`, `--baseline`) never need it.
@@ -185,26 +185,36 @@ pub(crate) struct HookArgs {
 }
 
 impl HookArgs {
+    /// Returns whether the hook requested only a working tree or single revision for measuring size growth.
+    fn has_size_comparison_base(&self) -> bool {
+        self.diff_git_unsafe
+            && !self.fail_on_new
+            && self.baseline.is_none()
+            && self.changed_ranges.is_none()
+            && self.diff.as_deref().is_some_and(|base| {
+                !matches!(base, "staged" | "unstaged" | "-" | "")
+                    && !base.contains("..")
+                    && !base.ends_with("^!")
+                    && !base.ends_with("^@")
+                    && !base.ends_with("^-")
+            })
+    }
+
     /// Check the hook's comparison options before scanning. A patch from stdin supplies changed lines but no prior sizes.
     /// `diff_is_git` excludes stdin. Returns the fatal diagnostic type and message for an incompatible request, or None.
     pub(crate) fn comparison_error(
         &self,
         diff_is_git: bool,
     ) -> Option<(&'static str, &'static str)> {
-        let incompatible =
-            self.fail_on_new || self.baseline.is_some() || self.changed_ranges.is_some();
-        if self.report_size_crossings
-            && (!self.diff_git_unsafe
-                || incompatible
-                || matches!(
-                    self.diff.as_deref(),
-                    None | Some("staged" | "unstaged" | "-" | "")
-                ))
-        {
+        if self.report_size_crossings && !self.has_size_comparison_base() {
             return Some((
                 "usage-error",
                 "--report-size-crossings requires only --diff working-tree or a commit ref",
             ));
+        }
+
+        if self.diff.is_some() && self.baseline.is_some() {
+            return Some(("usage-error", "--diff cannot be combined with --baseline"));
         }
 
         // A new-only gate needs an earlier scan or baseline. A stdin patch supplies no Git base tree.
@@ -223,35 +233,7 @@ impl HookArgs {
         project_root: &std::path::Path,
         revision: &str,
     ) -> Result<String, String> {
-        let commit = crate::changed_region::git_output(
-            project_root,
-            &[
-                "rev-parse".into(),
-                "--verify".into(),
-                "--end-of-options".into(),
-                format!("{revision}^{{commit}}"),
-            ],
-        )?;
-        // Git can resolve a short name such as origin to a local branch or the remote's default branch.
-        // Count only exact matches because for-each-ref also lists unrelated refs below the same prefix.
-        let names = [
-            format!("refs/{revision}"),
-            format!("refs/heads/{revision}"),
-            format!("refs/tags/{revision}"),
-            format!("refs/remotes/{revision}"),
-            format!("refs/remotes/{revision}/HEAD"),
-        ];
-        let mut query = vec!["for-each-ref".into(), "--format=%(refname)".into()];
-        query.extend_from_slice(&names);
-        if crate::changed_region::git_output(project_root, &query)?
-            .lines()
-            .filter(|name| names.iter().any(|candidate| candidate == name))
-            .count()
-            > 1
-        {
-            return Err("ambiguous size comparison ref".into());
-        }
-        Ok(commit.trim().to_owned())
+        crate::changed_region::git_resolve_unambiguous_commit(project_root, revision)
     }
 }
 

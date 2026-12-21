@@ -192,6 +192,12 @@ fn hook_diff_includes_untracked_unicode_paths() {
     let root = project.path();
     commit_all(root);
     fs::write(root.join("src/café.rs"), UNWRAP_SOURCE).expect("new source");
+    let tracked = run(
+        root,
+        "hook . --diff HEAD --diff-git-unsafe --no-config --fail-on-new",
+    );
+    assert_eq!(tracked.status.code(), Some(0));
+    assert!(rows(&tracked, "findings").is_empty());
     let result = run(
         root,
         "hook . --diff working-tree --diff-git-unsafe --no-config --fail-on-new",
@@ -412,6 +418,49 @@ fn hook_size_comparison_refuses_ambiguous_remote_head() {
     assert_eq!(result.status.code(), Some(2));
     assert_eq!(rows(&result, "diagnostics")[0]["type"], "changed-region");
     assert!(String::from_utf8_lossy(&result.stdout).contains("ambiguous size comparison ref"));
+}
+
+/// A range or conflicting baseline is an invalid size selector even if Git cannot resolve the named commits.
+#[test]
+fn hook_size_comparison_rejects_ranges_before_lookup() {
+    let project = unwrap_project();
+    for range in ["HEAD~1..HEAD", "HEAD...topic", "HEAD^!", "HEAD^@", "HEAD^-"] {
+        let result = run(
+            project.path(),
+            &format!("hook . --diff {range} --diff-git-unsafe --no-config --report-size-crossings"),
+        );
+        assert_eq!(result.status.code(), Some(2));
+        assert!(rows(&result, "findings").is_empty());
+        assert_eq!(rows(&result, "diagnostics")[0]["type"], "usage-error");
+    }
+    let conflict = run(
+        project.path(),
+        "hook . --diff HEAD --baseline missing.json --diff-git-unsafe --no-config --report-size-crossings",
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(rows(&conflict, "findings").is_empty());
+    assert_eq!(rows(&conflict, "diagnostics")[0]["type"], "usage-error");
+
+    // An unrelated non-portable filename must not fail a zero-match stdin diff scan.
+    #[cfg(unix)]
+    {
+        fs::write(project.path().join("src/bad\\name.rs"), "pub fn x() {}\n").expect("write");
+        let zero = run_with_stdin(
+            project.path(),
+            &[
+                "hook",
+                "--no-config",
+                "--diff",
+                "-",
+                "--format",
+                "json",
+                "src",
+            ],
+            "",
+        );
+        assert_eq!(zero.status.code(), Some(0));
+        assert!(rows(&zero, "diagnostics").is_empty());
+    }
 }
 
 /// Leading blank lines exceed the scan budget on one side at a time. Both measurements must be available.
