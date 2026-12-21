@@ -36,6 +36,15 @@ impl DiffPatchLineMap {
     }
 }
 
+/// The change a Git section still needs to account for before the next file or the end of input.
+/// An empty blob can complete an addition or deletion. An edit still requires a hunk or binary marker.
+#[derive(Clone, Copy)]
+enum PendingContent {
+    Addition,
+    Deletion,
+    Edit,
+}
+
 /// Track where the patch reader is in the file and new-side hunk.
 ///
 /// Until a file and line have been read, there is no changed line for a finding to match.
@@ -57,7 +66,8 @@ pub(crate) struct DiffPatchState {
     section_saw_plus_plus_plus: bool,
     section_saw_hunk: bool,
     section_saw_change: bool,
-    section_needs_content_diff: bool,
+    // None clears the content requirement. The section may still need a matching path or mode header.
+    pending_content: Option<PendingContent>,
     section_has_old_mode: bool,
     section_has_new_mode: bool,
     section_binary: bool,
@@ -156,7 +166,7 @@ fn finish_git_section(state: &mut DiffPatchState, line_map: &mut DiffPatchLineMa
         return;
     }
     if !state.section_saw_change
-        || state.section_needs_content_diff
+        || state.pending_content.is_some()
         || state.expected_to_header.is_some()
         || state.section_has_old_mode != state.section_has_new_mode
     {
@@ -238,7 +248,7 @@ fn handle_binary_or_git_metadata_header(
         if state.in_git_section {
             state.section_binary = true;
             state.section_saw_change = true;
-            state.section_needs_content_diff = false;
+            state.pending_content = None;
             line_map.saw_git_metadata_change = true;
         } else if line == "GIT binary patch" {
             line_map.saw_incomplete_section = true;
@@ -308,7 +318,7 @@ mod git_section {
         state.current_new_line = None;
         state.in_git_section = true;
         state.section_saw_change = false;
-        state.section_needs_content_diff = false;
+        state.pending_content = None;
         line_map.saw_git_header = true;
         let Some((old, new)) = split_git_header_paths(rest) else {
             line_map.saw_incomplete_section = true;
@@ -417,7 +427,7 @@ mod git_section {
         state.remaining_new = new_count;
         state.section_saw_hunk = true;
         state.section_saw_change = true;
-        state.section_needs_content_diff = false;
+        state.pending_content = None;
         ensure_diff_file_entry(line_map, &state.current_file);
         line_map.saw_hunk = true;
         // A header-only hunk, such as @@ -3,0 +3,0 @@, has no body lines to count.
@@ -444,16 +454,12 @@ fn handle_git_section_metadata(
         return true;
     }
     if similarity_needs_content_diff(line) {
-        state.section_needs_content_diff = true;
+        state.pending_content = Some(PendingContent::Edit);
         return true;
     }
     if let Some(rest) = line.strip_prefix("index ") {
-        if binary::index_needs_content_diff(rest) {
-            state.section_needs_content_diff = true;
-        } else if state.section_new_file || state.section_deleted {
-            // An all-zero to empty-blob index proves an empty addition or deletion needs no text hunk.
-            state.section_needs_content_diff = false;
-        }
+        state.pending_content = binary::index_needs_content_diff(rest, state.pending_content)
+            .then_some(PendingContent::Edit);
         state.section_blob_id = parse_git_index_new_blob(rest);
         return true;
     }
@@ -524,14 +530,19 @@ fn handle_git_mode_metadata(
     state: &mut DiffPatchState,
     line_map: &mut DiffPatchLineMap,
 ) -> bool {
-    if let Some(mode) = line.strip_prefix("deleted file mode ") {
-        line_map.saw_incomplete_section |= !binary::is_valid_git_mode(mode);
-        state.section_deleted = true;
-        state.section_needs_content_diff = true;
-    } else if let Some(mode) = line.strip_prefix("new file mode ") {
-        line_map.saw_incomplete_section |= !binary::is_valid_git_mode(mode);
-        state.section_new_file = true;
-        state.section_needs_content_diff = true;
+    let new_file_mode = line.strip_prefix("new file mode ");
+    if let Some(mode) = new_file_mode.or_else(|| line.strip_prefix("deleted file mode ")) {
+        line_map.saw_incomplete_section |=
+            state.section_new_file || state.section_deleted || !binary::is_valid_git_mode(mode);
+        state.section_new_file = new_file_mode.is_some();
+        state.section_deleted = new_file_mode.is_none();
+        state
+            .pending_content
+            .get_or_insert(if state.section_new_file {
+                PendingContent::Addition
+            } else {
+                PendingContent::Deletion
+            });
     } else if let Some(mode) = line.strip_prefix("old mode ") {
         line_map.saw_incomplete_section |=
             !binary::is_valid_git_mode(mode) || state.section_has_old_mode;

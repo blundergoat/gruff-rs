@@ -1,33 +1,39 @@
-//! Check the framing of Git binary patches before whole-file selection.
+//! Decide when Git metadata requires a text hunk or a binary patch.
+//! A valid empty file needs neither. A binary patch must carry complete encoded blocks before the scan can select the whole file.
 
-/// Returns true when the Git `index` header in `rest` indicates a content change or has missing or non-hexadecimal IDs.
-/// The section then needs a hunk or a binary marker.
-/// An all-zero ID marks an absent side. Adding or deleting an empty file needs no hunk because there are no lines to show.
-pub(super) fn index_needs_content_diff(rest: &str) -> bool {
-    let Some(range) = rest.split_whitespace().next() else {
-        return true;
+use super::PendingContent;
+
+/// Returns whether the Git `index` header in `rest` still requires a hunk or binary marker.
+/// An empty blob can satisfy a `pending` addition or deletion only when the opposite side is absent.
+pub(super) fn index_needs_content_diff(rest: &str, pending: Option<PendingContent>) -> bool {
+    let range = match rest.split_once(' ') {
+        Some((range, mode)) if is_valid_git_mode(mode) => range,
+        Some(_) => return true,
+        None => rest,
     };
     let Some((old_hash, new_hash)) = range.split_once("..") else {
         return true;
     };
-    if old_hash.is_empty()
-        || new_hash.is_empty()
+    // Git abbreviates both IDs to at least four digits, including the all-zero side.
+    if old_hash.len() < 4
+        || new_hash.len() < 4
         || !old_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !new_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return true;
     }
     let is_absent = |hash: &str| hash.bytes().all(|byte| byte == b'0');
-    let present = match (is_absent(old_hash), is_absent(new_hash)) {
-        (true, false) => new_hash,
-        (false, true) => old_hash,
-        (false, false) => return old_hash != new_hash,
-        (true, true) => return true,
+    let present_blob_id = match pending {
+        Some(PendingContent::Addition) if is_absent(old_hash) => new_hash,
+        Some(PendingContent::Deletion) if is_absent(new_hash) => old_hash,
+        None => return old_hash != new_hash || is_absent(old_hash),
+        // Neither equal IDs nor a later index can cancel a previously announced edit.
+        _ => return true,
     };
-    // Git abbreviates object IDs to at least four digits. Both object formats can name the empty blob.
+    // Both object formats can name the empty blob.
     const EMPTY_SHA1: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
     const EMPTY_SHA256: &str = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813";
-    present.len() < 4 || !(EMPTY_SHA1.starts_with(present) || EMPTY_SHA256.starts_with(present))
+    !(EMPTY_SHA1.starts_with(present_blob_id) || EMPTY_SHA256.starts_with(present_blob_id))
 }
 
 /// Report whether `line` is a complete Git binary diff marker (`GIT binary patch` or `Binary files ... and ... differ`).

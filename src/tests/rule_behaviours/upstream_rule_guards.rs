@@ -133,6 +133,68 @@ pub fn validate() {
     assert!(rule_locations(&private, rule).is_empty());
 }
 
+/// A local macro can shadow a bare call. A crate path must still reach the exported macro and its call to `check`. Returns unit.
+#[test]
+fn panic_docs_follow_exported_macros() {
+    let _guard = analysis_lock();
+    let source = r#"/// Check the order.
+pub fn before() { fn check() { panic!("invalid order"); } invoke!(); }
+mod macros { #[macro_export] macro_rules! invoke { () => { check() }; } }
+/// Validate the order.
+pub fn validate() { fn check() { panic!("invalid order"); } crate::invoke!(); }
+macro_rules! invoke { () => { () }; }
+macro_rules! wrapper { () => { $crate::invoke!() }; }
+/// Process the order.
+pub fn process() { fn check() { panic!("invalid order"); } wrapper!(); }
+/// Store the order.
+pub fn store() { fn check() { panic!("unused"); } invoke!(); }
+/// Check the crate root through self.
+pub fn direct() { fn check() { panic!("invalid order"); } self::invoke!(); }
+pub mod child {
+    /// Check the parent module.
+    pub fn parent() { fn check() { panic!("invalid order"); } super::invoke!(); }
+    pub mod nested {
+        /// Check the crate root through both ancestors.
+        pub fn ancestor() { fn check() { panic!("invalid order"); } super::super::invoke!(); }
+    }
+}
+"#;
+    assert_eq!(
+        rule_locations(source, "docs.missing-panics-section"),
+        [
+            (Some("before".into()), Some(2)),
+            (Some("validate".into()), Some(5)),
+            (Some("process".into()), Some(9)),
+            (Some("direct".into()), Some(13)),
+            (Some("parent".into()), Some(16)),
+            (Some("ancestor".into()), Some(19)),
+        ]
+    );
+}
+
+/// A child module can import a crate export under its original name or an alias, even after a call.
+#[test]
+fn panic_docs_follow_imports_of_exported_macros() {
+    let _guard = analysis_lock();
+    let source = r#"mod macros { #[macro_export] macro_rules! invoke { () => { check() }; } }
+pub mod child {
+    /// Call the imported macro.
+    pub fn imported() { fn check() { panic!("invalid"); } invoke!(); }
+    use crate::invoke;
+    /// Call a block-local alias.
+    pub fn aliased() { use crate::invoke as run; fn check() { panic!("invalid"); } run!(); }
+    /// A local macro shadows the import.
+    pub fn shadow() { macro_rules! invoke { () => {} } fn check() { panic!("unused"); } invoke!(); }
+}"#;
+    assert_eq!(
+        rule_locations(source, "docs.missing-panics-section"),
+        [
+            (Some("imported".into()), Some(4)),
+            (Some("aliased".into()), Some(7))
+        ]
+    );
+}
+
 /// Each call sees the latest macro in its scope, even when the local function it calls is declared later.
 /// Leaving the nested module restores the outer definition.
 #[test]

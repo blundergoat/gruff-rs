@@ -1,6 +1,6 @@
 //! Exclude unused local functions and closures from the enclosing function's panic documentation check.
 //! A reference can be enough to keep a body in scope, for example when a function is passed as a callback.
-//! The check follows references through same-file macros without expanding them.
+//! A same-file macro can call a local function by name. Follow visible definitions and imports without expanding the macro.
 
 use super::*;
 use std::borrow::Cow;
@@ -13,57 +13,155 @@ pub(crate) fn panic_doc_source<'a>(
     references: &str,
     ast: &syn::File,
 ) -> Cow<'a, str> {
+    // A crate path can reach an export before its definition appears in the file.
+    let mut exports = MacroExports {
+        references,
+        definitions: Vec::new(),
+    };
+    if references.contains("macro_export") {
+        exports.visit_file(ast);
+    }
     let mut source = PanicDocSource {
         code: Cow::Borrowed(runtime),
         references,
+        exports: exports.definitions,
+        imports: Vec::new(),
+        module_depth: 0,
         macros: Vec::new(),
         macro_calls: Vec::new(),
         has_local_functions: false,
     };
+    source.import_macros(&ast.items);
     source.visit_file(ast);
     source.code
 }
 
+/// Collect exported macros before checking calls because a crate path can refer to a later definition.
+/// Each entry keeps the name and the masked body so strings and comments cannot make a local function look used.
+struct MacroExports<'a> {
+    references: &'a str,
+    definitions: Vec<(String, &'a str)>,
+}
+
+impl<'ast> Visit<'ast> for MacroExports<'_> {
+    /// Collect the masked body of an exported macro in `item`. Returns unit.
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if item
+            .attrs
+            .iter()
+            .any(|attr| attr.path().is_ident("macro_export"))
+        {
+            if let Some(definition) = macro_definition(item, self.references) {
+                self.definitions.push(definition);
+            }
+        }
+    }
+}
+
+/// Returns the name and masked body of a macro_rules definition in `item`, if its span maps to `references`.
+fn macro_definition<'a>(item: &syn::ItemMacro, references: &'a str) -> Option<(String, &'a str)> {
+    if !item.mac.path.is_ident("macro_rules") {
+        return None;
+    }
+    let range = item.mac.delimiter.span().join().byte_range();
+    Some((item.ident.as_ref()?.to_string(), references.get(range)?))
+}
+
 /// Keep a separate view for rustdoc because line checks still inspect unwraps inside unused closures.
 /// Blanking declarations in `code` preserves the parser's byte offsets. Name lookups in `references` still see constant initializers.
-/// Blocks and modules inherit visible macros. Only modules with `#[macro_use]` export their definitions on exit.
+/// Only modules with `#[macro_use]` extend textual scope on exit. Crate exports remain available separately.
 struct PanicDocSource<'a, 'b> {
     code: Cow<'a, str>,
     references: &'b str,
+    exports: Vec<(String, &'b str)>,
+    imports: Vec<(String, &'b str)>,
+    module_depth: usize,
     macros: Vec<(String, &'b str)>,
     // Each call keeps its source offset and the bodies reachable through the definitions visible there.
     macro_calls: Vec<(usize, &'b str)>,
     has_local_functions: bool,
 }
 
+impl PanicDocSource<'_, '_> {
+    /// Bind macro imports in `items` before visiting calls, including calls above the `use` declaration. Returns unit.
+    fn import_macros<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) {
+        if self.exports.is_empty() {
+            return;
+        }
+        for item in items {
+            if let Item::Use(import) = item {
+                self.import_tree(&import.tree, self.module_depth);
+            }
+        }
+    }
+
+    /// Follow named imports and aliases in `tree` from `depth` modules below the crate root. Returns unit.
+    /// In `use crate::invoke as run`, look up the body of `invoke` but match calls to `run!`.
+    fn import_tree(&mut self, tree: &syn::UseTree, depth: usize) {
+        use syn::UseTree;
+        let (name, binding) = match tree {
+            UseTree::Path(path) if path.ident == "crate" => return self.import_tree(&path.tree, 0),
+            UseTree::Path(path) if path.ident == "super" && depth > 0 => {
+                return self.import_tree(&path.tree, depth - 1);
+            }
+            UseTree::Group(group) => {
+                for member in &group.items {
+                    self.import_tree(member, depth);
+                }
+                return;
+            }
+            UseTree::Name(item) if depth == 0 => (&item.ident, &item.ident),
+            UseTree::Rename(item) if depth == 0 => (&item.ident, &item.rename),
+            _ => return,
+        };
+        if let Some((_, body)) = self.exports.iter().find(|(export, _)| name == export) {
+            self.imports.push((binding.to_string(), body));
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
     /// Remember a `macro_rules!` definition in `item` so a later invocation can refer to a local function. Returns unit.
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
-        if !item.mac.path.is_ident("macro_rules") {
+        if let Some(definition) = macro_definition(item, self.references) {
+            self.macros.push(definition);
+        } else {
             self.visit_macro(&item.mac);
-            return;
-        }
-        let range = item.mac.delimiter.span().join().byte_range();
-        if let (Some(name), Some(body)) = (&item.ident, self.references.get(range)) {
-            self.macros.push((name.to_string(), body));
         }
     }
 
     /// Resolve `call` before a later macro definition can shadow the one that runs here. Returns unit.
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
-        if !self.has_local_functions || self.macros.is_empty() {
+        if !self.has_local_functions || (self.macros.is_empty() && self.exports.is_empty()) {
             return;
         }
         let range = call.span().byte_range();
         let Some(code) = self.references.get(range.clone()) else {
             return;
         };
-        // Follow wrappers in the caller's scope. The newest definition wins and visiting each name once stops recursion.
+        // A bare call first sees the latest local definition, then imports. At the crate root it can also see exports directly.
+        // A qualified call bypasses local shadowing, so the same name can reach a different body.
+        let bare_root_exports = if self.module_depth == 0 {
+            self.exports.as_slice()
+        } else {
+            &[]
+        };
         let mut pending = vec![code];
+        // A wrapper can call another macro or itself. Follow each name once per lookup path to stop cycles.
         let mut visited = BTreeSet::new();
         while let Some(caller) = pending.pop() {
-            for (name, body) in self.macros.iter().rev() {
-                if invokes_macro(caller, name) && visited.insert(name) {
+            let bare = self
+                .macros
+                .iter()
+                .rev()
+                .chain(self.imports.iter().rev())
+                .chain(bare_root_exports)
+                .map(|def| (def, false));
+            let qualified = self.exports.iter().map(|def| (def, true));
+            for ((name, body), crate_path) in bare.chain(qualified) {
+                if invokes_macro(caller, name, crate_path, self.module_depth)
+                    && visited.insert((name, crate_path))
+                {
                     self.macro_calls.push((range.start, body));
                     pending.push(body);
                 }
@@ -74,7 +172,15 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
     /// Retain macros from `module` for following items only when it carries `macro_use`. Returns unit.
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let inherited = self.macros.len();
+        // A child module inherits visible macro_rules! definitions, but needs its own imports.
+        let outer_imports = std::mem::take(&mut self.imports);
+        self.module_depth += 1;
+        if let Some((_, items)) = &module.content {
+            self.import_macros(items);
+        }
         syn::visit::visit_item_mod(self, module);
+        self.module_depth -= 1;
+        self.imports = outer_imports;
         if !module
             .attrs
             .iter()
@@ -87,6 +193,11 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
     /// Visit `block` in source order before deciding which declarations to blank. A call can precede its local function. Returns unit.
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let inherited = self.macros.len();
+        let inherited_imports = self.imports.len();
+        self.import_macros(block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        }));
         let first_call = self.macro_calls.len();
         let outer_functions = self.has_local_functions;
         self.has_local_functions |= block
@@ -94,6 +205,7 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
             .iter()
             .any(|stmt| matches!(stmt, syn::Stmt::Item(Item::Fn(_))));
         syn::visit::visit_block(self, block);
+        self.imports.truncate(inherited_imports);
         self.macros.truncate(inherited);
         let calls = &self.macro_calls[first_call..];
         for (index, statement) in block.stmts.iter().enumerate() {
@@ -128,9 +240,38 @@ fn references_callable(code: &str, name: &str) -> bool {
     })
 }
 
-/// Returns whether masked `code` invokes the macro named `macro_name` with any Rust delimiter.
-fn invokes_macro(code: &str, macro_name: &str) -> bool {
+/// Returns whether the end of `path` names the crate root from `module_depth` inline modules below it.
+/// A wrapper may use `$crate`. A relative path needs one `super` per enclosing module.
+fn names_crate_root(path: &str, module_depth: usize) -> bool {
+    let mut path = path.trim_end();
+    let mut parents = 0;
+    while let Some(before) = path.strip_suffix("super") {
+        if !is_word_boundary_match(path.as_bytes(), before.len(), "super".len()) {
+            return false;
+        }
+        parents += 1;
+        let Some(prefix) = before.trim_end().strip_suffix("::") else {
+            return parents == module_depth;
+        };
+        path = prefix.trim_end();
+    }
+    let ends_with = |word: &str| {
+        path.strip_suffix(word)
+            .is_some_and(|before| is_word_boundary_match(path.as_bytes(), before.len(), word.len()))
+    };
+    (parents == 0 && ends_with("crate")) || (parents == module_depth && ends_with("self"))
+}
+
+/// Returns whether masked `code` invokes `macro_name` at `module_depth`.
+/// With `crate_path` require a path to the crate root, otherwise a bare name.
+fn invokes_macro(code: &str, macro_name: &str, crate_path: bool, module_depth: usize) -> bool {
     code.match_indices(macro_name).any(|(start, _)| {
+        let prefix = code[..start].trim_end().strip_suffix("::");
+        if crate_path != prefix.is_some()
+            || prefix.is_some_and(|path| !names_crate_root(path, module_depth))
+        {
+            return false;
+        }
         let suffix = code[start + macro_name.len()..].trim_start();
         is_word_boundary_match(code.as_bytes(), start, macro_name.len())
             && suffix

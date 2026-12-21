@@ -1,3 +1,6 @@
+//! Check how Git headers and hunks select files and lines before the analyser filters findings.
+//! Include complete changes with no added lines so the parser can distinguish them from truncated input.
+
 use super::*;
 
 #[test]
@@ -86,14 +89,38 @@ fn diff_patch_parser_requires_complete_metadata() {
     assert!(parse_unified_diff("diff --git broken\nnew file mode 100644\n").saw_incomplete_section);
 }
 
-/// When an index names only one blob, a missing hunk is valid for an empty blob or a binary patch.
+/// A missing hunk is valid for an empty addition or deletion only when the zero ID is on the absent side.
+/// A binary marker can also account for missing text. Returns unit.
 #[test]
 fn diff_patch_parser_checks_one_sided_blob_changes() {
+    for invalid in [
+        "deleted file mode 100644\nindex 473a0f4..0",
+        "new file mode 100644\nindex 0000000..e69de29 junk",
+        "new file mode 100644\nindex 0000000..e69de29 100649",
+        "new file mode 100644\ndeleted file mode 100644\nindex 0000000..e69de29",
+    ] {
+        let patch = format!("diff --git a/f b/f\n{invalid}");
+        assert!(
+            parse_unified_diff(&patch).saw_incomplete_section,
+            "{invalid}"
+        );
+    }
     for (mode, index) in [("new", "0000000..1234567"), ("deleted", "1234567..0000000")] {
         let patch = format!("diff --git a/f b/f\n{mode} file mode 100644\nindex {index}\n");
         assert!(parse_unified_diff(&patch).saw_incomplete_section);
+        let reversed = if mode == "new" {
+            "e69de29..0000000"
+        } else {
+            "0000000..e69de29"
+        };
+        for invalid in [reversed, "1234567..1234567"] {
+            assert!(parse_unified_diff(&patch.replace(index, invalid)).saw_incomplete_section);
+        }
         for empty in ["e69de29", "473a0f4"] {
             assert!(!parse_unified_diff(&patch.replace("1234567", empty)).saw_incomplete_section);
+            // A second index cannot supply the missing content promised by the first.
+            let repeated = format!("{patch}index {}\n", index.replace("1234567", empty));
+            assert!(parse_unified_diff(&repeated).saw_incomplete_section);
         }
         assert!(
             !parse_unified_diff(&format!("{patch}Binary files a/f and b/f differ\n"))
