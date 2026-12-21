@@ -196,7 +196,9 @@ impl HookArgs {
                     && !base.contains("..")
                     && !base.ends_with("^!")
                     && !base.ends_with("^@")
-                    && !base.ends_with("^-")
+                    && !base
+                        .trim_end_matches(|c: char| c.is_ascii_digit())
+                        .ends_with("^-")
             })
     }
 

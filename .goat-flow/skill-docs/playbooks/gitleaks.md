@@ -172,7 +172,7 @@ Before reporting:
 2. The state, mode, scope or history counts, scanner version and provenance are reported.
 3. Each `verified` or `refuted` lead cites an independent evidence anchor you reviewed this session. Every other lead stays `unresolved` with a clear request for the owner.
 4. Rotation comes first in every remediation, and history cleanup is left to the repository's owner.
-5. No secret, raw scanner output or matched text reached chat or disk.
+5. No secret, raw scanner output or matched text was posted to chat or written to a new report, log or other file. An existing import file stays in its original location.
 
 ## Related References
 

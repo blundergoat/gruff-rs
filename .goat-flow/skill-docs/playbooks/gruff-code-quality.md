@@ -253,7 +253,7 @@ Remaining:
 
 Before claiming gruff work is done:
 
-1. Show the fresh targeted gruff rerun for every touched cluster (never a historical report or hook summary alone) with comparable scope, `paths.analysedFiles`, clean `diagnostics`, and reconciled before/after rule and duplicate-preserving `stableIdentity` counts (removed and introduced).
+1. Show the fresh targeted gruff rerun for every touched cluster (never a historical report or hook summary alone) with comparable scope, clean `diagnostics` and reconciled rule and duplicate-preserving `stableIdentity` counts. Compare `paths.extensions.<port>.paths.scanned` before and after when available. Explain additions and removals even when `paths.analysedFiles` stays constant.
 2. Show compile/typecheck for the edited language.
 3. Show focused tests for behavior, fixture, or public-shape changes, replaying the original failing case for behaviour claims.
 4. Show lint/format if style or TS/JS changed.
@@ -267,7 +267,7 @@ Before claiming gruff work is done:
 
 ## Edit Hook Feedback
 
-Read the `gruff-code-quality` reply after each edit. Antigravity queues edits for the next `PreInvocation` under an active claim (2-minute lease; interrupted claims recover next call, or emit `incomplete-edit-queue` if damaged). Paths expire after 10 minutes with a 24-hour owner-only `expired-edit-queue` notice. If missing/incomplete, run Gruff directly; hook summaries never replace reruns.
+Read the `gruff-code-quality` reply after each edit. Antigravity queues paths for the next `PreInvocation`. Recovery checks the current contents after an interrupted claim is released or its two-minute lease expires. Paths expire after ten minutes with a 24-hour owner-only `expired-edit-queue` notice. Before downgrading, drain pending claims with the current hooks. Older versions can miss them. If feedback is missing or incomplete, including edits over the batch limit, rerun Gruff directly.
 
 | Result | Meaning | Action |
 |---|---|---|

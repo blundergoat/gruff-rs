@@ -325,6 +325,40 @@ fn partial_staged_rename_checks_destination_within_scope() {
         .contains("src/new.rs"));
 }
 
+/// Pinning HEAD must preserve the index selection and its overlap check.
+#[test]
+fn pinned_staged_hook_checks_only_the_index() {
+    let dir = tempdir().expect("tempdir");
+    stage_lib_change(dir.path());
+    let selection = |base: &str| {
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from(".")],
+            diff: Some(DiffSelection::GitFiles {
+                mode: "staged".into(),
+                commit: Some(base.into()),
+            }),
+            ..full_file_options()
+        };
+        crate::changed_region::resolve_diff_filter(dir.path(), &options, &[])
+    };
+    fs::write(dir.path().join("src/other.rs"), "fn other() {}\n").unwrap();
+    let filter = selection("HEAD").unwrap().unwrap();
+    assert_eq!(
+        filter.patch.changed_files(),
+        std::collections::BTreeSet::from(["src/lib.rs".to_string()])
+    );
+    fs::write(dir.path().join("src/lib.rs"), "fn later() {}\n").unwrap();
+    assert!(selection("HEAD")
+        .err()
+        .unwrap()
+        .contains("src/lib.rs also has unstaged edits"));
+
+    // The index tree differs from HEAD. Neither Git call may fall back to HEAD when given that tree.
+    let tree = crate::changed_region::git_output(dir.path(), &["write-tree".into()]).unwrap();
+    let identical = selection(tree.trim()).unwrap().unwrap();
+    assert!(identical.patch.changed_files().is_empty());
+}
+
 /// An unstaged edit to a file that is not staged leaves the staged diff usable.
 #[test]
 pub(crate) fn staged_diff_allows_an_unstaged_edit_in_another_file() {

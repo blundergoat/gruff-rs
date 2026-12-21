@@ -590,6 +590,14 @@ fn analyse_in_project(
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
     );
+    // Siblings can fill a gap introduced by the diff, but an earlier operand can hide a production owner.
+    if discovery.test_module_parents.is_some()
+        && !coverage
+            .discoverable_rust_files
+            .is_subset(&pre_diff_rust_paths)
+    {
+        discovery.test_module_parents = None;
+    }
     let inputs = collect_report_inputs(
         project_root,
         options,

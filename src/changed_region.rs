@@ -312,6 +312,9 @@ fn hook_git_patch(
     commit: Option<&str>,
 ) -> Result<DiffPatchLineMap, String> {
     match commit {
+        Some(base) if mode == "staged" => {
+            read_git_diff(project_root, paths, GitComparison::Staged(Some(base)))
+        }
         Some(base) if mode == "working-tree" => {
             read_git_diff(project_root, paths, GitComparison::WorkingTree(base))
         }
@@ -334,7 +337,7 @@ pub(crate) fn git_diff_patch(
 ) -> Result<DiffPatchLineMap, String> {
     let comparison = match mode {
         "working-tree" => GitComparison::WorkingTree("HEAD"),
-        "staged" => GitComparison::Staged,
+        "staged" => GitComparison::Staged(None),
         "unstaged" => GitComparison::Unstaged,
         base => GitComparison::Ref(base),
     };
@@ -346,7 +349,7 @@ pub(crate) fn git_diff_patch(
 enum GitComparison<'a> {
     WorkingTree(&'a str),
     Ref(&'a str),
-    Staged,
+    Staged(Option<&'a str>),
     Unstaged,
 }
 
@@ -371,7 +374,12 @@ fn read_git_diff(
         "--unified=0",
     ];
     match comparison {
-        GitComparison::Staged => diff_arguments.push("--cached"),
+        GitComparison::Staged(base) => {
+            diff_arguments.push("--cached");
+            if let Some(commit) = base {
+                diff_arguments.extend(["--end-of-options", commit]);
+            }
+        }
         GitComparison::Unstaged => {}
         GitComparison::WorkingTree(base) | GitComparison::Ref(base) => {
             if base.starts_with('-') {
@@ -387,8 +395,8 @@ fn read_git_diff(
     let mut parsed = parse_unified_diff(&patch);
     // Analysis reads files from disk, so a staged file with later unstaged edits would be scanned on lines the staged ranges do not describe.
     // Refuse such files by name instead of reporting a falsely clean result.
-    if matches!(comparison, GitComparison::Staged) {
-        refuse_unstaged_edits(project_root, paths)?;
+    if let GitComparison::Staged(base) = comparison {
+        refuse_unstaged_edits(project_root, paths, base)?;
     }
     // `git diff HEAD` omits untracked files, so working-tree scans include each one as a whole-file change.
     if matches!(comparison, GitComparison::WorkingTree(_)) {
@@ -400,14 +408,18 @@ fn read_git_diff(
     Ok(parsed)
 }
 
-/// Refuse a staged diff when any staged file also differs between the index and the working tree.
+/// Refuse a staged diff when a file staged against the same optional `base` also differs on disk.
 /// An unstaged edit to a file that is not staged blocks nothing.
 ///
 /// `project_root` is the repository Git runs in, and `paths` scopes both name lists to the requested operands.
 /// Returns `Ok(())` when no staged file has unstaged edits.
 /// An `Err` carries Git's failure, or names each staged file that also has unstaged edits.
 /// Returns unit on success.
-fn refuse_unstaged_edits(project_root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+fn refuse_unstaged_edits(
+    project_root: &Path,
+    paths: &[PathBuf],
+    base: Option<&str>,
+) -> Result<(), String> {
     // Without `--cached`, `git diff` lists the files whose working-tree copy differs from the index; `-z` keeps unusual names unquoted.
     let mut arguments = vec![
         "diff",
@@ -421,6 +433,9 @@ fn refuse_unstaged_edits(project_root: &Path, paths: &[PathBuf]) -> Result<(), S
     let unstaged = git_output_bytes(project_root, &git_args_with_paths(&arguments, paths))?;
     // Name-only output includes mode changes and rename destinations that have no patch hunks.
     arguments.push("--cached");
+    if let Some(commit) = base {
+        arguments.extend(["--end-of-options", commit]);
+    }
     let staged = git_output_bytes(project_root, &git_args_with_paths(&arguments, paths))?;
     let staged_files = staged.split(|byte| *byte == 0).collect::<BTreeSet<_>>();
     let diverged = unstaged

@@ -67,7 +67,18 @@ function buildExecutionSettings(invocation, ready) {
 /** Start one validated evaluator within the original deadline and return its translated status. */
 async function executeHook(invocation, ready, script) {
     const { root, mode, hookIdentifier } = invocation;
+    let delivery;
+    if (invocation.gruffContext?.phase === "pre-invocation" && ready.providerAdapterRuntime) {
+        const { prepareClaimDelivery } = await import("./gruff/antigravity.mjs");
+        delivery = prepareClaimDelivery(root, invocation.gruffContext.acceptedInput);
+    }
+    // Include delivery preparation in the original deadline and never inherit another launcher's batch ID.
     const settings = buildExecutionSettings(invocation, ready);
+    delete settings.environment.GOAT_FLOW_GRUFF_DELIVERY_ID;
+    if (delivery) {
+        settings.environment.GOAT_FLOW_GRUFF_DELIVERY_ID = delivery.id;
+        settings.invocationContext = { ...invocation.gruffContext, completeClaim: delivery.completeClaim };
+    }
     if (settings.timeout <= 0)
         return reportStartupFailure(invocation, "hook exceeded its deadline before the scanner could start", "execution-timeout");
     const execution = await runNativeHookProcessUntilDeadline(script, root, settings.environment, settings.timeout, process.platform, {

@@ -262,13 +262,14 @@ function namedPathStatus(root, path) {
  * Find the default project for requests without a more specific owner.
  * Spawns a Git root query from the hook's working directory.
  *
+ * @param cwd - the working directory used to launch the evaluator
  * @returns Git's absolute checkout root, or the working directory if the query yields no root
  */
-export function entryRoot() {
-    const result = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
+export function entryRoot(cwd = process.cwd()) {
+    const result = git(cwd, ["rev-parse", "--show-toplevel"]);
     return result.status === 0 && result.stdout.trim()
         ? resolve(result.stdout.trim())
-        : process.cwd();
+        : resolve(cwd);
 }
 /**
  * Find which goat-flow installation controls the edited file.

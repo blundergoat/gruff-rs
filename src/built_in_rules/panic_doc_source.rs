@@ -26,6 +26,7 @@ pub(crate) fn panic_doc_source<'a>(
         references,
         exports: exports.definitions,
         imports: Vec::new(),
+        root_exports_visible: true,
         module_depth: 0,
         macros: Vec::new(),
         macro_calls: Vec::new(),
@@ -75,6 +76,7 @@ struct PanicDocSource<'a, 'b> {
     references: &'b str,
     exports: Vec<(String, &'b str)>,
     imports: Vec<(String, &'b str)>,
+    root_exports_visible: bool,
     module_depth: usize,
     macros: Vec<(String, &'b str)>,
     // Each call keeps its source offset and the bodies reachable through the definitions visible there.
@@ -95,7 +97,7 @@ impl PanicDocSource<'_, '_> {
         }
     }
 
-    /// Follow named imports and aliases in `tree` from `depth` modules below the crate root. Returns unit.
+    /// Follow crate-root globs, named imports and aliases in `tree` from `depth` modules below the crate root. Returns unit.
     /// In `use crate::invoke as run`, look up the body of `invoke` but match calls to `run!`.
     fn import_tree(&mut self, tree: &syn::UseTree, depth: usize) {
         use syn::UseTree;
@@ -108,6 +110,11 @@ impl PanicDocSource<'_, '_> {
                 for member in &group.items {
                     self.import_tree(member, depth);
                 }
+                return;
+            }
+            UseTree::Glob(_) if depth == 0 => {
+                // Globs have lower priority than explicit imports, regardless of declaration order.
+                self.root_exports_visible = true;
                 return;
             }
             UseTree::Name(item) if depth == 0 => (&item.ident, &item.ident),
@@ -139,9 +146,9 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
         let Some(code) = self.references.get(range.clone()) else {
             return;
         };
-        // A bare call first sees the latest local definition, then imports. At the crate root it can also see exports directly.
+        // A bare call first sees the latest local definition, then imports. Root exports are visible directly or through a glob.
         // A qualified call bypasses local shadowing, so the same name can reach a different body.
-        let bare_root_exports = if self.module_depth == 0 {
+        let bare_root_exports = if self.root_exports_visible {
             self.exports.as_slice()
         } else {
             &[]
@@ -174,6 +181,7 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
         let inherited = self.macros.len();
         // A child module inherits visible macro_rules! definitions, but needs its own imports.
         let outer_imports = std::mem::take(&mut self.imports);
+        let outer_exports = std::mem::take(&mut self.root_exports_visible);
         self.module_depth += 1;
         if let Some((_, items)) = &module.content {
             self.import_macros(items);
@@ -181,6 +189,7 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
         syn::visit::visit_item_mod(self, module);
         self.module_depth -= 1;
         self.imports = outer_imports;
+        self.root_exports_visible = outer_exports;
         if !module
             .attrs
             .iter()
@@ -194,6 +203,7 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let inherited = self.macros.len();
         let inherited_imports = self.imports.len();
+        let inherited_exports = self.root_exports_visible;
         self.import_macros(block.stmts.iter().filter_map(|stmt| match stmt {
             syn::Stmt::Item(item) => Some(item),
             _ => None,
@@ -206,6 +216,7 @@ impl<'ast> Visit<'ast> for PanicDocSource<'_, '_> {
             .any(|stmt| matches!(stmt, syn::Stmt::Item(Item::Fn(_))));
         syn::visit::visit_block(self, block);
         self.imports.truncate(inherited_imports);
+        self.root_exports_visible = inherited_exports;
         self.macros.truncate(inherited);
         let calls = &self.macro_calls[first_call..];
         for (index, statement) in block.stmts.iter().enumerate() {

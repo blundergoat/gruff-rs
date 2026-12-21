@@ -327,6 +327,28 @@ fn hook_diff_checks_path_overrides_before_exempting_tests() {
         .any(|row| row["ruleId"] == "waste.unwrap-expect"));
 }
 
+/// An operand can exclude a production owner outside the directory containing tests.rs.
+#[test]
+fn hook_diff_keeps_unwraps_when_the_original_selection_is_partial() {
+    let project = unwrap_project();
+    let root = project.path();
+    fs::create_dir(root.join("src/a")).unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod a;\n#[path = \"a/tests.rs\"] pub mod production;\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/a/mod.rs"), "#[cfg(test)] mod tests;\n").unwrap();
+    let child = root.join("src/a/tests.rs");
+    fs::write(&child, "fn helper() {}\n").unwrap();
+    commit_all(root);
+    fs::write(child, "fn helper(v: Option<u8>) { v.unwrap(); }\n").unwrap();
+    let output = run(root, "hook src/a --diff HEAD --diff-git-unsafe --no-config");
+    assert!(rows(&output, "findings")
+        .iter()
+        .any(|row| { row["ruleId"] == "waste.unwrap-expect" && row["file"] == "src/a/tests.rs" }));
+}
+
 /// Switching a module from test-only to production makes its existing unwrap new to a directory scan.
 /// A caller naming the file explicitly already saw that warning in the base.
 #[test]
@@ -424,7 +446,15 @@ fn hook_size_comparison_refuses_ambiguous_remote_head() {
 #[test]
 fn hook_size_comparison_rejects_ranges_before_lookup() {
     let project = unwrap_project();
-    for range in ["HEAD~1..HEAD", "HEAD...topic", "HEAD^!", "HEAD^@", "HEAD^-"] {
+    for range in [
+        "HEAD~1..HEAD",
+        "HEAD...topic",
+        "HEAD^!",
+        "HEAD^@",
+        "HEAD^-",
+        "HEAD^-1",
+        "HEAD^-12",
+    ] {
         let result = run(
             project.path(),
             &format!("hook . --diff {range} --diff-git-unsafe --no-config --report-size-crossings"),

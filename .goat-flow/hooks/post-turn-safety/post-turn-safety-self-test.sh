@@ -207,6 +207,8 @@ init_staged_oversized_repo "$WORK_DIR/staged-oversized-deleted" deleted
 # The limited scanner checks both binaries for embedded tokens.
 init_binary_change_repo "$WORK_DIR/binary-change" "payload"
 init_binary_change_repo "$WORK_DIR/binary-hazard" "$HAZARD_TOKEN"
+# Only the staged copy carries the hazard, so a working-copy scan alone cannot satisfy the assertion.
+printf '\000\001\002\003payload\000\007' >"$WORK_DIR/binary-hazard/asset.bin"
 
 run_hook_in "$WORK_DIR/no-git"
 expect_hook_status 2 "unavailable scan"

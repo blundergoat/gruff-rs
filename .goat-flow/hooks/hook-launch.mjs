@@ -392,7 +392,7 @@ function endAntigravityStop(reason) {
     return 0;
 }
 /** Write one translated provider reply and return its host status, preserving unresolved Antigravity Stop results when continuation is suppressed. */
-function writeDeliveredHookOutput(delivery, context = null) {
+function writeDeliveredHookOutput(delivery, context = null, completeClaim = null) {
     // A completed binary check already carries an allow reply and its only warning on stderr.
     // Only a requested continuation needs the cancellation, error or retry-limit explanation.
     if (delivery.stderr.length > 0)
@@ -406,6 +406,22 @@ function writeDeliveredHookOutput(delivery, context = null) {
                 : header;
             return endAntigravityStop(detail);
         }
+    }
+    if (completeClaim) {
+        // Do not retire a deferred check if the adapter rejected the result or the provider pipe broke.
+        return new Promise((resolve, reject) => {
+            process.stdout.write(delivery.stdout, (error) => {
+                if (error)
+                    return reject(error);
+                try {
+                    completeClaim();
+                }
+                catch {
+                    process.stderr.write("gruff-code-quality: could not finalize the delivered batch. Check queue permissions.\n");
+                }
+                resolve(delivery.exitCode);
+            });
+        });
     }
     if (delivery.stdout.length > 0)
         process.stdout.write(delivery.stdout);
@@ -607,7 +623,7 @@ export async function renderNativeHookExecutionResult(mode, adapter, contract, e
     if (adapter !== null) {
         const delivery = adapter.prepareProviderHookResultDelivery(execution, contract, stopContext);
         if (delivery.state === "delivered")
-            return writeDeliveredHookOutput(delivery, stopContext);
+            return writeDeliveredHookOutput(delivery, stopContext, invocationContext?.completeClaim);
         return reportNativeLauncherUnavailable(mode, adapter, contract, hookIdentifier, {
             unavailableReasonCode: "adapter-delivery-failed",
             userFacingReason: delivery.reason,

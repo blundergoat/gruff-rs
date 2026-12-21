@@ -519,7 +519,7 @@ pub(crate) fn diff_base_stable_identities(
 }
 
 /// Resolve a ref once so file selection and the prior scan use the same commit even if the branch moves.
-/// Staged and unstaged selections use Git's index directly and skip this step.
+/// Staged selections compare the index with the pinned HEAD. Unstaged selections compare disk with the index.
 ///
 /// Run Git under `project_root`. Store the commit in `args` for replay and in `options` alongside the original selection mode.
 /// Returns unit on success or an error if the requested commit cannot be pinned.
@@ -535,7 +535,7 @@ fn pin_hook_commit(
     else {
         return Ok(());
     };
-    if matches!(mode.as_str(), "staged" | "unstaged") {
+    if mode == "unstaged" {
         return Ok(());
     }
     let base = hook_diff_base_ref(mode);

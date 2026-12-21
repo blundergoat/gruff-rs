@@ -185,12 +185,25 @@ pub mod child {
     pub fn aliased() { use crate::invoke as run; fn check() { panic!("invalid"); } run!(); }
     /// A local macro shadows the import.
     pub fn shadow() { macro_rules! invoke { () => {} } fn check() { panic!("unused"); } invoke!(); }
+}
+pub mod glob {
+    use crate::*;
+    /// Call the exported macro through a glob.
+    pub fn order() { fn check() { panic!("invalid"); } invoke!(); }
+    /// A local macro still takes precedence.
+    pub fn shadow() { macro_rules! invoke { () => {} } fn check() { panic!("unused"); } invoke!(); }
+    /// An explicit alias takes precedence over a later glob.
+    pub fn alias() { use crate::noop as invoke; use crate::*; fn check() { panic!("unused"); } invoke!(); }
+}
+mod other {
+    #[macro_export] macro_rules! noop { () => { () }; }
 }"#;
     assert_eq!(
         rule_locations(source, "docs.missing-panics-section"),
         [
             (Some("imported".into()), Some(4)),
-            (Some("aliased".into()), Some(7))
+            (Some("aliased".into()), Some(7)),
+            (Some("order".into()), Some(14)),
         ]
     );
 }
