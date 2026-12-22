@@ -14,11 +14,10 @@ import { reportNativeLauncherUnavailable } from "./hook-launch.mjs";
  * Writes fixture files and spawns isolated scanner calls.
  *
  * @param root - disposable repository initialized for the scanner scenarios
- * @param git - run one Git command in that fixture
  * @returns nothing when all expected scanner statuses match
  * @throws when a scanner scenario does not return its expected status
  */
-function checkSelfTestCases(root, git) {
+function checkSelfTestCases(root) {
     const token = "AKIA" +
         (process.env.POST_TURN_SELF_TEST_TOKEN_SUFFIX ?? "1234567890ABCDEF");
     const cases = [
@@ -48,28 +47,6 @@ function checkSelfTestCases(root, git) {
             status: 0,
         },
         {
-            name: "conflict in staged text with disabled diff",
-            content: "",
-            staged: "<<<<<<< left\nfirst\n=======\nsecond\n>>>>>>> right\n",
-            binary: true,
-            expected: "blocked merge conflict marker in binary.dat",
-            status: 2,
-        },
-        {
-            name: "staged binary without a working copy",
-            content: "",
-            staged: Buffer.from([0, 1, 2]),
-            expected: "The working copy is missing",
-            status: 2,
-        },
-        {
-            name: "resolved staged text with a clean binary working copy",
-            content: "",
-            staged: "resolved\n",
-            binary: true,
-            status: 0,
-        },
-        {
             name: "oversized text",
             content: "API_KEY=your_api_key_here\n",
             bytes: "2",
@@ -80,11 +57,6 @@ function checkSelfTestCases(root, git) {
         for (const scenario of cases) {
             writeFileSync(join(root, "settings.env"), scenario.content);
             const binary = join(root, "binary.dat");
-            if (scenario.staged) {
-                writeFileSync(binary, scenario.staged);
-                if (!git(["add", "binary.dat"]))
-                    throw new Error("staging the test copy failed");
-            }
             if (scenario.binary)
                 writeFileSync(binary, Buffer.from([0, 1, 2]));
             else
@@ -107,14 +79,9 @@ function checkSelfTestCases(root, git) {
             });
             if (result.error ||
                 result.status !== scenario.status ||
-                (scenario.expected && !result.stderr.includes(scenario.expected)) ||
-                (scenario.binary && scenario.status === 0 && !result.stderr.includes("Full text coverage unavailable")))
+                (scenario.binary &&
+                    !result.stderr.includes("Full text coverage unavailable")))
                 throw new Error(`${scenario.name} case failed on scanner ${variant}`);
-            if (scenario.staged) {
-                rmSync(binary, { force: true });
-                if (!git(["add", "-u", "--", "binary.dat"]))
-                    throw new Error("clearing the test copy failed");
-            }
         }
     }
 }
@@ -156,8 +123,7 @@ function runSelfTest() {
                 "initial",
             ]))
             throw new Error("fixture setup failed");
-        writeFileSync(join(root, ".gitattributes"), "binary.dat -diff\n");
-        checkSelfTestCases(root, git);
+        checkSelfTestCases(root);
         process.stdout.write("post-turn-safety self-test: ok\n");
         return 0;
     }

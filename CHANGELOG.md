@@ -13,6 +13,8 @@
 
 ### Changed
 
+- **BREAKING:** `hook --diff` with a ref, `staged` or `unstaged` no longer checks untracked files, so a hook that failed on a new untracked file can now pass. Use `--diff working-tree` to include them.
+- **BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:`, contains a literal backslash on POSIX, or is not valid UTF-8. Rename the file, because reports cannot identify it reliably. Diff scans check only the changed files.
 - `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
 - Valid empty stdin patches now exit `0` with `analysedFiles: 0` and zero diagnostics, and valid quiet or zero-match diff runs no longer emit unconditional `patch-filter` or `partial-context-rule-suppressed` diagnostics under `--fail-on-diagnostics`.
 - YAML parsing limits alias expansion and omits source excerpts from errors. Scans still use the last value of a repeated config key. Remove duplicate keys before running `migrate-config`, which rejects ambiguous settings.

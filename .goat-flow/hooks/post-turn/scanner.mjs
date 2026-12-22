@@ -6,10 +6,11 @@
  * Scan tracked edits, staged changes and new files Git would include. Report likely secrets and unresolved merge conflicts by path.
  * Completed binary checks can end the turn with a warning when only full-text coverage is missing.
  */
+import { spawnSync } from "node:child_process";
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, } from "node:fs";
 import { credentialAssignmentFamilies } from "./assignments.mjs";
 import { binaryCheckWarning, recordBinaryChecks, recordPostTurnResultFinding, } from "./context.mjs";
-import { clearStopReentryState, finishInfrastructureFailure, readBinaryBlocks, readStagedBlob, remainingScanMs, runScanGit, stagedBlobIds, } from "./recovery.mjs";
+import { clearStopReentryState, finishInfrastructureFailure, readBinaryBlocks, readStagedBlob, stagedBlobIds, } from "./recovery.mjs";
 // Limit the number of paths per Git command to reduce command-line length on Windows.
 const CHUNK_SIZE = 64;
 // An oversized Git response leaves coverage incomplete instead of exhausting hook memory.
@@ -101,25 +102,26 @@ function markCoverageGap(state, path, message) {
         detail,
     });
 }
-// A timed-out query has no usable result, even if Git returned successful output.
-function markTimeout(state) {
-    const reason = `Scan budget ${state.maxSeconds}s exceeded. Retry the scan or raise GOAT_FLOW_POST_TURN_SAFETY_MAX_SECONDS.`;
-    markScanIncomplete(state, "budget", reason);
-    return null;
+// Report whether the user's configured scan time has run out, without changing the scan result.
+function isBudgetSpent(state) {
+    const elapsedSeconds = Math.floor((performance.now() - state.context.startedAt) / 1000);
+    return elapsedSeconds >= state.maxSeconds;
 }
-// Stop work on expiry without replacing an earlier failure.
+// Stop scanning when the user's time limit or a prior failure makes the result incomplete.
 function budgetCheck(state) {
-    if (!state.isBailed && remainingScanMs(state) <= 0)
-        markTimeout(state);
+    // Reaching the configured limit leaves some user changes unverified.
+    if (!state.isBailed && isBudgetSpent(state))
+        markScanIncomplete(state, "budget", `budget ${state.maxSeconds}s exceeded`);
     return !state.isBailed;
 }
 /**
  * Starts Git with a bounded output buffer and returns null after recording any failure that stopped the scan.
  */
 function runGit(state, args, failureReason) {
-    const result = runScanGit(state, args, { maxBuffer: GIT_OUTPUT_LIMIT_BYTES });
-    if (!result)
-        return markTimeout(state);
+    const result = spawnSync("git", args, {
+        maxBuffer: GIT_OUTPUT_LIMIT_BYTES,
+        windowsHide: true,
+    });
     // A failed Git command or an oversized reply leaves coverage incomplete even when no paths were returned.
     if (result.error || result.status !== 0) {
         markScanIncomplete(state, "command", failureReason);
@@ -420,11 +422,13 @@ function consumeDiffHeader(state, section, line) {
     const destination = diffDestination(line);
     // A deleted file has no added content for the safety scanner to inspect.
     section.isScanningFile = destination !== null;
+    // Consume the deletion header without adding a scanned file to the progress count.
     if (destination === null)
         return true;
     section.path = destination;
     section.isConfigFile = isEnvAssignmentFile(destination);
     resetMergeConflictScan(state, destination);
+    state.diffFilesDone += 1;
     return true;
 }
 // Choose checks for a diff line. A null result skips ordinary text with no detector match.
@@ -585,11 +589,12 @@ function createScanState(context) {
         conflictPath: "",
         conflictState: 0,
         isBailed: false,
+        pendingFiles: 0,
         incompleteKind: "",
         incompleteReason: "",
         binaryPaths: new Set(),
-        stagedOnly: new Set(),
         coverageGaps: new Map(),
+        diffFilesDone: 0,
         fileClasses: new Map(),
         fileSizes: new Map(),
     };
@@ -602,14 +607,23 @@ function scanTrackedChanges(state, worktreePaths, hasHead) {
         // With a baseline, Git supplies the changes. Before the first commit each file needs a full-content check.
         if (hasHead || admitWholeFile(state, path, "unborn worktree"))
             scanned.add(path);
-    // Avoid starting a scan that has already timed out.
+    // Keep the selected paths for accounting, but avoid starting a scan that has already timed out.
     if (!budgetCheck(state))
         return scanned;
     // Compare against the last commit so a large existing file only needs its added lines checked.
-    if (hasHead)
+    if (hasHead) {
+        state.diffFilesDone = 0;
         runDiffBatch(state, "worktree", [...scanned]);
-    else
+        state.pendingFiles -= state.isBailed
+            ? state.diffFilesDone
+            : worktreePaths.length;
+    }
+    else {
         scanContentFiles(state, [...scanned]);
+        // Completion accounting advances only after the unborn full-content scan finishes.
+        if (!state.isBailed)
+            state.pendingFiles -= worktreePaths.length;
+    }
     return scanned;
 }
 // Skip staged content only when it matches worktree content already scanned, so no finding is lost.
@@ -625,17 +639,17 @@ function scanStagedChanges(state, cachedPaths, scanned, hasHead) {
     if (hasBailed(state))
         return;
     const candidates = cachedPaths.filter((path) => !hasHead || dirtyVsIndex.has(path) || !scanned.has(path));
-    // A staged replacement may leave the original HEAD text on disk. A missing file still blocks Stop.
-    if (hasHead)
-        state.stagedOnly = new Set(candidates.filter((path) => !scanned.has(path)));
+    state.diffFilesDone = 0;
     runDiffBatch(state, "cached", candidates);
+    state.pendingFiles -= hasBailed(state)
+        ? state.diffFilesDone
+        : cachedPaths.length;
 }
 // Print the incomplete-scan explanations the user needs before the final decision.
 function reportIncompleteScan(state) {
-    // Overlapping staged and working paths make a partial inventory unreliable as a file count.
-    if (state.isBailed && state.incompleteKind === "budget") {
-        process.stderr.write(`post-turn-safety: scan incomplete. ${state.incompleteReason}\n`);
-    }
+    // Budget failures name unscanned files; command failures name the failed operation.
+    if (state.isBailed && state.incompleteKind === "budget")
+        process.stderr.write(`post-turn-safety: scan incomplete, ${Math.max(state.pendingFiles, 1)} file(s) unscanned (budget ${state.maxSeconds}s exceeded; raise GOAT_FLOW_POST_TURN_SAFETY_MAX_SECONDS to scan more).\n`);
     // For a failed tool call, tell the operator which step stopped the scan.
     else if (state.isBailed)
         process.stderr.write(`post-turn-safety: scan incomplete (${state.incompleteReason}).\n`);
@@ -837,14 +851,9 @@ function utf16Views(bytes, offset, previousByte, end) {
  *
  * @param state - scan state that records findings and the time budget
  * @param path - repository path named in any finding the user sees
- * @param checkText - apply the text checks too if the copy contains no NUL byte
- * @returns feed and finish steps that report false for an incomplete check
+ * @returns feed and finish steps that report false when the time budget ran out
  */
-function createBinaryTextScan(state, path, checkText = false) {
-    // Git can suppress text hunks. Retain at most the configured text budget until a NUL proves this copy is binary.
-    let text = "";
-    let isText = checkText;
-    let textBytes = 0;
+function createBinaryTextScan(state, path) {
     const raw = emptyBinaryTextView();
     const even = emptyBinaryTextView();
     const odd = emptyBinaryTextView();
@@ -873,14 +882,6 @@ function createBinaryTextScan(state, path, checkText = false) {
          * @returns true while the scan remains within its time budget
          */
         feed(bytes) {
-            if (isText) {
-                textBytes += bytes.length;
-                isText = !bytes.includes(0);
-                if (!isText || textBytes > state.maxFileBytes)
-                    text = "";
-                else
-                    text += bytes.toString("latin1");
-            }
             // The first chunk starts the file, so its leading bytes tell whether this is a compiled program.
             if (isFirstChunk) {
                 isFirstChunk = false;
@@ -900,19 +901,6 @@ function createBinaryTextScan(state, path, checkText = false) {
          * @returns false when the budget prevents the final text from being checked
          */
         finish() {
-            if (isText) {
-                if (textBytes > state.maxFileBytes) {
-                    markCoverageGap(state, path, "oversized text with no Git text diff");
-                    return false;
-                }
-                resetMergeConflictScan(state, path);
-                for (const line of text.split("\n")) {
-                    if (!budgetCheck(state))
-                        return false;
-                    scanLine(state, path, line);
-                }
-                return true;
-            }
             // The held last byte of the file has no byte after it, so it is judged here.
             if (!scanUtf16(heldBytes, true))
                 return false;
@@ -939,20 +927,16 @@ function createBinaryTextScan(state, path, checkText = false) {
 async function scanStagedBlob(state, path, blob) {
     if (!budgetCheck(state))
         return false;
-    const scan = createBinaryTextScan(state, path, true);
+    const scan = createBinaryTextScan(state, path);
     try {
-        const complete = await readStagedBlob(state, blob, (bytes) => budgetCheck(state) && scan.feed(bytes));
-        if (complete === "timeout")
-            markTimeout(state);
+        const complete = await readStagedBlob(state.context, state.maxSeconds, blob, (bytes) => budgetCheck(state) && scan.feed(bytes));
         if (!budgetCheck(state))
             return false;
         if (complete)
             return scan.finish();
     }
     catch {
-        // A broken pipe or an unavailable private directory can also consume the last of the budget.
-        if (!budgetCheck(state))
-            return false;
+        // A broken pipe or an unavailable private directory leaves the same coverage gap as a failed Git command.
     }
     markScanIncomplete(state, "command", "Git binary blob read failed");
     return false;
@@ -980,12 +964,12 @@ function scanWorkingBinary(state, path) {
             // If an editor replaced the file while it was opening, the scan cannot certify the original version.
             if (!isSameBinaryFile(before, fstatSync(descriptor)))
                 return null;
-            const scan = createBinaryTextScan(state, path, state.stagedOnly.has(path));
+            const scan = createBinaryTextScan(state, path);
             const result = readBinaryBlocks(descriptor, (bytes) => budgetCheck(state) && scan.feed(bytes));
             if (!result || !scan.finish())
                 return null;
-            // A staged-only change can leave unchanged text on disk. Its text checks ran above.
-            return result.total === before.size && (result.hasNulByte || state.stagedOnly.has(path)) ? before : null;
+            // Git also reports suppressed text diffs as binary. Only a real NUL byte qualifies.
+            return result.total === before.size && result.hasNulByte ? before : null;
         }
         finally {
             closeSync(descriptor);
@@ -1025,26 +1009,16 @@ async function scanBinaryCopies(state, path, blob) {
 async function checkBinaryFiles(state) {
     const paths = [...state.binaryPaths];
     const batches = chunksOf(paths);
-    // Either lookup can exhaust the budget. Keep that separate from an unreadable index.
-    const lookup = (step) => {
-        const ids = stagedBlobIds(state, batches, GIT_OUTPUT_LIMIT_BYTES);
-        if (ids === "timeout")
-            return markTimeout(state);
-        if (ids === null) {
-            const reason = `could not ${step} staged binary files`;
-            markCoverageGap(state, "project", reason);
-        }
-        return ids;
-    };
-    const blobs = lookup("identify");
-    if (blobs === null)
+    const blobs = stagedBlobIds(batches, GIT_OUTPUT_LIMIT_BYTES);
+    // If Git cannot identify staged versions, the user cannot rely on a check of working files alone.
+    if (blobs === null) {
+        markCoverageGap(state, "project", "could not identify staged binary files");
         return;
+    }
     const checked = [];
     // Check each distinct path against both the working file and any staged version.
     for (const path of paths) {
         const before = await scanBinaryCopies(state, path, blobs.get(path));
-        if (state.incompleteKind === "budget")
-            return;
         if (typeof before === "string") {
             markCoverageGap(state, path, before);
             return;
@@ -1052,9 +1026,12 @@ async function checkBinaryFiles(state) {
         checked.push({ path, before });
     }
     // Confirm both views at the end, including files read early in a long batch.
-    const current = lookup("verify");
-    if (current === null)
+    const current = stagedBlobIds(batches, GIT_OUTPUT_LIMIT_BYTES);
+    // A second Git lookup must confirm which versions are still staged before any coverage is reported.
+    if (current === null) {
+        markCoverageGap(state, "project", "could not verify staged binary files");
         return;
+    }
     const unstable = checked.find(({ path, before }) => current.get(path) !== blobs.get(path) ||
         !workingBinaryIsStable(path, before));
     // If a user saves or stages another version during the scan, ask them to retry against the new content.
@@ -1116,13 +1093,10 @@ async function finishScan(state, root, variant) {
  * Starts Git to find a baseline for comparing edits. Exit 128 selects the scan used before the first commit.
  */
 function inspectHead(state) {
-    const head = runScanGit(state, ["rev-parse", "--verify", "HEAD"], {
+    const head = spawnSync("git", ["rev-parse", "--verify", "HEAD"], {
         stdio: "ignore",
+        windowsHide: true,
     });
-    if (!head) {
-        markTimeout(state);
-        return false;
-    }
     // Only the expected no-commit status permits a full-file fallback after a failed Git lookup.
     if (head.status !== 0 && head.status !== 128)
         markScanIncomplete(state, "command", "Git HEAD inspection failed");
@@ -1171,12 +1145,13 @@ export async function scanChangedContent(context, root) {
     const { worktreePaths, cachedPaths, untrackedPaths } = collectInventories(state, hasHead);
     const changedCount = worktreePaths.length + cachedPaths.length + untrackedPaths.length;
     // With no changes, clear old recovery state and let the user finish without scan batches.
-    if (budgetCheck(state) &&
+    if (!hasBailed(state) &&
         changedCount === 0 &&
         state.coverageGaps.size === 0) {
         clearStopReentryState(context, root);
         return 0;
     }
+    state.pendingFiles = changedCount;
     // New files and repositories without a first commit need full-content admission; tracked edits stream added hunks.
     if (!hasBailed(state))
         gateScannableFiles(state, hasHead ? untrackedPaths : [...worktreePaths, ...untrackedPaths]);
@@ -1185,6 +1160,9 @@ export async function scanChangedContent(context, root) {
     // Check non-ignored new files last so added content is covered.
     if (!hasBailed(state)) {
         scanContentFiles(state, untrackedPaths.filter((path) => admitWholeFile(state, path, "untracked")));
+        // Clear the pending count only after the last batch finishes. Coverage gaps remain separate.
+        if (!hasBailed(state))
+            state.pendingFiles = 0;
     }
     const variant = context.environment.GOAT_FLOW_POST_TURN_SAFETY_FORCE_BASH3_FALLBACK === "1"
         ? "fallback"

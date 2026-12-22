@@ -29,7 +29,7 @@ goat-qa maps risk to coverage. In Standard mode it also runs the target project'
 
 | Level | Meaning |
 |-------|---------|
-| NONE | A bounded search found no automated coverage or documented run. Unexecuted plans stay NONE. |
+| NONE | No current automated assertion or documented run found after a bounded search; unexecuted plans stay NONE |
 | STRUCTURAL | Imports, constructs, snapshots, or collaborator choreography only - no behaviour assertion |
 | PARTIAL-BEHAVIOURAL | Happy path or narrow behaviour only; error/edge paths untested |
 | BEHAVIOURAL | Meaningful output, side-effect, error-path, or invariant coverage |
@@ -194,7 +194,7 @@ File role sets inspection priority, not risk. Assign risk from each named behavi
 For each in-scope file:
 1. Inventory named behaviours/invariants with a code anchor and risk before coverage; CRITICAL/HIGH/MEDIUM inventory must be exhaustive.
 2. Create one row per named behaviour; files may have multiple rows/labels.
-3. Search all tests, documented runs, and exported-symbol references. Count import-only tests as `STRUCTURAL`. Use `NONE` only when neither automated coverage nor a documented run exists.
+3. Search all tests, documented runs, and exported-symbol references. No assertion or documented run → coverage `NONE`; note unexecuted plans separately.
 4. Read matches; classify assertions for that behaviour. Mock choreography stays STRUCTURAL and skipped real boundaries stay explicit.
 
 A file summary cannot promote a row. BEHAVIOURAL applies only to the named behaviour/invariant actually asserted.

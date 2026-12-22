@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, } from "node:fs";
 import { basename, join } from "node:path";
-import { entryRoot, isEdit } from "./scope.mjs";
+import { isEdit } from "./scope.mjs";
 const expiryMs = 10 * 60_000;
 const claimLeaseMs = 2 * 60_000;
 const expiredNoticeRetentionMs = 24 * 60 * 60_000;
@@ -17,9 +17,9 @@ const maxMarkerBytes = 16_384;
 const maxExpiredNoticeCount = 1000;
 const maxNoticeFilesPerOwner = 20;
 const pendingMarker = /^([a-f0-9]{64})-[a-f0-9-]{36}\.json$/u;
-const activeClaim = /^([a-f0-9]{64})-([0-9]+)-([a-f0-9-]{36})\.claim\.json$/u;
-const claimingMarker = /^([a-f0-9]{64})-([0-9]+)(?:-([0-9]{10,16}))?-[a-f0-9-]{36}(?:\.notice)?(?:\.([a-f0-9-]{36}))?\.claiming$/u;
-const expiredNotice = /^([a-f0-9]{64})(?:-([a-f0-9-]{36}))?\.expired\.json$/u;
+const activeClaim = /^([a-f0-9]{64})-([0-9]+)-[a-f0-9-]{36}\.claim\.json$/u;
+const claimingMarker = /^([a-f0-9]{64})-([0-9]+)(?:-([0-9]{10,16}))?-[a-f0-9-]{36}(?:\.([a-f0-9-]{36}))?\.claiming$/u;
+const expiredNotice = /^([a-f0-9]{64})(?:-[a-f0-9-]{36})?\.expired\.json$/u;
 const stagingTemp = /^[a-f0-9-]{36}\.tmp$/u;
 /**
  * Writes missing queue directories in the selected checkout when Antigravity saves or collects edits.
@@ -116,25 +116,6 @@ function writeAtomicFile(directory, targetName, content) {
     return targetPath;
 }
 /**
- * Retire any remaining inputs while their validated publication is still visible.
- * A sibling can publish after the sweep's initial listing. Never move a live worker's evidence.
- */
-function canMovePublication(context, name) {
-    const match = expiredNotice.exec(name) ?? activeClaim.exec(name);
-    const id = match?.at(-1);
-    if (!match?.[1] || !id)
-        return true;
-    const validated = new Set();
-    for (const input of readdirSync(context.directory)) {
-        if (!input.startsWith(match[1] + "-") ||
-            !input.endsWith("." + id + ".claiming"))
-            continue;
-        if (removePublishedInput(context, input, validated) === "leased")
-            return false;
-    }
-    return true;
-}
-/**
  * Claim an edit by renaming its file. The worker's lease starts now so an older edit cannot make an active scan look abandoned.
  *
  * @param context - sweep whose own inputs share a publication ID
@@ -147,13 +128,7 @@ function canMovePublication(context, name) {
 function claimFile(context, filePath, ownerHash, publicationId = ownerHash === context.myHash
     ? context.batchId
     : randomUUID()) {
-    const name = basename(filePath);
-    if (!canMovePublication(context, name))
-        return null;
-    // Preserve the input kind in the first atomic rename, even if the worker dies before reading it.
-    const marker = expiredNotice.test(name) || name.includes(".notice.") ? ".notice" : "";
-    const pid = ownerHash === context.myHash ? context.pid : process.pid;
-    const claimedPath = join(context.directory, `${ownerHash}-${pid}-${Date.now()}-${randomUUID()}${marker}.${publicationId}.claiming`);
+    const claimedPath = join(context.directory, `${ownerHash}-${process.pid}-${Date.now()}-${randomUUID()}.${publicationId}.claiming`);
     try {
         renameSync(filePath, claimedPath);
         return claimedPath;
@@ -388,79 +363,25 @@ function expiryRecord(groups, limit = maxExpiredNoticeCount) {
     return { v: 1, count: total, updatedAt };
 }
 /**
- * Count a damaged notice as one missed check. Renames preserve its original modification time
- * across retries, so leave its bytes untouched until publication succeeds.
- *
- * Side effects: restores the original file on disk if the claimed notice has no readable age.
- *
- * @throws when the notice lacks a usable modification time or restoration fails
- */
-function readClaimedNotice(original, claimed) {
-    const parsed = parseExpiredNotice(readBoundedJson(claimed));
-    if (parsed)
-        return parsed;
-    try {
-        const info = singleRegularFile(claimed);
-        if (!info || !Number.isFinite(info.mtimeMs))
-            throw new Error("Cannot determine the age of a Gruff expiry notice");
-        return {
-            v: 1,
-            count: 1,
-            updatedAt: Math.floor(info.mtimeMs),
-        };
-    }
-    catch (error) {
-        renameSync(claimed, original);
-        throw error;
-    }
-}
-/**
- * Count slots already held by this owner's notices or live publishers.
- * A merge temporarily moves a notice out of the directory listing. Its two
- * inputs reserve a single slot until the replacement appears under their ID.
- */
-function noticeSlots(context, ownerHash, id) {
-    const names = [];
-    const occupied = new Set();
-    for (const name of readdirSync(context.directory)) {
-        if (!name.startsWith(ownerHash))
-            continue;
-        const notice = expiredNotice.exec(name);
-        if (notice) {
-            names.push(name);
-            occupied.add(notice[2] ?? name);
-            continue;
-        }
-        const input = claimingMarker.exec(name);
-        if (input?.[4] &&
-            input[4] !== id &&
-            input[3] &&
-            isLiveLease(Number(input[3]), context.now, Number(input[2])))
-            occupied.add(input[4]);
-    }
-    return { names, full: occupied.size >= maxNoticeFilesPerOwner };
-}
-/**
  * Write a missed-edit warning for another conversation. A replacement and its inputs share an ID so recovery can count the edits once.
  *
  * @throws When the publication ID is missing or the queue cannot be read, written or cleaned up.
  */
-function recordExpiredNotice(context, ownerHash, claimedPaths, groups) {
+function recordExpiredNotice(context, ownerHash, claimedPath, groups) {
     const { directory, now } = context;
     // An expired warning with no surviving edits can be removed without notifying its owner.
     if (groups.length === 0) {
-        for (const path of claimedPaths)
-            safeUnlink(path);
+        safeUnlink(claimedPath);
         return;
     }
-    const id = claimingMarker.exec(basename(claimedPaths[0]))?.[4];
+    const id = claimingMarker.exec(basename(claimedPath))?.[4];
     // Recovery needs the same ID on the input and its replacement to avoid repeating a warning.
     if (!id)
         throw new Error("Missing expiry publication ID");
-    const { names, full } = noticeSlots(context, ownerHash, id);
+    const names = readdirSync(directory).filter((name) => expiredNotice.exec(name)?.[1] === ownerHash);
     let replaced = null;
     // When the owner's notice slots are full, try to merge one old notice into the new one.
-    if (full) {
+    if (names.length >= maxNoticeFilesPerOwner) {
         // Look among this conversation's notices for one we can safely replace.
         for (const name of names) {
             const path = join(directory, name);
@@ -471,20 +392,18 @@ function recordExpiredNotice(context, ownerHash, claimedPaths, groups) {
             // A concurrent scan took this notice. Try another slot.
             if (!replaced)
                 continue;
-            const prior = readClaimedNotice(path, replaced);
-            groups.push(...liveExpiries(prior, now));
+            const prior = parseExpiredNotice(readBoundedJson(replaced));
+            // Only unexpired counts from a readable notice belong in the replacement.
+            if (prior)
+                groups.push(...liveExpiries(prior, now));
             break;
         }
-        // All slots may be leased. The input stays recoverable after this worker exits.
-        if (!replaced)
-            return;
     }
     writeAtomicFile(directory, ownerHash + "-" + id + ".expired.json", JSON.stringify(expiryRecord(groups)));
     // Retire the old notice only after its replacement is available to the owner.
     if (replaced)
         safeUnlink(replaced);
-    for (const path of claimedPaths)
-        safeUnlink(path);
+    safeUnlink(claimedPath);
 }
 /** Separate paths still eligible for a scan from those due for a warning. Retain earlier warnings for up to 24 hours. */
 function partitionClaimEntries(record, now) {
@@ -604,30 +523,16 @@ function retireExpiredEntry(context, claimedPath, ownerHash) {
         context.batch.expiries.push([context.now, 1]);
         return;
     }
-    recordExpiredNotice(context, ownerHash, [claimedPath], [[context.now, 1]]);
+    recordExpiredNotice(context, ownerHash, claimedPath, [[context.now, 1]]);
 }
 /**
  * Claim a queued edit for this scan or warn its owner when the marker is more than ten minutes old.
  */
 function consumePendingFile(context, filePath, mtimeMs, ownerHash) {
     const expired = context.now - mtimeMs > expiryMs;
-    if (ownerHash !== context.myHash) {
-        // Only the owner can collect a fresh edit. Batch expired markers without moving live publications.
-        if (!expired)
-            return;
-        const batch = context.pendingNotices.get(ownerHash) ?? { id: randomUUID(), paths: [] };
-        const path = claimFile(context, filePath, ownerHash, batch.id);
-        if (!path)
-            return;
-        batch.paths.push(path);
-        if (batch.paths.length === maxExpiredNoticeCount) {
-            recordExpiredNotice(context, ownerHash, batch.paths, [[context.now, batch.paths.length]]);
-            context.pendingNotices.delete(ownerHash);
-        }
-        else
-            context.pendingNotices.set(ownerHash, batch);
+    // A different conversation can still collect its own recent edit.
+    if (!expired && ownerHash !== context.myHash)
         return;
-    }
     const claimedPath = claimFile(context, filePath, ownerHash);
     // A worker that took the marker first owns the scan or warning for this edit.
     if (!claimedPath)
@@ -702,7 +607,7 @@ function retireSiblingClaimRecord(context, ownerHash, claimedPath, record, mtime
     // Once the batch ages out, include any edits that had no usable paths in the saved warning.
     if (record.missedEdits > 0)
         part.expiries.push([context.now, record.missedEdits]);
-    recordExpiredNotice(context, ownerHash, [claimedPath], part.expiries);
+    recordExpiredNotice(context, ownerHash, claimedPath, part.expiries);
 }
 /** Restore a warning after interrupted cleanup without extending its 24-hour lifetime. */
 function handleExpiredClaimingNotice(context, claimedPath, ownerHash, notice) {
@@ -713,7 +618,7 @@ function handleExpiredClaimingNotice(context, claimedPath, ownerHash, notice) {
         context.batch.expiries.push(...groups);
         return;
     }
-    recordExpiredNotice(context, ownerHash, [claimedPath], groups);
+    recordExpiredNotice(context, ownerHash, claimedPath, groups);
 }
 /** Recover stale work for another conversation using the age of each edit when available. */
 function consumeSiblingDeadClaim(context, entry, mtimeExpired) {
@@ -756,23 +661,14 @@ function consumeAbandonedClaim(context, entry) {
     if (isLiveLease(entry.leaseStartMs, context.now, entry.ownerPid))
         return;
     // The previous worker can publish and exit between the directory listing and this lease check.
-    const name = basename(entry.filePath);
-    if (removePublishedInput(context, name, new Set()))
+    if (removePublishedInput(context.directory, basename(entry.filePath), new Set()))
         return;
-    // A damaged notice must keep its 24-hour lifetime, even during a sibling's merge.
-    if (name.includes(".notice.")) {
-        consumeExpiredNotice(context, entry.filePath, entry.ownerHash);
+    const mtimeExpired = context.now - entry.mtimeMs > expiryMs;
+    // Clean up stale records from other conversations without scanning their files here.
+    if (entry.ownerHash !== context.myHash) {
+        consumeSiblingDeadClaim(context, entry, mtimeExpired);
         return;
     }
-    const mtimeExpired = context.now - entry.mtimeMs > expiryMs;
-    // Only the owner can recover paths for scanning. Siblings may retire stale records.
-    if (entry.ownerHash === context.myHash)
-        consumeOwnDeadClaim(context, entry, mtimeExpired);
-    else
-        consumeSiblingDeadClaim(context, entry, mtimeExpired);
-}
-/** Restore this conversation's interrupted scan, including staging records from older hooks. */
-function consumeOwnDeadClaim(context, entry, mtimeExpired) {
     const claimedPath = claimFile(context, entry.filePath, entry.ownerHash);
     // Another worker claimed the abandoned input first and will account for it.
     if (!claimedPath)
@@ -809,18 +705,26 @@ function consumeOwnDeadClaim(context, entry, mtimeExpired) {
  * Collect this conversation's warnings and clear old ones from the queue.
  * Recheck the claimed file so a recent replacement under the same name survives cleanup.
  */
-function consumeExpiredNotice(context, filePath, ownerHash, publishedAt) {
-    // Leave a sibling's published warnings in place. Abandoned inputs still need recovery.
-    if (publishedAt !== undefined &&
-        ownerHash !== context.myHash &&
-        context.now - publishedAt <= expiredNoticeRetentionMs)
+function consumeExpiredNotice(context, filePath, mtimeMs, ownerHash) {
+    const stale = context.now - mtimeMs > expiredNoticeRetentionMs;
+    // Leave another conversation's recent warnings available for its next turn.
+    if (!stale && ownerHash !== context.myHash)
         return;
     const claimedPath = claimFile(context, filePath, ownerHash);
     // A concurrent invocation is already collecting this warning.
     if (!claimedPath)
         return;
-    const notice = readClaimedNotice(filePath, claimedPath);
-    handleExpiredClaimingNotice(context, claimedPath, ownerHash, notice);
+    const notice = parseExpiredNotice(readBoundedJson(claimedPath));
+    // A replacement may have arrived since the directory listing. Check its own dates before discarding it.
+    if (notice) {
+        handleExpiredClaimingNotice(context, claimedPath, ownerHash, notice);
+        return;
+    }
+    // Drop unreadable notices after the retention period. Count a recent unreadable notice as missed coverage.
+    if (stale)
+        safeUnlink(claimedPath);
+    else
+        retireExpiredEntry(context, claimedPath, ownerHash);
 }
 /**
  * Publish one bounded active batch claim before unlinking its claimed inputs so crashes stay recoverable.
@@ -829,8 +733,8 @@ function consumeExpiredNotice(context, filePath, ownerHash, publishedAt) {
  */
 function publishBatchClaim(context) {
     const entries = [...context.batch.pathTimes.entries()].map(([path, createdAt]) => ({ path, createdAt }));
-    const { serialized, keptPaths, boundedMissed } = serializeBoundedClaim(context.pid, entries, context.batch.missedEdits, context.batch.expiries, context.now);
-    const claimName = `${context.myHash}-${context.pid}-${context.batchId}.claim.json`;
+    const { serialized, keptPaths, boundedMissed } = serializeBoundedClaim(process.pid, entries, context.batch.missedEdits, context.batch.expiries, context.now);
+    const claimName = `${context.myHash}-${process.pid}-${context.batchId}.claim.json`;
     const claimPath = writeAtomicFile(context.directory, claimName, serialized);
     // The saved claim now accounts for each input, so a later turn must not scan those originals again.
     for (const claimedPath of context.batch.claimedFiles)
@@ -907,7 +811,7 @@ function sweepQueueEntry(context, name) {
     const noticeOwner = expiredNotice.exec(name)?.[1];
     // Collect missed-edit warnings separately so they never become scan targets.
     if (noticeOwner) {
-        consumeExpiredNotice(context, filePath, noticeOwner, info.mtimeMs);
+        consumeExpiredNotice(context, filePath, info.mtimeMs, noticeOwner);
         return;
     }
     // An abandoned temporary write never became a complete edit record.
@@ -918,14 +822,11 @@ function sweepQueueEntry(context, name) {
  * Remove an input left beside a published batch or warning after a crash.
  * Check the replacement before recovery renames it so the owner receives the missed-edit count just once.
  */
-function removePublishedInput(context, name, validated) {
+function removePublishedInput(directory, name, validated) {
     const match = claimingMarker.exec(name);
     // Without a publication ID, recovery must treat the input as independent work.
     if (!match?.[1] || !match[2] || !match[4])
         return false;
-    const { directory, now } = context;
-    if (match[3] && isLiveLease(Number(match[3]), now, Number(match[2])))
-        return "leased";
     const claim = join(directory, match[1] + "-" + match[2] + "-" + match[4] + ".claim.json");
     // Several inputs can share one replacement. Validate it once before removing any of them.
     if (!validated.has(claim)) {
@@ -943,14 +844,12 @@ function removePublishedInput(context, name, validated) {
  * Collect this conversation's edits and missed checks into one recoverable batch.
  * Return null when nothing remains to scan or report after queue cleanup.
  */
-function takePaths(directory, myHash, deliveryId) {
+function takePaths(directory, myHash) {
     const now = Date.now();
     const context = {
         directory,
         myHash,
-        pid: deliveryId ? process.ppid : process.pid,
-        batchId: deliveryId ?? randomUUID(),
-        pendingNotices: new Map(),
+        batchId: randomUUID(),
         now,
         batch: {
             pathTimes: new Map(),
@@ -963,7 +862,7 @@ function takePaths(directory, myHash, deliveryId) {
     const validated = new Set();
     // Discard inputs already covered by a saved result before a worker can move that result.
     for (const name of names)
-        removePublishedInput(context, name, validated);
+        removePublishedInput(directory, name, validated);
     // Reclaim stale notices before sibling edits compete for a limited number of slots.
     for (const name of names)
         // Only warnings can release a notice slot in this first pass.
@@ -974,9 +873,6 @@ function takePaths(directory, myHash, deliveryId) {
         // A warning already considered above must not count twice in this batch.
         if (!expiredNotice.test(name))
             sweepQueueEntry(context, name);
-    // Publish one warning per sibling batch. All its inputs carry the same recovery ID.
-    for (const [owner, batch] of context.pendingNotices)
-        recordExpiredNotice(context, owner, batch.paths, [[now, batch.paths.length]]);
     const { pathTimes, missedEdits, expiries, claimedFiles } = context.batch;
     // With no edits or warnings left, let the conversation continue without a Gruff scan.
     if (pathTimes.size + missedEdits + expiries.length === 0) {
@@ -1002,22 +898,6 @@ function recordEdit(root, key, paths) {
     // Keep a record of missed coverage even when the edited paths cannot fit in one marker.
     const content = Buffer.byteLength(encodedPaths) > maxMarkerBytes ? "[]" : encodedPaths;
     writeAtomicFile(directory, key + randomUUID() + ".json", content);
-}
-/** Let the launcher retire only its own batch after the provider reply reaches stdout. */
-export function prepareClaimDelivery(root, input) {
-    const { conversationId } = JSON.parse(input.toString("utf8"));
-    if (typeof conversationId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/u.test(conversationId))
-        return null;
-    const owner = createHash("sha256").update(conversationId).digest("hex");
-    const id = randomUUID();
-    const name = owner + "-" + process.pid + "-" + id + ".claim.json";
-    return {
-        id,
-        completeClaim() {
-            // A nested install still shares the evaluator's checkout-level queue.
-            finalizeClaim(join(queueDirectory(entryRoot(root)), name));
-        },
-    };
 }
 /**
  * Queue successful edits on `PostToolUse` and collect one recoverable batch on `PreInvocation`.
@@ -1056,9 +936,7 @@ export function antigravityEdit(root, request) {
     // A read-only checkout can lose the edit before any marker exists. Verify the queue is usable before reporting an empty batch.
     const directory = queueDirectory(root);
     accessSync(directory, constants.W_OK);
-    const id = process.env.GOAT_FLOW_GRUFF_DELIVERY_ID;
-    const deliveryId = id && /^[a-f0-9-]{36}$/u.test(id) ? id : undefined;
-    const claimed = takePaths(directory, myHash, deliveryId);
+    const claimed = takePaths(directory, myHash);
     // An empty queue needs no scan or missed-edit warning.
     if (!claimed)
         return null;
@@ -1072,8 +950,7 @@ export function antigravityEdit(root, request) {
         patches: [],
         /** Call after sending feedback so an interrupted scan can still be recovered. */
         completeClaim: () => {
-            if (!deliveryId)
-                finalizeClaim(claimed.claimPath);
+            finalizeClaim(claimed.claimPath);
         },
     };
 }
