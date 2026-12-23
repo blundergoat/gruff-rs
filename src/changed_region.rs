@@ -69,7 +69,7 @@ pub(crate) fn resolve_diff_filter(
         }
     };
     Ok(Some(ResolvedDiffFilter {
-        patch,
+        patch: name_linked_files_as_typed(project_root, options, files, patch)?,
         scope,
         explicit_ranges: matches!(selection, DiffSelection::ExplicitRanges { .. }),
         files_only: matches!(
@@ -117,11 +117,17 @@ fn parse_patch_selection(
     Ok(patch)
 }
 
-/// Validate a parsed unified diff before root resolution, rejecting mnemonic prefixes, outside paths, or incomplete sections.
+/// Validate a parsed unified diff before root resolution, rejecting reversed patches, mnemonic prefixes, outside paths, or incomplete sections.
 ///
 /// `path` names the input source for error messages, and `patch` holds the parsed diff flags and paths.
 /// Returns `Ok(())` when `patch` is safe and complete, or `Err` explaining why it was refused.
 fn validate_parsed_patch(path: &Path, patch: &DiffPatchLineMap) -> Result<(), String> {
+    if patch.saw_reversed_prefix {
+        return Err(
+            "stdin patch is reversed; pipe git diff --src-prefix=a/ --dst-prefix=b/ without -R, or swap the two revisions"
+                .to_string(),
+        );
+    }
     // Reject unmapped diff.mnemonicPrefix headers (i/, w/, etc.) before path checks so they never silently select zero files.
     if patch.saw_mnemonic_prefix {
         return Err(
@@ -245,9 +251,20 @@ pub(crate) fn git_base_tree_paths(
     base_ref: &str,
     options: &AnalysisOptions,
 ) -> Result<Vec<String>, String> {
+    // Git stores a link as text that names its target. Ask for the target's source instead.
+    let linked = linked_operands(project_root, &options.paths);
+    let operands = with_link_targets(project_root, &options.paths);
     let Some(DiffSelection::PriorFiles { files, .. }) = &options.diff else {
-        return list_git_tree_paths(project_root, base_ref, &options.paths);
+        let mut paths = list_git_tree_paths(project_root, base_ref, &operands)?;
+        paths.retain(|path| !linked.iter().any(|(name, _)| name == path));
+        return Ok(paths);
     };
+    let mut files = files.clone();
+    for (name, target) in linked {
+        if files.remove(&name) {
+            files.insert(normalize_report_path(&target.to_string_lossy()));
+        }
+    }
     let directories: BTreeSet<_> = files
         .iter()
         .map(Path::new)
@@ -259,7 +276,7 @@ pub(crate) fn git_base_tree_paths(
         return list_git_tree_paths(project_root, base_ref, &paths);
     }
     // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
-    let mut paths = list_git_tree_paths(project_root, base_ref, &options.paths)?;
+    let mut paths = list_git_tree_paths(project_root, base_ref, &operands)?;
     paths.retain(|path| {
         let source = Path::new(path);
         files.contains(path)
@@ -391,6 +408,7 @@ fn read_git_diff(
             diff_arguments.push(base);
         }
     }
+    let paths = &with_link_targets(project_root, paths);
     let patch = git_output(project_root, &git_args_with_paths(&diff_arguments, paths))?;
     let mut parsed = parse_unified_diff(&patch);
     // Analysis reads files from disk, so a staged file with later unstaged edits would be scanned on lines the staged ranges do not describe.
@@ -406,6 +424,109 @@ fn read_git_diff(
         }
     }
     Ok(parsed)
+}
+
+/// Give each linked file that `options` names its target's changes in `patch`, because a scan reports it under the name the caller typed.
+/// The target's own entry stays only if the discovered `files` include it. Otherwise the report would call it a file nobody checked.
+/// `project_root` anchors the operands. Explicit ranges and an empty stdin patch need no names, so they pass through.
+/// Returns the patch, or an error when an operand links to a target outside the project, whose changes no patch here can show.
+fn name_linked_files_as_typed(
+    project_root: &Path,
+    options: &AnalysisOptions,
+    files: &[SourceFile],
+    mut patch: DiffPatchLineMap,
+) -> Result<DiffPatchLineMap, String> {
+    match &options.diff {
+        Some(DiffSelection::Git { .. } | DiffSelection::GitFiles { .. }) => {}
+        Some(DiffSelection::Patch { .. }) if !patch.changed_files().is_empty() => {}
+        _ => return Ok(patch),
+    }
+    refuse_links_leaving_project(project_root, &options.paths, files)?;
+    let linked = linked_operands(project_root, &options.paths);
+    let targets: Vec<_> = linked
+        .iter()
+        .map(|(_, target)| normalize_report_path(&target.to_string_lossy()))
+        .collect();
+    for ((name, _), target) in linked.iter().zip(&targets) {
+        if patch.whole_files.contains(target) {
+            patch.whole_files.insert(name.clone());
+        }
+        if let Some(lines) = patch.lines_by_file.get(target).cloned() {
+            patch.lines_by_file.insert(name.clone(), lines);
+        }
+    }
+    // Two links can share one target, so remove it only after every link has its changes.
+    for target in &targets {
+        if !files.iter().any(|file| file.display_path == *target) {
+            patch.whole_files.remove(target);
+            patch.lines_by_file.remove(target);
+        }
+    }
+    Ok(patch)
+}
+
+/// Refuse an operand in `paths` that is named inside `project_root` but links to a source file outside it.
+/// Selecting nothing would pass a changed file that nobody checked. Discovered `files` show which operands the scan would read.
+/// Returns `Ok(())`, or an error naming the first such operand and asking for its real path.
+fn refuse_links_leaving_project(
+    project_root: &Path,
+    paths: &[PathBuf],
+    files: &[SourceFile],
+) -> Result<(), String> {
+    let Ok(root) = project_root.canonicalize() else {
+        return Ok(());
+    };
+    for path in paths {
+        let operand = absolutize(project_root, path);
+        let named_inside =
+            crate::diff::is_relative_scan_path(&display_path(project_root, &operand));
+        // An ignored or unsupported file is never scanned, so it leaves no gap.
+        let scanned = files.iter().any(|file| file.absolute_path == operand);
+        if named_inside
+            && scanned
+            && operand
+                .canonicalize()
+                .is_ok_and(|real| !real.starts_with(&root))
+        {
+            return Err(format!(
+                "{} links outside the project, so its changes cannot be read; pass its real path",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Add the target of each linked operand to `paths`. Git matches names below `project_root` and never follows links.
+/// Returns the operands followed by those targets.
+pub(crate) fn with_link_targets(project_root: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
+    let linked = linked_operands(project_root, paths).into_iter();
+    let targets = linked.map(|(_, target)| target);
+    paths.iter().cloned().chain(targets).collect()
+}
+
+/// Find the operands in `paths` that reach a file or directory inside `project_root` through a link.
+/// Returns each operand's report name with its target relative to the root.
+pub(crate) fn linked_operands(project_root: &Path, paths: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let Ok(root) = project_root.canonicalize() else {
+        return Vec::new();
+    };
+    paths
+        .iter()
+        .filter_map(|path| {
+            let operand = absolutize(project_root, path);
+            let real = operand.canonicalize().ok()?;
+            let target = real.strip_prefix(&root).ok()?;
+            let name = display_path(project_root, &operand);
+            // Git already resolves `..`, and such a name must never place a file outside an exported tree.
+            if target == Path::new(&name) || !crate::diff::is_relative_scan_path(&name) {
+                return None;
+            }
+            // Git rejects an empty path, so a link to the root itself becomes a dot.
+            let is_root = target.as_os_str().is_empty();
+            Some((name, if is_root { ".".into() } else { target.into() }))
+        })
+        .collect()
 }
 
 /// Refuse a staged diff when a file staged against the same optional `base` also differs on disk.

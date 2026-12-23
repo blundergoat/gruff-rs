@@ -462,6 +462,38 @@ pub(crate) fn diff_patch_parser_rejects_malformed_hunks_and_handles_spaces_and_q
     );
     assert!(!no_prefix.saw_mnemonic_prefix);
 
+    // `git diff -R` swaps the prefixes. A new file becomes a deletion, and a rename keeps its metadata unprefixed.
+    let mut reversed = vec![
+        "diff --git i/new.rs c/new.rs\ndeleted file mode 100644\n--- i/new.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n".to_string(),
+        "diff --git b/my new.rs a/my old.rs\nsimilarity index 100%\nrename from my new.rs\nrename to my old.rs\n".to_string(),
+    ];
+    for (old, new) in [
+        ("b", "a"),
+        ("w", "i"),
+        ("w", "c"),
+        ("w", "o"),
+        ("i", "c"),
+        ("2", "1"),
+    ] {
+        reversed.push(format!("diff --git {old}/lib.rs {new}/lib.rs\n--- {old}/lib.rs\n+++ {new}/lib.rs\n@@ -1 +1 @@\n-a\n+b\n"));
+    }
+    for patch in reversed {
+        assert!(parse_unified_diff(&patch).saw_reversed_prefix, "{patch}");
+    }
+    // Real folders can share those letters. The move metadata names both in full, and an edit repeats one path.
+    let literal_move = "diff --git b/my old.rs a/my new.rs\nsimilarity index 100%\nrename from b/my old.rs\nrename to a/my new.rs\n";
+    let literal_edit = "diff --git b/my a/lib.rs b/my a/lib.rs\n--- b/my a/lib.rs\n+++ b/my a/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+    for (patch, file) in [
+        (literal_move, "a/my new.rs"),
+        (literal_edit, "b/my a/lib.rs"),
+    ] {
+        let parsed = parse_unified_diff(patch);
+        assert!(
+            !parsed.saw_reversed_prefix && parsed.changed_files().contains(file),
+            "{patch}"
+        );
+    }
+
     // Truncated similarity <100%, surplus hunk lines, unpaired +++, truncated +++ /dev/null, empty +++ ./, and --- traversal must fail closed.
     let sim_truncated = parse_unified_diff(
         "diff --git a/src/old.rs b/src/new.rs\nsimilarity index 74%\nrename from src/old.rs\nrename to src/new.rs\n",

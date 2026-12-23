@@ -24,6 +24,35 @@ pub(crate) fn missing_path_diagnostics(missing_paths: &[String]) -> Vec<RunDiagn
         .collect()
 }
 
+/// Turn each requested directory that links outside the project into a fatal `target-error`, because the scan checks nothing behind it.
+///
+/// Moves those entries out of the skip records in `discovery`. Reports publish a reason for every skip, and an ignore rule did not cause this one.
+/// Returns one diagnostic per link in path order, or an empty list when every requested directory stays inside the project.
+fn outside_link_diagnostics(discovery: &mut DiscoveryResult) -> Vec<RunDiagnostic> {
+    let (outside, ignored): (Vec<_>, Vec<_>) = std::mem::take(&mut discovery.ignored_path_details)
+        .into_iter()
+        .partition(|detail| {
+            detail.pattern.as_deref() == Some(crate::discovery::OUTSIDE_DIRECTORY_LINK)
+        });
+    discovery.ignored_path_details = ignored;
+    discovery
+        .ignored_paths
+        .retain(|path| !outside.iter().any(|detail| detail.path == *path));
+    outside
+        .into_iter()
+        .map(|detail| RunDiagnostic {
+            diagnostic_type: "target-error".to_string(),
+            message: format!(
+                "{} links to a directory outside the project; pass its real path",
+                detail.path
+            ),
+            file_path: Some(detail.path),
+            line: None,
+            invalidates_run: Some(true),
+        })
+        .collect()
+}
+
 /// Warn about each Security or SensitiveData built-in rule set to `excludeFromScore: true`, so the score exclusion stays visible.
 /// Config rejects this option on custom rules. Built-in warnings follow rule ID order so report diffs stay useful.
 ///
@@ -574,6 +603,7 @@ fn analyse_in_project(
 ) -> Result<AnalysisReport, RunFailure> {
     let mut discovery = discover_sources(project_root, options, config);
     let mut diagnostics = missing_path_diagnostics(&discovery.missing_paths);
+    diagnostics.extend(outside_link_diagnostics(&mut discovery));
     let diff_filter = resolve_diff_filter(project_root, options, &discovery.files)
         .map_err(RunFailure::ChangedRegion)?;
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);

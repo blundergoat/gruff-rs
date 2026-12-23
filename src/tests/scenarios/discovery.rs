@@ -68,6 +68,7 @@ fn partial_root_link_cannot_resolve_reviewed_rows() {
 fn partial_external_link_has_an_explanation() {
     let dir = tempdir().expect("tempdir");
     let external = tempdir().expect("external");
+    fs::write(external.path().join("a.rs"), "pub fn a() {}\n").expect("external source");
     std::os::unix::fs::symlink(external.path(), dir.path().join("linked")).expect("link");
     let result = discover_paths(dir.path(), &["linked"], true);
     assert_eq!(result.ignored_paths, ["linked"]);

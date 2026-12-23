@@ -640,7 +640,7 @@ fn hook_base_report(
     let base_tree = TempBaseTree::create()?;
     export_git_base_tree(project_root, base_ref, options, base_tree.path())?;
     let base_options = AnalysisOptions {
-        paths: options.paths.clone(),
+        paths: crate::changed_region::with_link_targets(project_root, &options.paths),
         config: None,
         no_config: true,
         format: OutputFormat::Json,
@@ -705,10 +705,15 @@ fn export_git_base_tree(
     let base_paths = listed.iter().map(String::as_str).collect::<Vec<_>>();
     let blobs = git_cat_file_batch(project_root, base_ref, &base_paths)?;
     let mut parser = CatFileBatchParser::new(&blobs);
+    let linked = crate::changed_region::linked_operands(project_root, &options.paths);
     for path in base_paths {
         let safe = safe_git_tree_path(path)?;
         let content = parser.next_blob(path)?;
         write_base_tree_blob(output_root, &safe, content)?;
+        // The live scan reports a linked file under the name the caller typed, so its earlier version needs that name too.
+        for (name, _) in linked.iter().filter(|(_, target)| *target == safe) {
+            write_base_tree_blob(output_root, Path::new(name), content)?;
+        }
     }
     parser.finish()
 }

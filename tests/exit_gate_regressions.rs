@@ -227,6 +227,129 @@ fn hook_diff_selects_binary_marked_rust_sources() {
         .any(|row| row["ruleId"] == "waste.unwrap-expect"));
 }
 
+/// Git lists a changed file under its real name, so naming it through a link must not skip it.
+/// Each form must report the added finding and keep the old one hidden, as the real path does.
+#[cfg(unix)]
+#[test]
+fn hook_diff_checks_changed_files_reached_through_links() {
+    use std::os::unix::fs::symlink;
+
+    let project = unwrap_project();
+    let root = project.path();
+    symlink("src", root.join("linked")).expect("directory link");
+    symlink("src/lib.rs", root.join("linked.rs")).expect("file link");
+    commit_all(root);
+    let added = "/// Added.\npub fn added(v: Option<i32>) -> i32 { v.unwrap() }\n";
+    fs::write(root.join("src/lib.rs"), format!("{UNWRAP_SOURCE}{added}")).expect("edit");
+    for mode in ["HEAD", "unstaged", "working-tree"] {
+        for operand in ["src/lib.rs", "linked", "linked/lib.rs", "linked.rs"] {
+            let result = run(
+                root,
+                &format!(
+                    "hook {operand} --diff {mode} --diff-git-unsafe --no-config --fail-on-new"
+                ),
+            );
+            assert_eq!(result.status.code(), Some(1), "{operand} {mode}");
+            let lines: Vec<Value> = rows(&result, "findings")
+                .iter()
+                .filter(|row| row["ruleId"] == "waste.unwrap-expect")
+                .map(|row| row["line"].clone())
+                .collect();
+            assert_eq!(lines, [4], "{operand} {mode}");
+        }
+    }
+    // A piped patch carries no earlier version, so only the changed line may be reported.
+    let diff = Command::new("git")
+        .current_dir(root)
+        .arg("diff")
+        .output()
+        .expect("git diff");
+    let patch = String::from_utf8(diff.stdout).expect("patch text");
+    for command in ["hook", "analyse"] {
+        for operand in ["src/lib.rs", "linked", "linked/lib.rs", "linked.rs"] {
+            let line = format!("{command} {operand} --diff - --no-config --format json");
+            let result = run_with_stdin(root, &line.split(' ').collect::<Vec<_>>(), &patch);
+            let lines: Vec<Value> = rows(&result, "findings")
+                .iter()
+                .filter(|row| row["ruleId"] == "waste.unwrap-expect")
+                .map(|row| row["line"].clone())
+                .collect();
+            assert_eq!(lines, [4], "{operand} on {command}");
+        }
+    }
+}
+
+/// Neither Git nor a patch shows the changes behind a link that leaves the project, so the run must not pass with nothing checked.
+/// A clean stdin patch still exits 0, and a full scan still reads a linked file but refuses a linked directory it does not scan.
+/// A linked file that config ignores or Gruff does not support leaves no gap, so it must not fail the run.
+#[cfg(unix)]
+#[test]
+fn links_leaving_the_project_never_pass_unchecked() {
+    use std::os::unix::fs::symlink;
+
+    let project = unwrap_project();
+    let root = project.path();
+    let outside = tempdir().expect("outside");
+    fs::write(outside.path().join("util.rs"), UNWRAP_SOURCE).expect("outside source");
+    symlink(outside.path(), root.join("linked")).expect("directory link");
+    symlink(outside.path().join("util.rs"), root.join("linked.rs")).expect("file link");
+    commit_all(root);
+    let patch = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    fs::write(outside.path().join("notes.bin"), "x\n").expect("unsupported file");
+    let ignoring = outside.path().join("ignore.yaml");
+    fs::write(
+        &ignoring,
+        "schemaVersion: gruff-rs.config.v1\npaths:\n  ignore:\n    - \"linked/**\"\n",
+    )
+    .expect("config");
+    for command in ["hook", "analyse"] {
+        for arguments in [
+            "linked/notes.bin --no-config".to_string(),
+            format!("linked/util.rs --config {}", ignoring.display()),
+            format!("linked --config {}", ignoring.display()),
+        ] {
+            let line = format!("{command} {arguments} --diff HEAD --diff-git-unsafe --format json");
+            let result = run(root, &line);
+            assert_eq!(result.status.code(), Some(0), "{line}: {result:?}");
+        }
+    }
+    for command in ["hook", "analyse"] {
+        for operand in ["linked", "linked/util.rs", "linked.rs"] {
+            for (mode, stdin, status, expected) in [
+                ("--diff HEAD --diff-git-unsafe", "", 2, "changed-region"),
+                ("--diff -", patch, 2, "changed-region"),
+                ("--diff -", "", 0, ""),
+            ] {
+                // Discovery refuses the directory itself, before any diff is applied.
+                let (status, expected) = match operand {
+                    "linked" => (2, "target-error"),
+                    _ => (status, expected),
+                };
+                let line = format!("{command} {operand} {mode} --no-config --format json");
+                let result = run_with_stdin(root, &line.split(' ').collect::<Vec<_>>(), stdin);
+                assert_eq!(result.status.code(), Some(status), "{line}: {result:?}");
+                let types: Vec<Value> = rows(&result, "diagnostics")
+                    .iter()
+                    .map(|row| row["type"].clone())
+                    .collect();
+                let wanted: Vec<_> = [expected]
+                    .into_iter()
+                    .filter(|kind| !kind.is_empty())
+                    .collect();
+                assert_eq!(types, wanted, "{line}");
+                assert!(rows(&result, "findings").is_empty(), "{line}");
+            }
+        }
+        let options = "--no-config --format json --fail-on none";
+        let folder = run(root, &format!("{command} linked {options}"));
+        assert_eq!(folder.status.code(), Some(2), "{folder:?}");
+        assert_eq!(rows(&folder, "diagnostics")[0]["type"], "target-error");
+        let file = run(root, &format!("{command} linked.rs {options}"));
+        assert_eq!(file.status.code(), Some(0), "{file:?}");
+        assert!(!rows(&file, "findings").is_empty());
+    }
+}
+
 /// Both the directory and explicit operand must select `:notes.rs` and match the prior finding there.
 /// Checking the file count distinguishes a matched finding from a scan that silently skipped the file.
 #[cfg(unix)]

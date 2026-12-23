@@ -1,7 +1,30 @@
 //! Decide when Git metadata requires a text hunk or a binary patch.
 //! A valid empty file needs neither. A binary patch must carry complete encoded blocks before the scan can select the whole file.
+//! Also recognise the path prefixes that `git diff -R` swaps in a file header.
 
 use super::PendingContent;
+
+/// Returns `rest`, the paths after `diff --git `, when it has the swapped prefixes that `git diff -R` writes, such as `b/` before `a/`.
+/// A real move between folders with those names also matches, so the caller must check the rename or copy metadata.
+pub(super) fn reversed_header_paths(rest: &str) -> Option<String> {
+    let middle = rest.len() / 2;
+    // With --no-prefix an edit repeats one path, and a folder such as "b/my a/" can look like two prefixes.
+    if rest.as_bytes().get(middle) == Some(&b' ') && rest[..middle] == rest[middle + 1..] {
+        return None;
+    }
+    let paths = rest.replace('"', "");
+    [
+        ("b/", " a/"),
+        ("w/", " i/"),
+        ("w/", " c/"),
+        ("w/", " o/"),
+        ("i/", " c/"),
+        ("2/", " 1/"),
+    ]
+    .iter()
+    .any(|(source, destination)| paths.starts_with(source) && paths.contains(destination))
+    .then(|| rest.to_string())
+}
 
 /// Returns whether the Git `index` header in `rest` still requires a hunk or binary marker.
 /// An empty blob can satisfy a `pending` addition or deletion only when the opposite side is absent.

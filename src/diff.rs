@@ -17,6 +17,7 @@ pub(crate) struct DiffPatchLineMap {
     pub(crate) saw_malformed_hunk: bool,
     pub(crate) saw_incomplete_section: bool,
     pub(crate) saw_mnemonic_prefix: bool,
+    pub(crate) saw_reversed_prefix: bool,
     pub(crate) saw_git_header: bool,
     pub(crate) saw_git_metadata_change: bool,
     pub(crate) all_git_paths: BTreeSet<String>,
@@ -58,6 +59,8 @@ pub(crate) struct DiffPatchState {
     in_git_section: bool,
     section_no_prefix: bool,
     section_header_dest: Option<String>,
+    // Paths from a header that looks reversed, until rename or copy metadata proves a real move between those folders.
+    section_reversed_paths: Option<String>,
     expected_to_header: Option<&'static str>,
     section_rename_or_copy_dest: Option<String>,
     section_blob_id: Option<String>,
@@ -172,6 +175,7 @@ fn finish_git_section(state: &mut DiffPatchState, line_map: &mut DiffPatchLineMa
     {
         line_map.saw_incomplete_section = true;
     }
+    line_map.saw_reversed_prefix |= state.section_reversed_paths.is_some();
     let destination = git_section::record_section_destination(state, line_map);
     if let (Some(dest), Some(blob)) = (destination, state.section_blob_id.take()) {
         line_map.blob_hashes.insert(dest, blob);
@@ -320,6 +324,7 @@ mod git_section {
         state.section_saw_change = false;
         state.pending_content = None;
         line_map.saw_git_header = true;
+        state.section_reversed_paths = binary::reversed_header_paths(rest);
         let Some((old, new)) = split_git_header_paths(rest) else {
             line_map.saw_incomplete_section = true;
             return;
@@ -510,6 +515,11 @@ fn handle_git_rename_or_copy_metadata(
                 return true;
             }
             line_map.all_git_paths.insert(path.clone());
+            // A real move from b/ to a/ repeats its full destination here. Git never writes its own prefixes on this line.
+            let destination = format!(" {raw}");
+            state
+                .section_reversed_paths
+                .take_if(|paths| paths.ends_with(&destination));
             // A prefixless move from a/ to b/ looks prefixed until the literal destination is known.
             state.section_no_prefix |= path
                 .strip_prefix("b/")
