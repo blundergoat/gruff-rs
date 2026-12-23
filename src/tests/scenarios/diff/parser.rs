@@ -250,9 +250,9 @@ fn normalized_blob_preserves_bytes_across_read_boundaries() {
     assert!(git_blob_hex_digests(&b"x\0\r\n"[..], 3, true).is_none());
 }
 
-/// Compare same-named files in a member and its repository. Unselected files must never break a tie.
+/// Compare same-named files in a member and its repository. A file the scan ignores still shows where the patch starts.
 #[test]
-fn nested_patch_uses_only_discovered_paths_for_blob_matching() {
+fn nested_patch_compares_every_file_it_names() {
     let repo = tempdir().expect("repo");
     let member = repo.path().join("member");
     fs::create_dir(repo.path().join(".git")).expect("git marker");
@@ -292,10 +292,14 @@ fn nested_patch_uses_only_discovered_paths_for_blob_matching() {
     fs::write(repo.path().join("lib.rs"), "hello\r\n").unwrap();
     assert!(matches_member(edit));
     fs::write(repo.path().join("lib.rs"), "root\n").unwrap();
-    // The ignored file matches the member's blob ID. Counting it would wrongly tip the ambiguous `lib.rs` edit towards the member.
-    let unrelated = edit.replace("lib.rs", "other.rs");
+    // Both edits come from one patch, so the ignored file's blob ID places the ambiguous `lib.rs` edit in the member too.
+    let ignored = edit.replace("lib.rs", "other.rs");
     let ambiguous = edit.replace("index 1111111..ce01362\n", "");
-    assert!(!matches_member(&format!("{ambiguous}{unrelated}")));
+    assert!(!matches_member(&ambiguous));
+    assert!(matches_member(&format!("{ambiguous}{ignored}")));
+    // An identical edit at both levels, such as a licence year, adds one match to each side and must not hide the member's own match.
+    fs::write(repo.path().join("other.rs"), "hello\n").expect("root twin");
+    assert!(matches_member(&format!("{edit}{ignored}")));
     fs::write(repo.path().join("lib.rs"), "hello\n").expect("same contents");
     assert!(!matches_member(edit), "ties belong to the repository root");
 }

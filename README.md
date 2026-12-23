@@ -100,7 +100,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile.
 
 ## Output Formats
 

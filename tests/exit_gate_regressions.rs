@@ -374,6 +374,52 @@ fn hook_diff_exports_literal_paths() {
     }
 }
 
+/// A project with its own `.gitignore` can keep sources in a folder called `build`. Their old findings must match in the Git base too.
+/// The two names cover both ways the hook narrows that base, because `tests.rs` also brings its neighbours.
+#[test]
+fn hook_diff_applies_ignore_rules_to_the_git_base() {
+    for name in ["blob.rs", "tests.rs"] {
+        let project = unwrap_project();
+        let root = project.path();
+        fs::write(root.join(".gitignore"), "/target\n").expect("ignore rules");
+        fs::create_dir_all(root.join("src/build")).expect("source folder");
+        let path = root.join("src/build").join(name);
+        fs::write(&path, UNWRAP_SOURCE).expect("source");
+        commit_all(root);
+        fs::write(&path, format!("{UNWRAP_SOURCE}\n")).expect("blank line");
+        let result = run(root, "hook . --diff HEAD --diff-git-unsafe --no-config");
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert!(rows(&result, "findings").is_empty(), "{name}: {result:?}");
+    }
+}
+
+/// Git describes an unresolved merge without ordinary hunks, so the hook must check the whole file instead of nothing.
+#[test]
+fn hook_diff_checks_files_with_merge_conflicts() {
+    let project = unwrap_project();
+    let root = project.path();
+    let path = root.join("src/lib.rs");
+    let edit = |name: &str| fs::write(&path, UNWRAP_SOURCE.replace("old", name)).expect("edit");
+    let git = |command: &str| {
+        let mut process = Command::new("git");
+        process.current_dir(root).args(command.split(' '));
+        process.output().expect("run git")
+    };
+    commit_all(root);
+    edit("theirs");
+    git("stash -q");
+    edit("ours");
+    commit_all(root);
+    assert_eq!(git("stash pop -q").status.code(), Some(1), "conflict");
+    edit("merged");
+    let result = run(root, "hook . --diff unstaged --diff-git-unsafe --no-config");
+    let findings = rows(&result, "findings");
+    assert!(
+        findings.iter().any(|row| row["symbol"] == "merged"),
+        "{result:?}"
+    );
+}
+
 /// An unchanged parent can prove a helper is test-only without adding to the analysed file count.
 /// A second parent that uses it in production must keep the unwrap warning.
 #[test]

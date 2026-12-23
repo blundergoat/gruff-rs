@@ -14,7 +14,7 @@
 ### Changed
 
 - **BREAKING:** `hook --diff` with a ref, `staged` or `unstaged` no longer checks untracked files, so a hook that failed on a new untracked file can now pass. Use `--diff working-tree` to include them.
-- **BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:`, contains a literal backslash on POSIX, or is not valid UTF-8. Rename the file, because reports cannot identify it reliably. Diff scans check only the changed files.
+- **BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:`, contains a literal backslash on POSIX, or is not valid UTF-8. Rename the file or exclude it with `paths.ignore`, because reports cannot identify it reliably. Diff scans check only the changed files.
 - **BREAKING:** `analyse` and `hook` now exit with code `2` for a directory link to source files outside the project, which they used to skip. With `--diff`, the same applies to a linked file. Pass the real path instead. Links that hold only ignored or unsupported files still pass.
 - `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
 - Valid empty stdin patches now exit `0` with `analysedFiles: 0` and zero diagnostics, and valid quiet or zero-match diff runs no longer emit unconditional `patch-filter` or `partial-context-rule-suppressed` diagnostics under `--fail-on-diagnostics`.
@@ -26,7 +26,10 @@
 - `hook --diff working-tree` now includes untracked files with non-ASCII names.
 - `analyse --diff` now checks changed files that you name through a symlink, including with `--diff -`. `hook --diff` no longer reports their existing findings as new.
 - `analyse --format json` no longer crashes when you name a directory link to a folder outside the project.
-- Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root), analyse pure rename-only destinations whole-file, validate base85 row lengths, octal modes, binary blocks, and lone new-file headers, and skip unrelated broken or non-portable files on zero-match `hook <dir> --diff -` runs.
+- Stdin patches in nested crates now resolve both `--relative` and `--no-relative` paths (ties resolve to repo root) by comparing every file the patch names, including files that Gruff does not scan. They also analyse pure rename-only destinations whole-file, validate base85 row lengths, octal modes, binary blocks, and lone new-file headers, and skip unrelated broken or non-portable files on zero-match `hook <dir> --diff -` runs.
+- `hook --diff` no longer reports old findings in a folder such as `build/` as new when the project's `.gitignore` allows that folder.
+- Git diff scans check files with unresolved merge conflicts in full. `hook --diff unstaged` used to miss their findings.
+- `analyse --diff` no longer fails when a changed file excluded by `paths.ignore` has a name such as `a:b.rs`.
 - `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
 - `hook --report-size-crossings` now emits JSON `usage-error` for `--diff` with `--baseline` or `^!`/`^@`/`^-` ranges, clears findings on fatal current diagnostics, and rejects ambiguous refs.
 

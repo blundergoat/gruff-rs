@@ -91,6 +91,28 @@ pub(crate) fn report_context(
     }
 }
 
+/// Leave out of `report` each ignored or changed file inside the project whose name JSON cannot express, such as `a:b.rs`.
+/// Discovery refuses to scan such a file, so no result is lost. A path outside the project stays, and `validate_required_paths` refuses it.
+/// Returns unit.
+pub(crate) fn omit_unnameable_paths(report: &mut AnalysisReport) {
+    let root = &report.machine_context.project_root;
+    let keep = |path: &str| {
+        let inside = matches!(
+            Path::new(path).components().next(),
+            Some(std::path::Component::Normal(_))
+        );
+        !inside || relative_machine_path(path, root).is_some()
+    };
+    report
+        .paths
+        .ignored_path_details
+        .retain(|detail| keep(&detail.path));
+    report.paths.ignored_paths.retain(|path| keep(path));
+    if let Some(diff) = &mut report.machine_context.diff {
+        diff.changed_files.retain(|path| keep(path));
+    }
+}
+
 /// Reject a required path when JSON cannot express it without publishing an outside path.
 /// Returns success for a representable `report` or an error naming only the invalid path's last component.
 /// Returns unit on success.

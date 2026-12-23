@@ -48,6 +48,47 @@ fn nonportable_sources_refuse_the_scan() {
     }
 }
 
+/// Ignoring a file whose name reports cannot express must let the scan of the other files finish.
+#[cfg(unix)]
+#[test]
+fn ignored_nonportable_names_do_not_fail_the_scan() {
+    for name in ["a:b.rs", "dir\\name.rs"] {
+        let project = tempdir().expect("project");
+        let root = project.path();
+        fs::write(root.join("lib.rs"), "pub fn probe() {}\n").expect("source");
+        fs::write(root.join(name), "").expect("ambiguous source");
+        let config =
+            format!("schemaVersion: gruff-rs.config.v1\npaths:\n  ignore:\n    - '{name}'\n");
+        fs::write(root.join(".gruff-rs.yaml"), config).expect("config");
+        // The ignored file also has an unstaged edit, so a diff scan sees its name as changed.
+        run_git(root, &["init", "-q"]);
+        run_git(root, &["add", "."]);
+        fs::write(root.join(name), "// edited\n").expect("ignored edit");
+        for arguments in [
+            ["analyse", ".", "--fail-on", "none", "--format", "json"].as_slice(),
+            &["summary", ".", "--format", "json"],
+            &["hook", "."],
+            &[
+                "analyse",
+                ".",
+                "--diff=unstaged",
+                "--diff-git-unsafe",
+                "--format",
+                "json",
+            ],
+        ] {
+            let output = run(root, arguments);
+            assert_eq!(output.status.code(), Some(0), "{arguments:?}: {output:?}");
+            // JSON writes one backslash as two.
+            let quoted = serde_json::json!(name).to_string();
+            assert!(
+                !json_output(&output).to_string().contains(&quoted),
+                "{quoted}"
+            );
+        }
+    }
+}
+
 /// Both commands limit security grades to two pillars and reject an unrelated include.
 #[test]
 fn security_profile_limits_execution_and_score() {

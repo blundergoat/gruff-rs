@@ -640,6 +640,7 @@ fn analyse_in_project(
     .map_err(RunFailure::Baseline)?;
     let mut report = build_report(project_root, options, config, inputs);
     if matches!(options.format, OutputFormat::Json) {
+        machine_contract::omit_unnameable_paths(&mut report);
         machine_contract::validate_required_paths(&report).map_err(RunFailure::ReportPath)?;
     }
     record_history_if_requested(project_root, options, config, &mut report);

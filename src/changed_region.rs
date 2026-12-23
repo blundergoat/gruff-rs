@@ -39,7 +39,7 @@ pub(crate) fn resolve_diff_filter(
     let paths = &options.paths;
     let (patch, scope) = match selection {
         DiffSelection::Patch { path, scope } => {
-            (parse_patch_selection(project_root, path, files)?, *scope)
+            (parse_patch_selection(project_root, path)?, *scope)
         }
         DiffSelection::Git {
             mode,
@@ -96,14 +96,10 @@ fn read_diff_patch(project_root: &Path, path: &Path) -> Result<String, String> {
         .map_err(|error| format!("unable to read --diff-patch {}: {error}", path.display()))
 }
 
-/// Read `path` relative to `project_root` and use discovered `files` to resolve nested patch paths without running Git.
+/// Read `path` relative to `project_root` and resolve nested patch paths without running Git.
 /// Returns the line map or an error for unreadable input, paths outside the project or an invalid patch.
 /// Only stdin (`-`) accepts blank input. Other input needs a hunk or a Git metadata change.
-fn parse_patch_selection(
-    project_root: &Path,
-    path: &Path,
-    files: &[SourceFile],
-) -> Result<DiffPatchLineMap, String> {
+fn parse_patch_selection(project_root: &Path, path: &Path) -> Result<DiffPatchLineMap, String> {
     let patch_text = read_diff_patch(project_root, path)?;
     // A clean `git diff` can produce an empty pipe, which selects no files.
     if path == Path::new("-") && patch_text.trim().is_empty() {
@@ -112,7 +108,7 @@ fn parse_patch_selection(
     let mut patch = parse_unified_diff(&patch_text);
     validate_parsed_patch(path, &patch)?;
     if patch.saw_git_header && !patch.changed_files().is_empty() {
-        nested_patch_root::resolve_nested_git_patch(project_root, &mut patch, files);
+        nested_patch_root::resolve_nested_git_patch(project_root, &mut patch);
     }
     Ok(patch)
 }
@@ -245,7 +241,8 @@ pub(crate) fn explicit_ranges_patch(
 }
 
 /// Choose files to export from `base_ref` under `project_root`. Only a directory-selected `tests.rs` needs unchanged Rust siblings.
-/// Returns the paths selected by `options` plus that ownership context, or an error if Git cannot list the tree.
+/// Each `.gitignore` above a selected file comes along, because discovery skips folders such as `build/` in a project that has none.
+/// Returns the paths selected by `options` plus that context, or an error if Git cannot list the tree.
 pub(crate) fn git_base_tree_paths(
     project_root: &Path,
     base_ref: &str,
@@ -271,8 +268,14 @@ pub(crate) fn git_base_tree_paths(
         .filter(|path| path.ends_with("tests.rs"))
         .filter_map(Path::parent)
         .collect();
+    let ignore_files: BTreeSet<_> = files
+        .iter()
+        .flat_map(|file| Path::new(file).ancestors().skip(1))
+        .map(|folder| folder.join(".gitignore"))
+        .collect();
     if directories.is_empty() {
-        let paths: Vec<_> = files.iter().map(PathBuf::from).collect();
+        let sources = files.iter().map(PathBuf::from);
+        let paths: Vec<_> = sources.chain(ignore_files).collect();
         return list_git_tree_paths(project_root, base_ref, &paths);
     }
     // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
@@ -283,6 +286,8 @@ pub(crate) fn git_base_tree_paths(
             || (source.extension().is_some_and(|ext| ext == "rs")
                 && source.parent().is_some_and(|dir| directories.contains(dir)))
     });
+    let ignore_files: Vec<_> = ignore_files.into_iter().collect();
+    paths.extend(list_git_tree_paths(project_root, base_ref, &ignore_files)?);
     Ok(paths)
 }
 
@@ -416,14 +421,35 @@ fn read_git_diff(
     if let GitComparison::Staged(base) = comparison {
         refuse_unstaged_edits(project_root, paths, base)?;
     }
-    // `git diff HEAD` omits untracked files, so working-tree scans include each one as a whole-file change.
-    if matches!(comparison, GitComparison::WorkingTree(_)) {
-        for path in git_untracked_files(project_root, paths)? {
-            parsed.whole_files.insert(path.clone());
-            parsed.lines_by_file.entry(path).or_default();
-        }
+    for path in files_without_hunks(project_root, paths, comparison, &patch)? {
+        parsed.whole_files.insert(path.clone());
+        parsed.lines_by_file.entry(path).or_default();
     }
     Ok(parsed)
+}
+
+/// Find changed files under `paths` that `patch` cannot describe line by line, so the scan checks each one whole.
+/// Git prints a merge conflict as a combined diff with `@@@` hunks, and a working-tree `comparison` omits untracked files.
+/// Returns their report paths, or the error from running Git in `project_root`.
+fn files_without_hunks(
+    project_root: &Path,
+    paths: &[PathBuf],
+    comparison: GitComparison<'_>,
+    patch: &str,
+) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    let is_conflict =
+        |line: &str| line.starts_with("diff --cc ") || line.starts_with("* Unmerged path ");
+    if patch.lines().any(is_conflict) {
+        let mut command = vec!["diff", "--relative", "--no-ext-diff"];
+        command.extend(["--name-only", "--diff-filter=U", "-z"]);
+        files.extend(git_file_names(project_root, &command, paths)?);
+    }
+    if matches!(comparison, GitComparison::WorkingTree(_)) {
+        let command = ["ls-files", "--others", "--exclude-standard", "-z"];
+        files.extend(git_file_names(project_root, &command, paths)?);
+    }
+    Ok(files)
 }
 
 /// Give each linked file that `options` names its target's changes in `patch`, because a scan reports it under the name the caller typed.
@@ -774,13 +800,15 @@ fn git_stdout_or_error(output: std::process::Output) -> Result<Vec<u8>, String> 
     Ok(output.stdout)
 }
 
-/// Find untracked files under `paths` that Git does not ignore so working-tree scans can check each new file in full.
-/// Returns normalised report paths or the error from running `git ls-files` in `project_root`.
-fn git_untracked_files(project_root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
-    let output = git_output(
-        project_root,
-        &git_args_with_paths(&["ls-files", "--others", "--exclude-standard", "-z"], paths),
-    )?;
+/// List the files a Git `command` prints under `paths`, for changes that a diff leaves out or cannot show line by line.
+/// `command` must separate names with NUL bytes.
+/// Returns normalised report paths or the error from running Git in `project_root`.
+fn git_file_names(
+    project_root: &Path,
+    command: &[&str],
+    paths: &[PathBuf],
+) -> Result<Vec<String>, String> {
+    let output = git_output(project_root, &git_args_with_paths(command, paths))?;
     // NUL separation keeps Git from quoting non-ASCII names and embedded newlines.
     Ok(output
         .split_terminator('\0')
@@ -869,13 +897,9 @@ fn symbol_matches(symbol: Option<&str>, block_name: &str) -> bool {
 pub(crate) mod nested_patch_root {
     use super::*;
 
-    /// Rebase the changed paths in `patch` relative to `project_root`, using only names from the discovered `files` to choose a base.
+    /// Rebase the changed paths in `patch` relative to `project_root`, using the files on disk to choose a base.
     /// If no enclosing `.git` entry is found, leave the paths as supplied. Returns unit.
-    pub(super) fn resolve_nested_git_patch(
-        project_root: &Path,
-        patch: &mut DiffPatchLineMap,
-        files: &[SourceFile],
-    ) {
+    pub(super) fn resolve_nested_git_patch(project_root: &Path, patch: &mut DiffPatchLineMap) {
         let canonical_project = project_root
             .canonicalize()
             .unwrap_or_else(|_| project_root.to_path_buf());
@@ -892,7 +916,7 @@ pub(crate) mod nested_patch_root {
             return;
         }
         let chosen_base = if launch_dir != repo_root
-            && patch_prefers_launch_base(patch, &launch_dir, &repo_root, &canonical_project, files)
+            && patch_prefers_launch_base(patch, &launch_dir, &repo_root)
         {
             &launch_dir
         } else {
@@ -916,29 +940,16 @@ pub(crate) mod nested_patch_root {
         None
     }
 
-    /// Compare destinations in `patch` against names discovered in `files` under `project_root`.
+    /// Compare every destination in `patch` with the files on disk, including files this scan will not check.
+    /// All paths in one patch start from the same folder, so an unscanned `LICENSE` is evidence for the sources beside it.
     /// Returns true when `launch_base` has more matching blobs than `repo_root`, or more readable files if neither has a match.
     /// Equal positive match counts favour the repository root even if more files exist in the launch directory.
     fn patch_prefers_launch_base(
         patch: &DiffPatchLineMap,
         launch_base: &Path,
         repo_root: &Path,
-        project_root: &Path,
-        files: &[SourceFile],
     ) -> bool {
-        let admitted: BTreeSet<_> = files
-            .iter()
-            .map(|file| Path::new(&file.display_path))
-            .collect();
-        let candidate = |base: &Path, rel: &str| {
-            let path = base.join(rel);
-            if let Ok(display) = path.strip_prefix(project_root) {
-                if !admitted.contains(display) {
-                    return None;
-                }
-            }
-            open_regular_file(base, Path::new(rel))
-        };
+        let candidate = |base: &Path, rel: &str| open_regular_file(base, Path::new(rel));
         let destinations = patch.changed_files();
         // With no local candidate, repository-relative paths win without reading any file contents.
         if !destinations
