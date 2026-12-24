@@ -100,7 +100,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
 
 ## Output Formats
 
@@ -138,7 +138,7 @@ Generic CI command:
 ./.cargo-tools/bin/gruff-rs analyse . --format github --fail-on warning --no-baseline
 ```
 
-The composite GitHub Action requires a release with platform archives. For the 0.6.0 release, which has no archives, install with `cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools` in your workflow.
+The composite GitHub Action requires a release with platform archives. Releases before 0.8.0 have none, so install those with `cargo install gruff-rs --locked --version X.Y.Z --root ./.cargo-tools` in your workflow.
 
 <!-- gruff-docs:begin action-version -->
 
@@ -164,7 +164,7 @@ jobs:
 
 <!-- gruff-docs:end action-version -->
 
-Pin the action to a full 40-character commit SHA and set the matching `version:`. The SHA fixes the action code and `version` picks the binary release. An exact tag such as `v0.6.0` can infer `version`, but tags can move, and `latest` is refused.
+Pin the action to a full 40-character commit SHA and set the matching `version:`. The SHA fixes the action code and `version` picks the binary release. An exact tag such as `v0.8.0` can infer `version`, but tags can move, and `latest` is refused.
 
 `argv` takes one literal argument per non-empty line; spaces stay inside the argument and blank lines are rejected. `working-directory` and `output-file` must resolve inside `GITHUB_WORKSPACE`, even after symlinks are resolved. The installer downloads only from `blundergoat/gruff-rs` GitHub releases and checks the archive against its `.sha256` sidecar, which catches corruption or a mismatched download but cannot prove who published it, because both files come from the same release. The free-form `args` input was removed in 0.5.0; a non-empty value fails with a migration message.
 
@@ -284,7 +284,7 @@ custom_rules:
     pattern: '(?m)^[ \t]*//[ \t]*HACK\b'
 ```
 
-Custom rules are intentionally regex-only in `0.6.x`; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
+Custom rules are intentionally regex-only; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
 
 ## Baselines And Changed-Code Scans
 
@@ -295,6 +295,8 @@ Baselines suppress reviewed findings by a line-free identity and a reviewed coun
 ./.cargo-tools/bin/gruff-rs analyse src --baseline --fail-on warning
 ./.cargo-tools/bin/gruff-rs analyse src --no-baseline --fail-on none
 ```
+
+Save a baseline from a full run. `--generate-baseline` exits with code `2` with any changed-line option, and leaves the existing file unchanged when the scan fails or another Gruff tool wrote it. Pass `--force` to replace another tool's file.
 
 A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 

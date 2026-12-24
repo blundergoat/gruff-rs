@@ -44,8 +44,16 @@ Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON s
 1. **BREAKING: Git diff hooks skip untracked files.** `hook --diff` with a ref, `staged` or `unstaged` no longer checks them, so a hook that failed on a new file can now pass. Use `--diff working-tree` to include them.
 2. **BREAKING: some file names stop a scan.** A source path that starts with a drive prefix such as `C:`, contains a literal backslash on Linux or macOS, or is not valid UTF-8 exits with code `2`. Rename the file or exclude it with `paths.ignore`.
 3. **BREAKING: links out of the project stop a scan.** Naming a linked directory with source files outside the project exits with code `2`. With `--diff`, a linked file does too. Pass the real path instead.
-4. **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
-5. **`migrate-config` rejects repeated keys.** Remove duplicate keys from the old config before you run it. Scans still use the last value.
+4. **BREAKING: moved files are checked in full.** `analyse --diff` and `analyse --since` report every finding in a file that you move or rename without editing, so a gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
+5. **BREAKING: a changed-line run can't save a baseline.** `analyse --generate-baseline` exits with code `2` with `--diff`, `--diff-base`, `--diff-patch`, `--since` or `--changed-ranges`, because it would drop every review outside the changed code. Save from a run without those options.
+6. **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+7. **Two more kinds of patch exit with code `2`.** `--diff-patch` and `--diff -` refuse a patch that names an added or deleted file without its content, as `git diff -D` does for deletions. They also refuse a patch made with `diff.mnemonicPrefix`. Pipe the patch without `-D`, and with `--src-prefix=a/ --dst-prefix=b/`.
+8. **A source file with a NUL byte fails a diff scan.** `analyse --diff` and `analyse --since` now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
+9. **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if `gruff-baseline.json` was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
+10. **A failed scan saves no baseline.** If a file does not parse, `analyse --generate-baseline` exits with code `2` and writes nothing. Fix the file or add it to `paths.ignore`, then save again.
+11. **`migrate-config` rejects repeated keys.** Remove duplicate keys from the old config before you run it. Scans still use the last value.
+
+Install `0.8.0` with `cargo install gruff-rs --locked --version 0.8.0 --root ./.cargo-tools`. To go back, install `0.7.0` the same way and restore the config and baseline you had before the upgrade.
 
 ## What changes in `0.7.0`
 

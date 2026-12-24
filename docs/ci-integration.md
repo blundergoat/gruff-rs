@@ -4,7 +4,7 @@ gruff-rs is designed to run as a deterministic CI quality gate.
 
 ## GitHub Actions
 
-The action downloads a platform archive. Version 0.6.0 has no published archives, so use the [Cargo install](../README.md#install) in CI for that version. The example below shows the inputs for a release with archives.
+The action downloads a platform archive. Releases before 0.8.0 have no published archives, so use the [Cargo install](../README.md#install) in CI for those.
 
 ```yaml
 name: gruff-rs
@@ -19,10 +19,10 @@ jobs:
       security-events: write # needed by upload-sarif
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.6.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.6.0
+      # Replace the placeholder with the reviewed commit for v0.8.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.8.0
         with:
-          version: 0.6.0
+          version: 0.8.0
           argv: |
             analyse
             src
@@ -37,7 +37,7 @@ jobs:
 ```
 
 Replace `FULL_40_CHARACTER_COMMIT_SHA` with the reviewed full commit SHA for
-v0.6.0 and keep `version: 0.6.0` in step with it. The SHA pins the action code;
+v0.8.0 and keep `version: 0.8.0` in step with it. The SHA pins the action code;
 `version` picks the binary, and a full-SHA caller must always supply it. An
 exact action tag can infer its matching version, but tags can move. `latest`,
 and an omitted version on a ref that is not a release tag, fail closed.

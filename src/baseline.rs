@@ -158,10 +158,10 @@ fn baseline_document(
     })
 }
 
-/// Protect an older, unreadable, or unrecognized baseline at the shared default path during an upgrade.
+/// Protect an older, unreadable, or unrecognized baseline, or another tool's, at the shared default path.
 ///
 /// `output_path` is where the baseline will be written, and only a file with the default baseline name is checked; `force` skips the check.
-/// Returns success for an absent file or the current schema, or an error directing the caller to migrate or choose another output path.
+/// Returns success for an absent file or this port's current schema, or an error directing the caller to migrate or choose another path.
 /// Returns unit on success.
 fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<(), String> {
     // A caller can choose a distinct destination or use `--force` to opt into replacing a baseline.
@@ -184,7 +184,16 @@ fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<
     let schema = document.get("schemaVersion").and_then(Value::as_str);
     // A current baseline can be regenerated in place. A legacy or unidentified one keeps its rollback value.
     if schema == Some(BASELINE_SCHEMA_VERSION) {
-        return Ok(());
+        let writer = document.get("toolLanguage").and_then(Value::as_str);
+        if writer == Some(TOOL_LANGUAGE) {
+            return Ok(());
+        }
+        // Every port uses the same default name, so this file can hold the reviews of another tool in the project.
+        return Err(format!(
+            "baseline {} was written by {} and this run is {TOOL_LANGUAGE}; generating over it would discard those reviews. Choose another output path, or pass --force to overwrite it",
+            output_path.display(),
+            writer.unwrap_or("an unnamed port"),
+        ));
     }
     Err(format!(
         "{} is a {:?} baseline, not {BASELINE_SCHEMA_VERSION:?}; generating over it would destroy the retreat path. Migrate it with `gruff-rs analyse --migrate-baseline {} --generate-baseline <new path>`, or pass --force to overwrite it",

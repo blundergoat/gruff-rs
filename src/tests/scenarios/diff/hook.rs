@@ -562,23 +562,23 @@ pub(crate) fn hook_diff_base_export_handles_more_names_than_a_command_line_holds
     let repo = tempdir().expect("tempdir");
     init_git_repo(repo.path());
     fs::create_dir_all(repo.path().join("src")).expect("src dir");
-    for name in [".gitignore", "src/lib.rs", "src/tests.rs"] {
+    for name in [".gitignore", ".ignore", "src/lib.rs", "src/tests.rs"] {
         fs::write(repo.path().join(name), "\n").expect("base file write");
     }
     git(repo.path(), &["add", "-A"]);
     let base = crate::changed_region::git_output(repo.path(), &["write-tree".into()])
         .expect("base tree write");
-    // Linux allows 2 MB of arguments. The folder names are long because each folder also adds a `.gitignore` lookup.
+    // Linux allows 2 MB of arguments. The folder names are long because each folder also adds ignore-file lookups.
     let added: Vec<_> = (0..40_000)
         .map(|index| format!("{}{index}/new.json", "n".repeat(100)))
         .collect();
 
     // An edited `tests.rs` takes a separate lookup that also brings its siblings.
     for (edited, expected) in [
-        ("src/lib.rs", vec![".gitignore", "src/lib.rs"]),
+        ("src/lib.rs", vec![".gitignore", ".ignore", "src/lib.rs"]),
         (
             "src/tests.rs",
-            vec![".gitignore", "src/lib.rs", "src/tests.rs"],
+            vec![".gitignore", ".ignore", "src/lib.rs", "src/tests.rs"],
         ),
     ] {
         let files = added.iter().cloned().chain([edited.to_string()]).collect();

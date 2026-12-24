@@ -271,7 +271,7 @@ pub(crate) fn git_base_tree_paths(
     let ignore_files: BTreeSet<_> = files
         .iter()
         .flat_map(|file| Path::new(file).ancestors().skip(1))
-        .map(|folder| folder.join(".gitignore"))
+        .flat_map(|folder| [".gitignore", ".ignore"].map(|name| folder.join(name)))
         .collect();
     if directories.is_empty() {
         let sources = files.iter().map(PathBuf::from);

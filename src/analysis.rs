@@ -910,6 +910,7 @@ type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
 /// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
 /// `diagnostics` gains one `baseline-collision` entry per collision.
 /// Set `whole_project` for a full scan. Missing findings count as resolved only when diagnostics also confirm that the source checks completed.
+/// A failure in `diagnostics` stops a generated baseline from being written, so the existing file keeps its reviews.
 ///
 /// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
 /// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
@@ -922,6 +923,10 @@ fn resolve_run_baseline(
     diagnostics: &mut Vec<RunDiagnostic>,
     whole_project: bool,
 ) -> Result<RunBaseline, String> {
+    // An invalid scan, such as one with a file that does not parse, would replace accepted reviews with partial findings.
+    if options.generate_baseline.is_some() && diagnostics.iter().any(RunDiagnostic::is_failure) {
+        return Ok((None, None, summarize(findings)));
+    }
     let position = declaration_position_from_blocks(function_blocks_by_file);
     let (resolution, summary) = resolve_baseline(
         project_root,

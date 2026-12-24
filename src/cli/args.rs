@@ -74,7 +74,12 @@ pub(crate) struct AnalyseArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
     pub(crate) baseline: Option<PathBuf>,
     /// Write current findings to a baseline file, defaulting to gruff-baseline.json.
-    #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = DEFAULT_BASELINE,
+        conflicts_with_all = ["diff", "diff_base", "diff_patch", "since", "changed_ranges"]
+    )]
     pub(crate) generate_baseline: Option<PathBuf>,
     /// 0.5 baseline whose reviewed findings are carried into --generate-baseline; the original is left untouched.
     #[arg(long, value_name = "PATH", requires = "generate_baseline")]

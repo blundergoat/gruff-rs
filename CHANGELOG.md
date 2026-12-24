@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8.0 - 2026-12-20
+## v0.8.0 - 2026-12-24
 
 ### Added
 
@@ -17,6 +17,7 @@
 - **BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:`, contains a literal backslash on POSIX, or is not valid UTF-8. Rename the file or exclude it with `paths.ignore`, because reports cannot identify it reliably. Diff scans check only the changed files.
 - **BREAKING:** `analyse` and `hook` now exit with code `2` for a directory link to source files outside the project, which they used to skip. With `--diff`, the same applies to a linked file. Pass the real path instead. Links that hold only ignored or unsupported files still pass.
 - **BREAKING:** `analyse --diff` and `analyse --since` now report every finding in a file that you move or rename without editing, as `hook --diff` already did. A gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
+- **BREAKING:** `analyse --generate-baseline` now exits with code `2` with `--diff`, `--diff-base`, `--diff-patch`, `--since` or `--changed-ranges` and leaves the file unchanged. It used to replace the whole baseline with only the findings in the changed code. Save from a run without those options.
 - `gruff-rs init` now seeds `.antigravitycli/**` into `paths.ignore` and no longer seeds `.github/**`, so GitHub Actions workflow security rules run on newly initialized projects.
 - Valid empty stdin patches now exit `0` with `analysedFiles: 0` and zero diagnostics, and valid quiet or zero-match diff runs no longer emit unconditional `patch-filter` or `partial-context-rule-suppressed` diagnostics under `--fail-on-diagnostics`.
 - YAML parsing limits alias expansion and omits source excerpts from errors. Scans still use the last value of a repeated config key. Remove duplicate keys before running `migrate-config`, which rejects ambiguous settings.
@@ -32,6 +33,11 @@
 - Git diff scans check files with unresolved merge conflicts in full. `hook --diff unstaged` used to miss their findings.
 - `analyse --diff` no longer fails when a changed file excluded by `paths.ignore` has a name such as `a:b.rs`.
 - `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+- `analyse --diff-patch`, `analyse --diff -` and `hook --diff -` exit with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`. Empty files still pass.
+- `analyse --diff-patch`, `analyse --diff -` and `hook --diff -` exit with code `2` for a patch made with Git's `diff.mnemonicPrefix` setting. `--diff-patch` used to pass without reporting anything. Pipe `git diff --src-prefix=a/ --dst-prefix=b/` instead.
+- `analyse --diff` and `analyse --since` now check source files that Git marks as binary. If a file contains a NUL byte, they exit with code `2`.
+- `analyse --generate-baseline` no longer writes a baseline when the scan fails, for example on a file that does not parse. Your existing baseline stays unchanged. It used to lose the reviews for the file that failed.
+- `analyse --generate-baseline` no longer replaces a `gruff-baseline.json` written by another Gruff tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
 - `hook --report-size-crossings` now emits JSON `usage-error` for `--diff` with `--baseline` or `^!`/`^@`/`^-` ranges, clears findings on fatal current diagnostics, and rejects ambiguous refs.
 
 ## v0.7.0 - 2026-12-12
