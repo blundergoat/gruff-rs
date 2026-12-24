@@ -556,6 +556,48 @@ pub(crate) fn hook_diff_base_export_handles_newline_filenames() {
     );
 }
 
+/// A change that adds tens of thousands of files must not fail because their names overflow one Git command.
+#[test]
+pub(crate) fn hook_diff_base_export_handles_more_names_than_a_command_line_holds() {
+    let repo = tempdir().expect("tempdir");
+    init_git_repo(repo.path());
+    fs::create_dir_all(repo.path().join("src")).expect("src dir");
+    for name in [".gitignore", "src/lib.rs", "src/tests.rs"] {
+        fs::write(repo.path().join(name), "\n").expect("base file write");
+    }
+    git(repo.path(), &["add", "-A"]);
+    let base = crate::changed_region::git_output(repo.path(), &["write-tree".into()])
+        .expect("base tree write");
+    // Linux allows 2 MB of arguments. The folder names are long because each folder also adds a `.gitignore` lookup.
+    let added: Vec<_> = (0..40_000)
+        .map(|index| format!("{}{index}/new.json", "n".repeat(100)))
+        .collect();
+
+    // An edited `tests.rs` takes a separate lookup that also brings its siblings.
+    for (edited, expected) in [
+        ("src/lib.rs", vec![".gitignore", "src/lib.rs"]),
+        (
+            "src/tests.rs",
+            vec![".gitignore", "src/lib.rs", "src/tests.rs"],
+        ),
+    ] {
+        let files = added.iter().cloned().chain([edited.to_string()]).collect();
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from(".")],
+            diff: Some(DiffSelection::PriorFiles {
+                mode: "HEAD".to_string(),
+                files,
+            }),
+            ..default_test_options()
+        };
+        let mut listed =
+            crate::changed_region::git_base_tree_paths(repo.path(), base.trim(), &options)
+                .expect("base files are listed");
+        listed.sort();
+        assert_eq!(listed, expected, "{edited}");
+    }
+}
+
 /// A reviewed occurrence cannot hide a second occurrence introduced by the edit.
 #[test]
 pub(crate) fn hook_diff_new_only_keeps_a_newly_added_duplicate_line_finding() {

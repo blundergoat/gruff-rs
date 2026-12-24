@@ -275,8 +275,8 @@ pub(crate) fn git_base_tree_paths(
         .collect();
     if directories.is_empty() {
         let sources = files.iter().map(PathBuf::from);
-        let paths: Vec<_> = sources.chain(ignore_files).collect();
-        return list_git_tree_paths(project_root, base_ref, &paths);
+        let context: BTreeSet<_> = sources.chain(ignore_files).collect();
+        return list_git_tree_files(project_root, base_ref, &context);
     }
     // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
     let mut paths = list_git_tree_paths(project_root, base_ref, &operands)?;
@@ -286,12 +286,33 @@ pub(crate) fn git_base_tree_paths(
             || (source.extension().is_some_and(|ext| ext == "rs")
                 && source.parent().is_some_and(|dir| directories.contains(dir)))
     });
-    let ignore_files: Vec<_> = ignore_files.into_iter().collect();
-    paths.extend(list_git_tree_paths(project_root, base_ref, &ignore_files)?);
+    paths.extend(list_git_tree_files(project_root, base_ref, &ignore_files)?);
     Ok(paths)
 }
 
-/// List files under `paths` in the `base_ref` tree relative to `project_root`. An empty path list selects the whole tree.
+/// Windows allows 32,767 characters for a whole command. This limit on file names leaves room for Git's own arguments.
+const MAX_GIT_FILE_ARGUMENT_BYTES: usize = 24_000;
+
+/// List which of the exact `files` exist in the `base_ref` tree, relative to `project_root`.
+/// A large change can name more files than a command line holds. In that case, list the whole tree and keep the matches.
+/// Returns the paths found, or an error if Git cannot list the tree.
+fn list_git_tree_files(
+    project_root: &Path,
+    base_ref: &str,
+    files: &BTreeSet<PathBuf>,
+) -> Result<Vec<String>, String> {
+    // Each name also needs a separator and, if it contains a space on Windows, two quotes.
+    let argument_bytes: usize = files.iter().map(|file| file.as_os_str().len() + 3).sum();
+    if argument_bytes <= MAX_GIT_FILE_ARGUMENT_BYTES {
+        let files: Vec<_> = files.iter().cloned().collect();
+        return list_git_tree_paths(project_root, base_ref, &files);
+    }
+    let mut paths = list_git_tree_paths(project_root, base_ref, &[PathBuf::from(".")])?;
+    paths.retain(|path| files.contains(Path::new(path)));
+    Ok(paths)
+}
+
+/// List files under `paths` in the `base_ref` tree relative to `project_root`. Pass `.` for the whole tree, because an empty list matches nothing.
 /// Git separates names with NUL bytes so non-ASCII names arrive unquoted.
 /// Returns paths in Git order with blank entries dropped, or an error if the ref starts with a dash or Git fails.
 fn list_git_tree_paths(
