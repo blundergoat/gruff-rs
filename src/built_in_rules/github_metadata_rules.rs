@@ -153,13 +153,12 @@ pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut
 }
 
 /// Read a workflow's text as a generic YAML value for the permission checks that need its job structure.
-/// The text comes from the scanned repository, so it is read into `serde_yaml::Value` only, never into a typed value,
-/// and serde_yaml's own recursion and alias-expansion limits bound what a hostile file can cost.
+/// The shared YAML reader limits nesting and alias expansion in files from scanned repositories.
 ///
 /// `source` is the whole workflow text.
 /// Returns the parsed value, or `None` when the text is not valid YAML.
-fn parse_workflow(source: &str) -> Option<serde_yaml::Value> {
-    serde_yaml::from_str(source).ok()
+fn parse_workflow(source: &str) -> Option<Value> {
+    yaml::parse(source).ok()
 }
 
 /// A scoped workflow grant reaches no wider than one concrete, non-matrix job.
@@ -168,15 +167,15 @@ fn parse_workflow(source: &str) -> Option<serde_yaml::Value> {
 /// `workflow` is the parsed workflow.
 /// Returns true only when `jobs` holds exactly one job whose name is a non-empty string other than the `<<` merge key.
 /// That job needs a `steps` sequence and no `uses` or `strategy` key; a missing `jobs` mapping gives false.
-fn workflow_has_one_concrete_job(workflow: &serde_yaml::Value) -> bool {
-    let Some(jobs) = workflow.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
+fn workflow_has_one_concrete_job(workflow: &Value) -> bool {
+    let Some(jobs) = workflow.get("jobs").and_then(Value::as_object) else {
         return false;
     };
     jobs.len() == 1
         && jobs.iter().all(|(name, job)| {
-            name.as_str()
-                .is_some_and(|name| !name.is_empty() && name != "<<")
-                && job.get("steps").is_some_and(serde_yaml::Value::is_sequence)
+            !name.is_empty()
+                && name != "<<"
+                && job.get("steps").is_some_and(Value::is_array)
                 && job.get("uses").is_none()
                 && job.get("strategy").is_none()
         })
@@ -190,19 +189,16 @@ fn workflow_has_one_concrete_job(workflow: &serde_yaml::Value) -> bool {
 /// Returns true only when the top-level `permissions` mapping grants `write` to `contents` and to nothing else, and every
 /// job is a concrete job that inherits the grant and reads `secrets.GITHUB_TOKEN` or `github.token` in an expression.
 /// Returns false when a mapping is missing.
-fn workflow_contents_grant_used_by_every_job(workflow: &serde_yaml::Value) -> bool {
-    let Some(permissions) = workflow
-        .get("permissions")
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
+fn workflow_contents_grant_used_by_every_job(workflow: &Value) -> bool {
+    let Some(permissions) = workflow.get("permissions").and_then(Value::as_object) else {
         return false;
     };
     let written: Vec<&str> = permissions
         .iter()
         .filter(|(_, access)| access.as_str() == Some("write"))
-        .filter_map(|(scope, _)| scope.as_str())
+        .map(|(scope, _)| scope.as_str())
         .collect();
-    let Some(jobs) = workflow.get("jobs").and_then(serde_yaml::Value::as_mapping) else {
+    let Some(jobs) = workflow.get("jobs").and_then(Value::as_object) else {
         return false;
     };
     static TOKEN_EXPRESSION_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -215,8 +211,8 @@ fn workflow_contents_grant_used_by_every_job(workflow: &serde_yaml::Value) -> bo
         && jobs.values().all(|job| {
             job.get("uses").is_none()
                 && job.get("permissions").is_none()
-                && job.get("steps").is_some_and(serde_yaml::Value::is_sequence)
-                && serde_yaml::to_string(job).is_ok_and(|text| token_expression.is_match(&text))
+                && job.get("steps").is_some_and(Value::is_array)
+                && serde_saphyr::to_string(job).is_ok_and(|text| token_expression.is_match(&text))
         })
 }
 

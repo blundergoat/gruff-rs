@@ -250,6 +250,8 @@ pub(crate) enum Commands {
     Hook(HookArgs),
     /// Render a gruff report to stdout or a file.
     Report(ReportArgs),
+    /// List the available commands.
+    List,
     /// List gruff rule metadata.
     #[command(alias = "rules")]
     ListRules(ListRulesArgs),
@@ -265,6 +267,13 @@ pub(crate) enum Commands {
     Init(InitArgs),
     /// Rewrite a 0.5 config for the current schema, writing the result to a different file.
     MigrateConfig(MigrateConfigArgs),
+}
+
+/// Rule selection and scoring for analyse and report.
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Default,
+    Security,
 }
 
 // Formats accepted by the full analysis command.
@@ -539,7 +548,7 @@ mod tests {
     #[test]
     fn fail_threshold_deserialize_accepts_canonical_lowercase() {
         let parsed: FailThreshold =
-            serde_yaml::from_str("none").expect("lowercase none parses via serde");
+            serde_saphyr::from_str("none").expect("lowercase none parses via serde");
         assert!(matches!(parsed, FailThreshold::None));
     }
 
@@ -547,14 +556,14 @@ mod tests {
     #[test]
     fn fail_threshold_deserialize_is_case_insensitive() {
         let parsed: FailThreshold =
-            serde_yaml::from_str("Advisory").expect("capitalised value parses via serde");
+            serde_saphyr::from_str("Advisory").expect("capitalised value parses via serde");
         assert!(matches!(parsed, FailThreshold::Advisory));
     }
 
     /// Give a config user an actionable threshold error for the unsupported `never` value.
     #[test]
     fn fail_threshold_deserialize_yaml_rejects_never() {
-        let err = serde_yaml::from_str::<FailThreshold>("never")
+        let err = serde_saphyr::from_str::<FailThreshold>("never")
             .expect_err("never must reject via serde");
         assert!(
             err.to_string()
@@ -566,7 +575,7 @@ mod tests {
     /// Reject a misspelled config threshold before starting a scan.
     #[test]
     fn fail_threshold_deserialize_yaml_rejects_bogus() {
-        let err = serde_yaml::from_str::<FailThreshold>("bogus")
+        let err = serde_saphyr::from_str::<FailThreshold>("bogus")
             .expect_err("bogus must reject via serde");
         assert!(
             err.to_string().contains("advisory, warning, error, none"),

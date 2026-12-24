@@ -44,7 +44,7 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
 
     assert_eq!(value["contractVersion"], "gruff.hook.v2");
     assert_eq!(value["analyzer"]["name"], "gruff-rs");
-    // v2's twelve advertisements, each of which must be true of this port rather than merely present.
+    // Each advertised capability must be true of this port.
     for capability in [
         "baseline",
         "baselineV3",
@@ -57,6 +57,7 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
         "metadata",
         "newOnly",
         "scopeField",
+        "sizeBandCrossings",
         "stableIdentity",
     ] {
         assert_eq!(value["supports"][capability], true, "{capability}");
@@ -67,6 +68,10 @@ pub(crate) fn hook_capabilities_advertise_gruff_hook_v2() {
     assert_eq!(value["flags"]["diff"], "--diff");
     assert_eq!(value["flags"]["failOnDiagnostics"], "--fail-on-diagnostics");
     assert_eq!(value["flags"]["minConfidence"], "--min-confidence");
+    assert_eq!(
+        value["flags"]["sizeBandCrossings"],
+        "--report-size-crossings"
+    );
     assert_eq!(value["flagOrder"], "any");
 }
 
@@ -345,25 +350,129 @@ pub(crate) fn hook_reports_ignored_paths_and_config_errors_in_band() {
         .is_some_and(|text| text.contains("configuration")));
 }
 
+/// The hook requires Git permission and reports an existing violation once it reaches 75 lines, only on request.
+#[test]
+pub(crate) fn hook_size_crossings_preserve_new_only_and_require_git_permission() {
+    assert!(Cli::try_parse_from([
+        "gruff-rs",
+        "hook",
+        "--report-size-crossings",
+        "--diff",
+        "HEAD"
+    ])
+    .is_err());
+    let _guard = analysis_lock();
+    let repo = tempdir().expect("tempdir");
+    init_git_repo(repo.path());
+    std::fs::create_dir_all(repo.path().join("src")).expect("src");
+    let write = |lines: usize| {
+        // The signature, return expression and closing brace account for three lines of the measured function.
+        let body = "    value += 1;\n".repeat(lines - 3);
+        std::fs::write(repo.path().join("src/lib.rs"),
+            format!("//! Example.\n/// Grow the value.\npub fn grow(mut value: i32) -> i32 {{\n{body}    value\n}}\n")).expect("source");
+    };
+    write(60);
+    git(repo.path(), &["add", "src/lib.rs"]);
+    git(repo.path(), &["commit", "-m", "lower band"]);
+    let options = hook_diff_test_options();
+    let config = Config::default();
+    let prior = crate::hook::diff_base_stable_identities(repo.path(), &options, &config, "HEAD")
+        .expect("base");
+    for lines in [74, 75, 76] {
+        write(lines);
+        let mut legacy = analyse_lib_no_config(repo.path());
+        assert_has_rule(&legacy, "size.function-length");
+        crate::hook::apply_stable_identity_new_only(&mut legacy, &prior);
+        assert_missing_rule(&legacy, "size.function-length");
+        let mut requested = analyse_lib_no_config(repo.path());
+        crate::hook::apply_size_comparison(&mut requested, repo.path(), &options, &config, "HEAD")
+            .expect("comparison");
+        assert_eq!(
+            requested
+                .findings
+                .iter()
+                .filter(|row| row.rule_id == "size.function-length")
+                .count(),
+            usize::from(lines >= 75)
+        );
+    }
+
+    // Git can decorate or rename patch headers even in a pipe. The changed function must still reach the size comparison.
+    git(repo.path(), &["config", "color.ui", "always"]);
+    git(repo.path(), &["config", "diff.mnemonicPrefix", "true"]);
+    let patch = crate::changed_region::git_diff_patch(repo.path(), "HEAD", &[]).expect("diff");
+    assert!(patch.lines_by_file.contains_key("src/lib.rs"));
+
+    // A path absent from a valid commit has no prior occurrences to suppress.
+    let added = PathBuf::from("src/added.rs");
+    fs::copy(repo.path().join("src/lib.rs"), repo.path().join(&added)).expect("new file");
+    let added_options = || AnalysisOptions {
+        paths: vec![added.clone()],
+        ..hook_diff_test_options()
+    };
+    let mut new_report = run_project_analysis(repo.path(), added_options()).expect("analysis");
+    crate::hook::apply_size_comparison(
+        &mut new_report,
+        repo.path(),
+        &added_options(),
+        &config,
+        "HEAD",
+    )
+    .expect("new file has no prior version");
+    assert_has_rule(&new_report, "size.function-length");
+
+    // Selecting an untracked file still requires the pinned base. Falling back to the live HEAD would hide a missing base.
+    let select = |base: &str| {
+        let options = AnalysisOptions {
+            diff: Some(DiffSelection::GitFiles {
+                mode: "working-tree".into(),
+                commit: Some(base.into()),
+            }),
+            ..added_options()
+        };
+        crate::changed_region::resolve_diff_filter(repo.path(), &options, &[])
+    };
+    assert!(select("HEAD^").is_err());
+    let selected = select("HEAD").expect("valid base").expect("filter");
+    assert!(selected.patch.whole_files.contains("src/added.rs"));
+}
+
 /// Ask for an explicit opt-in before entering a Git-backed hook comparison.
 #[test]
 pub(crate) fn hook_diff_requires_the_unsafe_git_opt_in() {
-    // `--diff` executes Git on the target repo, so per ADR-019 it must be a
-    // hard error without the opt-in, exactly like `analyse --diff`. The Git-free
-    // hook paths (`--changed-ranges`, `--baseline`) stay ungated.
-    assert!(
-        Cli::try_parse_from([
-            "gruff-rs",
-            "hook",
-            "--diff",
-            "HEAD",
-            "--format",
-            "json",
-            "src/lib.rs",
-        ])
-        .is_err(),
-        "hook --diff must hard-error without --diff-git-unsafe"
-    );
+    // Git-executing `--diff` modes must hard-error without `--diff-git-unsafe` (ADR-019).
+    for mode in ["HEAD", "working-tree", "staged", "unstaged"] {
+        assert!(
+            Cli::try_parse_from([
+                "gruff-rs",
+                "hook",
+                "--diff",
+                mode,
+                "--format",
+                "json",
+                "src/lib.rs",
+            ])
+            .is_err(),
+            "hook --diff {mode} must hard-error without --diff-git-unsafe"
+        );
+    }
+
+    // Literal `--diff -` reads stdin as pure data without spawning Git, so it needs no opt-in.
+    let stdin_hook = Cli::try_parse_from([
+        "gruff-rs",
+        "hook",
+        "--diff",
+        "-",
+        "--format",
+        "json",
+        "src/lib.rs",
+    ])
+    .expect("hook --diff - parses without the unsafe opt-in");
+    let Commands::Hook(stdin_hook) = stdin_hook.command else {
+        panic!("expected hook command");
+    };
+    assert_eq!(stdin_hook.diff.as_deref(), Some("-"));
+    assert!(!stdin_hook.diff_git_unsafe);
 
     let allowed = Cli::try_parse_from([
         "gruff-rs",
@@ -445,6 +554,48 @@ pub(crate) fn hook_diff_base_export_handles_newline_filenames() {
         !base_identities.is_empty(),
         "base export should surface the oversized newline-path file finding"
     );
+}
+
+/// A change that adds tens of thousands of files must not fail because their names overflow one Git command.
+#[test]
+pub(crate) fn hook_diff_base_export_handles_more_names_than_a_command_line_holds() {
+    let repo = tempdir().expect("tempdir");
+    init_git_repo(repo.path());
+    fs::create_dir_all(repo.path().join("src")).expect("src dir");
+    for name in [".gitignore", ".ignore", "src/lib.rs", "src/tests.rs"] {
+        fs::write(repo.path().join(name), "\n").expect("base file write");
+    }
+    git(repo.path(), &["add", "-A"]);
+    let base = crate::changed_region::git_output(repo.path(), &["write-tree".into()])
+        .expect("base tree write");
+    // Linux allows 2 MB of arguments. The folder names are long because each folder also adds ignore-file lookups.
+    let added: Vec<_> = (0..40_000)
+        .map(|index| format!("{}{index}/new.json", "n".repeat(100)))
+        .collect();
+
+    // An edited `tests.rs` takes a separate lookup that also brings its siblings.
+    for (edited, expected) in [
+        ("src/lib.rs", vec![".gitignore", ".ignore", "src/lib.rs"]),
+        (
+            "src/tests.rs",
+            vec![".gitignore", ".ignore", "src/lib.rs", "src/tests.rs"],
+        ),
+    ] {
+        let files = added.iter().cloned().chain([edited.to_string()]).collect();
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from(".")],
+            diff: Some(DiffSelection::PriorFiles {
+                mode: "HEAD".to_string(),
+                files,
+            }),
+            ..default_test_options()
+        };
+        let mut listed =
+            crate::changed_region::git_base_tree_paths(repo.path(), base.trim(), &options)
+                .expect("base files are listed");
+        listed.sort();
+        assert_eq!(listed, expected, "{edited}");
+    }
 }
 
 /// A reviewed occurrence cannot hide a second occurrence introduced by the edit.

@@ -318,19 +318,21 @@ struct FileOutcome {
 
 /// Analyse the selected sources and collect the evidence the report needs.
 ///
-/// `project_root` roots project-wide checks, `files` are the sources to read, and `config` selects rules and the deep-scan budget.
-/// `coverage` proves external test ownership, `retain_function_blocks` keeps parsed functions, and `diagnostics` collects errors.
+/// Project checks run under `project_root`. The selected sources and any unchanged parent modules come from `discovery`.
+/// `config` sets the rules and scan budget. `coverage` tells us when missing source context could hide a production owner.
+/// `retain_function_blocks` keeps parsed functions for the report, and `diagnostics` collects errors.
 ///
 /// The calling thread runs project rules while the workers analyse files. Small scans and scans that cannot start a worker run serially.
 /// Returns unsorted findings and lint scopes, plus function blocks by display path when `retain_function_blocks` is enabled.
 pub(crate) fn analyse_discovered_sources_with_artifacts(
     project_root: &Path,
-    files: &[SourceFile],
+    discovery: &DiscoveryResult,
     config: &Config,
     mut coverage: ProjectCoverage,
     retain_function_blocks: bool,
     diagnostics: &mut Vec<RunDiagnostic>,
 ) -> AnalysisArtifacts {
+    let files = &discovery.files;
     let capabilities = AnalysisCapabilities::from_config(config);
     let (facts, outcomes, (project_findings, diagnostics)) = run_two_phases(
         files.len(),
@@ -339,7 +341,8 @@ pub(crate) fn analyse_discovered_sources_with_artifacts(
         |facts: &mut Vec<FileFacts>| {
             diagnostics.extend(facts.iter().filter_map(|fact| fact.read_diagnostic.clone()));
             mark_unparsed_rust_files(files, facts, &mut coverage);
-            let external_tests = source_proven_external_test_modules(files, facts, &coverage);
+            let external_tests =
+                source_proven_external_test_modules(discovery, facts, &coverage, config);
             let parts: Vec<ProjectIndexPart> = facts
                 .iter_mut()
                 .filter_map(|fact| fact.index_part.take())
@@ -356,7 +359,7 @@ pub(crate) fn analyse_discovered_sources_with_artifacts(
                 (findings, diagnostics)
             })
         },
-        // Each selected file receives only test ownership proved by another selected Rust source.
+        // Only the selected files receive rule runs. Parent context contributes no findings or file count.
         |parsed: ParsedSource, external_tests: &BTreeSet<String>| {
             analyse_parsed_file(&parsed, external_tests, config, retain_function_blocks)
         },
@@ -449,7 +452,7 @@ fn read_file_facts(
 
 /// Run the per-file rules on one parsed file and collect its diagnostics.
 ///
-/// `parsed` is the file, and `external_tests` names the files a selected parent module owns as test-only code.
+/// `parsed` is the selected file. Membership in `external_tests` exempts it from production unwrap warnings.
 /// `config` selects the rules, and `retain_function_blocks` keeps the parsed functions for the report.
 /// Returns the file's findings, its function blocks when kept or needed by a rule, and its parser and suppression diagnostics.
 fn analyse_parsed_file(
@@ -511,29 +514,54 @@ fn mark_unparsed_rust_files(
         .any(|path| !parsed_rust_paths.contains(path.as_str()));
 }
 
-/// Find external `tests.rs` modules whose selected parent compiles them only for tests.
-/// Partial and single-file scans keep production warnings because their module owner is unproved.
+/// Read unchanged parents retained by `discovery` within the scan budget in `config`.
+/// Returns declarations by child path. If a parent is unreadable, unparsed or explicitly named, None keeps unwrap warnings for the whole selection.
+fn unchanged_parent_declarations(
+    discovery: &DiscoveryResult,
+    config: &Config,
+) -> Option<BTreeMap<String, Vec<bool>>> {
+    let mut owners: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+    for file in discovery.test_module_parents.iter().flatten() {
+        let parent = read_and_parse_source(file, true, &config.deep_scan_budget).ok()?;
+        if parent.rust_ast.is_none() || file.origin != SourceOrigin::Directory {
+            return None;
+        }
+        if let Some((path, declarations)) = external_test_declarations(&parent) {
+            owners.entry(path).or_default().extend(declarations);
+        }
+    }
+    Some(owners)
+}
+
+/// Find external `tests.rs` modules whose parent compiles them only for tests.
+/// Keep production warnings when discovery cannot prove the module owner.
 ///
-/// `files` are the selected sources and `facts` holds what the first phase read from each, in the same order.
-/// A partial `coverage` returns an empty set at once.
+/// `discovery` holds selected sources and their eligible parents. `facts` corresponds to the selected sources in order.
+/// A partial `coverage` requires the retained owner context. `config` limits its read budget and enables the rule.
 /// Returns the display paths of directory-scanned, parsed files that exactly one declaration claims, when that declaration is test-only.
 fn source_proven_external_test_modules(
-    files: &[SourceFile],
+    discovery: &DiscoveryResult,
     facts: &[FileFacts],
     coverage: &ProjectCoverage,
+    config: &Config,
 ) -> BTreeSet<String> {
-    // A narrowed scan may omit a production owner for the same source file.
-    if coverage.is_partial() {
+    if !config.is_rule_enabled("waste.unwrap-expect")
+        || coverage.parse_incomplete
+        || (coverage.is_partial() && discovery.test_module_parents.is_none())
+    {
         return BTreeSet::new();
     }
-    let selected_rust_paths: BTreeSet<&str> = files
+    let selected_rust_paths: BTreeSet<&str> = discovery
+        .files
         .iter()
         .zip(facts)
         .filter(|(file, fact)| file.origin == SourceOrigin::Directory && fact.has_rust_tree)
         .map(|(file, _)| file.display_path.as_str())
         .collect();
-    let mut module_declarations: BTreeMap<String, Vec<bool>> = BTreeMap::new();
-    // Every selected parent contributes its ownership claim before any test-file warning is removed.
+    let Some(mut module_declarations) = unchanged_parent_declarations(discovery, config) else {
+        return BTreeSet::new();
+    };
+    // A second parent can compile the same tests.rs in production. Count declarations from changed and unchanged parents together.
     for (child_path, declarations) in facts.iter().filter_map(|fact| fact.external_tests.as_ref()) {
         module_declarations
             .entry(child_path.clone())
@@ -552,31 +580,17 @@ fn source_proven_external_test_modules(
         .collect()
 }
 
-/// Read only direct crate-root or `mod.rs` declarations for their sibling `tests.rs`.
-/// A path override or another owner makes the user's test-only ownership claim ambiguous.
-///
-/// `parent` is a parsed source, considered only when it is a directory-scanned `main.rs`, `lib.rs` or `mod.rs` with a syntax tree.
-/// Returns the sibling `tests.rs` path and one flag per out-of-line module named `tests` or carrying a `path` or `cfg_attr` attribute.
-/// A flag is true only for `mod tests` with a test cfg and no such attribute; None when the parent does not qualify or declares no such module.
+/// Collect out-of-line modules in `parent` that can load its sibling `tests.rs`.
+/// Returns the sibling path and a test-only flag for each possible owner, or None without a parsed declaration.
+/// Only a directory scan can establish test-only ownership. An explicit file can still reveal a production use.
 fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool>)> {
-    // An explicitly named file may have an unseen production owner.
-    if parent.file.origin != SourceOrigin::Directory {
-        return None;
-    }
-    // A source without parsed Rust cannot prove the declaration the user wrote.
-    let Some(ast) = &parent.rust_ast else {
-        return None;
-    };
+    let ast = parent.rust_ast.as_ref()?;
     let parent_path = Path::new(&parent.file.display_path);
-    // Other module files have different child-path rules, so their ownership stays unproved.
-    if !matches!(
+    // In production.rs a bare mod tests looks under production/, but a path attribute is relative to the source directory.
+    let direct_parent = matches!(
         parent_path.file_name().and_then(|name| name.to_str()),
         Some("main.rs" | "lib.rs" | "mod.rs")
-    ) {
-        return None;
-    }
-    let child_path =
-        normalize_report_path(&parent_path.with_file_name("tests.rs").to_string_lossy());
+    );
     let mut declarations = Vec::new();
     // Only external declarations can assign this file; inline modules remain local to the parent.
     for item in &ast.items {
@@ -587,17 +601,58 @@ fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool
         if module.content.is_some() {
             continue;
         }
-        let has_path_override = module
+        if module
             .attrs
             .iter()
-            .any(|attr| attr.path().is_ident("path") || attr.path().is_ident("cfg_attr"));
-        // A custom path may assign `tests.rs` to another production module.
-        if module.ident != "tests" && !has_path_override {
-            continue;
+            .any(|attr| may_load_sibling_tests(&attr.meta))
+        {
+            declarations.push(false);
+        } else if direct_parent
+            && module.ident == "tests"
+            && !module.attrs.iter().any(|attr| attr.path().is_ident("path"))
+        {
+            // A conditional attribute can leave the default module active in production. Count the owner even when its gate is uncertain.
+            declarations.push(
+                parent.file.origin == SourceOrigin::Directory
+                    && has_cfg_test_attr(&module.attrs)
+                    && !module
+                        .attrs
+                        .iter()
+                        .any(|attr| attr.path().is_ident("cfg_attr")),
+            );
         }
-        let test_only =
-            module.ident == "tests" && !has_path_override && has_cfg_test_attr(&module.attrs);
-        declarations.push(test_only);
     }
-    (!declarations.is_empty()).then_some((child_path, declarations))
+    (!declarations.is_empty()).then(|| {
+        let child = parent_path.with_file_name("tests.rs");
+        (
+            normalize_report_path(&child.to_string_lossy()),
+            declarations,
+        )
+    })
+}
+
+/// Returns true when `meta` can redirect a module to the sibling `tests.rs`. An unknown path keeps the production warning.
+fn may_load_sibling_tests(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let attributes = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            );
+            // The first argument is the condition. Any following attribute could apply in a production build.
+            attributes.map_or(true, |args| args.iter().skip(1).any(may_load_sibling_tests))
+        }
+        syn::Meta::NameValue(pair) if pair.path.is_ident("path") => {
+            let syn::Expr::Lit(value) = &pair.value else {
+                return true;
+            };
+            let syn::Lit::Str(path) = &value.lit else {
+                return true;
+            };
+            let path = normalize_report_path(&path.value());
+            path == "tests.rs"
+                || (Path::new(&path).ends_with("tests.rs")
+                    && !crate::diff::is_relative_scan_path(&path))
+        }
+        _ => meta.path().is_ident("path"),
+    }
 }

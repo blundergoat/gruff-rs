@@ -8,10 +8,13 @@ use std::fs;
 use std::io::Write;
 use std::process::ExitCode;
 
-use serde_yaml::{Mapping, Value};
+use serde_json::{Map, Value};
 
 use crate::cli::{MigrateConfigArgs, OutputWriter};
 use crate::config::SCHEMA_VERSION;
+use crate::yaml;
+
+type Mapping = Map<String, Value>;
 
 /// Built-in rule IDs retired between 0.5 and 0.6.0 (ADR-024).
 pub(crate) const RETIRED_0_5_RULES: &[&str] = &[
@@ -98,16 +101,16 @@ pub(crate) struct ConfigMigration {
 pub(crate) fn migrate_config_text(original: &str) -> Result<ConfigMigration, String> {
     // Show YAML syntax errors before opening a destination.
     let document: Value =
-        serde_yaml::from_str(original).map_err(|error| format!("invalid YAML: {error}"))?;
+        yaml::parse(original).map_err(|error| format!("invalid YAML: {error}"))?;
     let mut mapping = match document {
         Value::Null => Mapping::new(),
-        Value::Mapping(mapping) => mapping,
+        Value::Object(mapping) => mapping,
         _ => return Err("config must be a YAML mapping".to_string()),
     };
     let mut changes = Vec::new();
     rename_legacy_gate(&mut mapping, &mut changes)?;
     // Preserve all other allowlists and any unrelated occurrence of the same key name.
-    if let Some(Value::Mapping(allowlists)) = mapping.get_mut("allowlists") {
+    if let Some(Value::Object(allowlists)) = mapping.get_mut("allowlists") {
         if allowlists.remove("secretPreviews").is_some() {
             changes.push(REMOVED_KEY_CHANGE.to_string());
             if allowlists.is_empty() {
@@ -118,7 +121,7 @@ pub(crate) fn migrate_config_text(original: &str) -> Result<ConfigMigration, Str
     drop_retired_entries(&mut mapping, &mut changes)?;
     // Older config files may have no schema version, which the new loader rejects.
     if mapping.get("schemaVersion").and_then(Value::as_str) != Some(SCHEMA_VERSION) {
-        mapping.insert(Value::from("schemaVersion"), Value::from(SCHEMA_VERSION));
+        mapping.insert("schemaVersion".to_string(), Value::from(SCHEMA_VERSION));
         changes.push(format!("schemaVersion set to {SCHEMA_VERSION}"));
     }
     if changes.is_empty() {
@@ -127,15 +130,13 @@ pub(crate) fn migrate_config_text(original: &str) -> Result<ConfigMigration, Str
             changes,
         });
     }
-    let intended = Value::Mapping(mapping);
+    let intended = Value::Object(mapping);
     let comment_preserving_rewrite = migrate_config_lines(original);
     // Keep original formatting only when the line edit matches the parsed target mapping.
-    if serde_yaml::from_str::<Value>(&comment_preserving_rewrite.text)
-        .is_ok_and(|parsed| parsed == intended)
-    {
+    if yaml::parse(&comment_preserving_rewrite.text).is_ok_and(|parsed| parsed == intended) {
         return Ok(comment_preserving_rewrite);
     }
-    let text = serde_yaml::to_string(&intended)
+    let text = serde_saphyr::to_string(&intended)
         .map_err(|error| format!("unable to render migrated config: {error}"))?;
     changes
         .push("YAML formatting was regenerated. Comments remain in the original file.".to_string());
@@ -156,10 +157,7 @@ fn rename_legacy_gate(mapping: &mut Mapping, changes: &mut Vec<String>) -> Resul
         return Ok(());
     }
     // A scalar `minimumSeverity` controls display in 0.6, so only the old per-command map moves.
-    if !mapping
-        .get("minimumSeverity")
-        .is_some_and(Value::is_mapping)
-    {
+    if !mapping.get("minimumSeverity").is_some_and(Value::is_object) {
         return Ok(());
     }
     // An upgrade may already contain `failOn`. Refuse two candidate gates rather than guessing which one the user meant.
@@ -167,7 +165,7 @@ fn rename_legacy_gate(mapping: &mut Mapping, changes: &mut Vec<String>) -> Resul
         return Err("config contains both a legacy minimumSeverity map and failOn".to_string());
     }
     if let Some(gate) = mapping.remove("minimumSeverity") {
-        mapping.insert(Value::from("failOn"), gate);
+        mapping.insert("failOn".to_string(), gate);
         changes.push(RENAMED_GATE_CHANGE.to_string());
     }
     Ok(())
@@ -179,11 +177,11 @@ fn rename_legacy_gate(mapping: &mut Mapping, changes: &mut Vec<String>) -> Resul
 /// Returns `Ok(())` when retired references drop safely, or `Err` if stripping `rules.select` would empty a previously non-empty selection.
 fn drop_retired_entries(mapping: &mut Mapping, changes: &mut Vec<String>) -> Result<(), String> {
     let remove_rules = match mapping.get_mut("rules") {
-        Some(Value::Mapping(rules)) => {
+        Some(Value::Object(rules)) => {
             let mut changed = drop_retired_map_entries(rules, "rules", changes);
             // A 0.5 config may also mention retired rule IDs inside `rules.custom`; drop the map only if removals empty it.
             let remove_custom = match rules.get_mut("custom") {
-                Some(Value::Mapping(custom)) => {
+                Some(Value::Object(custom)) => {
                     let custom_changed = drop_retired_map_entries(custom, "rules.custom", changes);
                     changed |= custom_changed;
                     custom_changed && custom.is_empty()
@@ -220,9 +218,8 @@ fn drop_retired_map_entries(
 ) -> bool {
     let retired_keys: Vec<String> = entries
         .keys()
-        .filter_map(Value::as_str)
         .filter(|key| retired_rule_release(key).is_some())
-        .map(str::to_string)
+        .cloned()
         .collect();
     // Delete every retired key found and log its exact config path so the user sees what `migrate-config` removed.
     for rule_id in &retired_keys {
@@ -249,7 +246,7 @@ fn drop_retired_selector_list(
     changes: &mut Vec<String>,
 ) -> Result<bool, String> {
     // Missing or non-sequence keys have no selector list to clean here; malformed shapes remain for the config loader to report.
-    let Some(Value::Sequence(items)) = rules.get_mut(key) else {
+    let Some(Value::Array(items)) = rules.get_mut(key) else {
         return Ok(false);
     };
     let was_non_empty = !items.is_empty();
@@ -299,13 +296,13 @@ fn drop_retired_exclusion_list(
     changes: &mut Vec<String>,
 ) {
     // Absent or non-sequence sections have no exclusion rows to prune; invalid shapes stay for config loading.
-    let Some(Value::Sequence(entries)) = mapping.get_mut(section) else {
+    let Some(Value::Array(entries)) = mapping.get_mut(section) else {
         return;
     };
     let mut removed = Vec::new();
     entries.retain(|entry| {
         let rule_id = entry
-            .as_mapping()
+            .as_object()
             .and_then(|map| map.get("rule"))
             .and_then(Value::as_str)
             .map(|rule| if trim_rule { rule.trim() } else { rule });
@@ -574,7 +571,7 @@ fn schema_version_line_matches(line: &str) -> bool {
     let Some((_, tail)) = line.split_once(':') else {
         return false;
     };
-    serde_yaml::from_str::<String>(tail.trim()).ok().as_deref() == Some(SCHEMA_VERSION)
+    yaml::parse(tail.trim()).is_ok_and(|value| value == SCHEMA_VERSION)
 }
 
 /// Read the named config, rewrite it, and put the result where the user asked.

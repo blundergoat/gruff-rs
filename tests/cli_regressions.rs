@@ -20,6 +20,120 @@ fn run(cwd: &Path, arguments: &[&str]) -> Output {
         .expect("run gruff-rs")
 }
 
+/// The command table follows clap registration and keeps rule metadata in list-rules.
+#[test]
+fn list_shows_commands() {
+    let project = tempdir().expect("project");
+    let output = run(project.path(), &["list"]);
+    assert!(output.status.success());
+    let table = String::from_utf8(output.stdout).expect("command table");
+    for command in ["analyse", "report", "list-rules", "check-ignore"] {
+        assert!(table.contains(command), "{table}");
+    }
+}
+
+/// Ambiguous POSIX names must never alias a different source in the scanned list.
+#[cfg(unix)]
+#[test]
+fn nonportable_sources_refuse_the_scan() {
+    for name in ["a:b.rs", "dir\\name.rs"] {
+        let project = tempdir().expect("project");
+        let root = project.path();
+        fs::create_dir(root.join("dir")).expect("directory");
+        fs::write(root.join("dir/name.rs"), "").expect("source");
+        fs::write(root.join(name), "").expect("ambiguous source");
+        let output = run(root, &["analyse", "--no-config", "--format", "json", "."]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not portable"));
+    }
+}
+
+/// Ignoring a file whose name reports cannot express must let the scan of the other files finish.
+#[cfg(unix)]
+#[test]
+fn ignored_nonportable_names_do_not_fail_the_scan() {
+    for name in ["a:b.rs", "dir\\name.rs"] {
+        let project = tempdir().expect("project");
+        let root = project.path();
+        fs::write(root.join("lib.rs"), "pub fn probe() {}\n").expect("source");
+        fs::write(root.join(name), "").expect("ambiguous source");
+        let config =
+            format!("schemaVersion: gruff-rs.config.v1\npaths:\n  ignore:\n    - '{name}'\n");
+        fs::write(root.join(".gruff-rs.yaml"), config).expect("config");
+        // The ignored file also has an unstaged edit, so a diff scan sees its name as changed.
+        run_git(root, &["init", "-q"]);
+        run_git(root, &["add", "."]);
+        fs::write(root.join(name), "// edited\n").expect("ignored edit");
+        for arguments in [
+            ["analyse", ".", "--fail-on", "none", "--format", "json"].as_slice(),
+            &["summary", ".", "--format", "json"],
+            &["hook", "."],
+            &[
+                "analyse",
+                ".",
+                "--diff=unstaged",
+                "--diff-git-unsafe",
+                "--format",
+                "json",
+            ],
+        ] {
+            let output = run(root, arguments);
+            assert_eq!(output.status.code(), Some(0), "{arguments:?}: {output:?}");
+            // JSON writes one backslash as two.
+            let quoted = serde_json::json!(name).to_string();
+            assert!(
+                !json_output(&output).to_string().contains(&quoted),
+                "{quoted}"
+            );
+        }
+    }
+}
+
+/// Both commands limit security grades to two pillars and reject an unrelated include.
+#[test]
+fn security_profile_limits_execution_and_score() {
+    let project = tempdir().expect("project");
+    let root = project.path();
+    fs::write(root.join("lib.rs"), "pub fn probe() {}\n").expect("source");
+    for command in ["analyse", "report"] {
+        let output = run(
+            root,
+            &[
+                command,
+                "--no-config",
+                "--format",
+                "json",
+                "--profile",
+                "security",
+                "lib.rs",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let report = json_output(&output);
+        assert_eq!(
+            report["score"]["scoredPillars"],
+            serde_json::json!(["security", "sensitive-data"])
+        );
+        assert_eq!(
+            report["paths"]["extensions"]["rs"]["paths"]["scanned"],
+            serde_json::json!(["lib.rs"])
+        );
+        assert_eq!(report["findings"], serde_json::json!([]));
+    }
+    let rejected = run(
+        root,
+        &[
+            "analyse",
+            "--profile",
+            "security",
+            "--include-rule",
+            "size.file-length",
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--include-rule"));
+}
+
 /// Returns the JSON report from `output`, or panics with stderr if JSON decoding fails.
 fn json_output(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {

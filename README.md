@@ -21,7 +21,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 | Field | Value |
 | --- | --- |
-| Release line | Published `0.7.0` package line |
+| Release line | Published `0.8.0` package line |
 | Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
@@ -37,7 +37,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 ## Requirements
 
 - Installing the crate requires Cargo and Rust `1.90` or newer.
-- Git runs only when you pass a Git-backed diff mode such as `--diff` or `--since`.
+- Git-backed diffs require `--diff-git-unsafe`. A patch piped to `--diff -` runs without Git.
 
 ## Install
 
@@ -46,7 +46,7 @@ Install into a repository-local tool directory:
 <!-- gruff-docs:begin install-version -->
 
 ```bash
-cargo install gruff-rs --locked --version 0.7.0 --root ./.cargo-tools
+cargo install gruff-rs --locked --version 0.8.0 --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs summary .
 ```
 
@@ -94,12 +94,17 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `check-ignore <paths...>` | Report whether gruff would ignore each path and why, without running analysis. |
 | `init` | Generate a starter `.gruff-rs.yaml`. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
+| `list` | Print the command table. |
 | `list-rules` | Print rule metadata as text or JSON, optionally filtered by selector. |
 | `dashboard` | Serve the local browser dashboard. |
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+
 ## Output Formats
+
+In the JSON analysis report, `paths.extensions.rs.paths.scanned` lists the project-relative paths counted in `paths.analysedFiles`, sorted with each file listed once.
 
 `analyse --format <fmt>` accepts:
 
@@ -133,7 +138,7 @@ Generic CI command:
 ./.cargo-tools/bin/gruff-rs analyse . --format github --fail-on warning --no-baseline
 ```
 
-The composite GitHub Action requires a release with platform archives. For the 0.6.0 release, which has no archives, install with `cargo install gruff-rs --locked --version 0.6.0 --root ./.cargo-tools` in your workflow.
+The composite GitHub Action requires a release with platform archives. Releases before 0.8.0 have none, so install those with `cargo install gruff-rs --locked --version X.Y.Z --root ./.cargo-tools` in your workflow.
 
 <!-- gruff-docs:begin action-version -->
 
@@ -143,10 +148,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.7.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.7.0
+      # Replace the placeholder with the reviewed commit for v0.8.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.8.0
         with:
-          version: 0.7.0
+          version: 0.8.0
           argv: |
             analyse
             .
@@ -159,7 +164,7 @@ jobs:
 
 <!-- gruff-docs:end action-version -->
 
-Pin the action to a full 40-character commit SHA and set the matching `version:`. The SHA fixes the action code and `version` picks the binary release. An exact tag such as `v0.6.0` can infer `version`, but tags can move, and `latest` is refused.
+Pin the action to a full 40-character commit SHA and set the matching `version:`. The SHA fixes the action code and `version` picks the binary release. An exact tag such as `v0.8.0` can infer `version`, but tags can move, and `latest` is refused.
 
 `argv` takes one literal argument per non-empty line; spaces stay inside the argument and blank lines are rejected. `working-directory` and `output-file` must resolve inside `GITHUB_WORKSPACE`, even after symlinks are resolved. The installer downloads only from `blundergoat/gruff-rs` GitHub releases and checks the archive against its `.sha256` sidecar, which catches corruption or a mismatched download but cannot prove who published it, because both files come from the same release. The free-form `args` input was removed in 0.5.0; a non-empty value fails with a migration message.
 
@@ -279,7 +284,7 @@ custom_rules:
     pattern: '(?m)^[ \t]*//[ \t]*HACK\b'
 ```
 
-Custom rules are intentionally regex-only in `0.6.x`; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
+Custom rules are intentionally regex-only; AST patterns, plugins, scripts, external runtimes, and Semgrep-style metavariables are out of scope.
 
 ## Baselines And Changed-Code Scans
 
@@ -291,17 +296,25 @@ Baselines suppress reviewed findings by a line-free identity and a reviewed coun
 ./.cargo-tools/bin/gruff-rs analyse src --no-baseline --fail-on none
 ```
 
+Save a baseline from a full run. `--generate-baseline` exits with code `2` with any changed-line option, and leaves the existing file unchanged when the scan fails or another Gruff tool wrote it. Pass `--force` to replace another tool's file.
+
 A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 
 Changed-code scans keep findings whose location or enclosing declaration overlaps a changed hunk. JSON output counts the findings left out as out of scope in `summary.suppressedFindings`.
 
+For a Git comparison, `analyse --diff-base REF` and `analyse --diff --diff-base REF` select the same base as `analyse --since REF`. All three forms require `--diff-git-unsafe`.
+
+An explicit Git ref such as `--diff HEAD --diff-git-unsafe` selects tracked changes. To include untracked files as well, use `--diff working-tree --diff-git-unsafe` with `analyse` or `hook`, including when you run `hook --fail-on-new`.
+
 ```bash
 ./.cargo-tools/bin/gruff-rs analyse --format json --changed-ranges "3-3,8-10" src/foo.rs
 ./.cargo-tools/bin/gruff-rs analyse --format json --since HEAD --diff-git-unsafe src/foo.rs
+set -o pipefail
+git diff | ./.cargo-tools/bin/gruff-rs analyse --format json --diff - src/foo.rs
 git diff | ./.cargo-tools/bin/gruff-rs analyse --format json --diff-patch - src/foo.rs
 ```
 
-Use `--changed-scope=hunk` for line/hunk-only filtering; the default is `--changed-scope=symbol`.
+Because an empty stdin stream is a valid clean diff, enable `set -o pipefail` (or check `git diff`'s exit status before piping) so a failed producer never looks like a clean run. Use `--changed-scope=hunk` for line/hunk-only filtering; the default is `--changed-scope=symbol`.
 
 When a baseline or diff comparison context is active, `analyse` and `summary` print per-rule deltas after the score and totals header and before the findings list, for example:
 
@@ -312,7 +325,7 @@ Top 5 regressed: +1 docs.missing-panics-section, +1 docs.missing-param-doc, +1 d
 
 JSON carries the same data at `extensions.rs.topLevel.perRuleDeltas`, an array of `{ruleId, introduced, removed, net}`. Full-tree scans omit both.
 
-**Coding-agent hook.** `gruff-rs hook` lets an agent see findings on the code it just changed instead of unrelated debt in the same file. It emits `gruff.hook.v2` JSON: `--changed-ranges` keeps findings on the changed lines and the functions that contain them, `--diff <REF>` drops findings the base revision already had, `--baseline` hides reviewed debt, `--fail-on-new` fails on findings the baseline doesn't cover, and `hook --capabilities` reports the contract version and supported flags before a run. goat-flow ships a PostToolUse hook (`gruff-code-quality.mjs` since goat-flow 1.19.0) that calls `gruff-rs hook` once `hook --capabilities` reports `gruff.hook.v2`; its `gruff-code-quality.md` playbook covers setup and triage.
+**Coding-agent hook.** `gruff-rs hook` lets an agent see findings on the code it just changed instead of unrelated debt in the same file. It emits `gruff.hook.v2` JSON: `--changed-ranges` keeps findings on the changed lines and the functions that contain them, `--diff -` reads a unified patch from stdin without running Git, `--diff <REF> --diff-git-unsafe` drops findings the base revision already had, `--baseline` hides reviewed debt, `--fail-on-new` fails on findings the baseline doesn't cover, and `hook --capabilities` reports the contract version and supported flags before a run. goat-flow ships a PostToolUse hook (`gruff-code-quality.mjs` since goat-flow 1.19.0) that calls `gruff-rs hook` once `hook --capabilities` reports `gruff.hook.v2`; its `gruff-code-quality.md` playbook covers setup and triage.
 
 Config `paths.ignore` applies in every mode, including explicit file arguments and every diff mode, so a hook can pass any changed file and get no findings for an ignored one; `--include-ignored` opts into Git and built-in default ignores only and never overrides `paths.ignore`. Ignored paths are listed under `paths.details` with their `source` and `pattern`, and `check-ignore` answers the same question per path without analysing. See [CI Integration](docs/ci-integration.md).
 
@@ -356,7 +369,7 @@ Default scans are source-only and local-only. `gruff-rs` does not execute target
 
 <!-- gruff-docs:begin release-line -->
 
-`0.7.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for the full contract.
+`0.8.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for earlier release contracts.
 
 <!-- gruff-docs:end release-line -->
 

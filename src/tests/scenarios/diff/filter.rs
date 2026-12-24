@@ -246,6 +246,7 @@ diff --git a/fixtures/sample.rs b/fixtures/sample.rs\n\
 --- a/fixtures/sample.rs\n\
 +++ b/fixtures/sample.rs\n\
 @@ -11,1 +11,1 @@\n\
+-        // previous line\n\
 +        ",
             PROCESS_COMMAND_NEW,
             "(command).arg(url).spawn().unwrap();\n",
@@ -323,6 +324,7 @@ pub(crate) fn diff_patch_scope_all_gate_counts_baselined_findings_in_changed_reg
             "--- a/src/lib.rs\n",
             "+++ b/src/lib.rs\n",
             "@@ -1,1 +1,1 @@\n",
+            "-pub fn run(_cmd: &str) {}\n",
             "+pub fn run(cmd: &str) { let _ = std::process::Command::new(cmd).spawn(); }\n",
         ),
     )

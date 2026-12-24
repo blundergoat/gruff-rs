@@ -13,6 +13,9 @@ const SUBCOMMAND_HELP_TEMPLATE: &str = "\
 #[derive(Args, Clone, Debug)]
 #[command(help_template = SUBCOMMAND_HELP_TEMPLATE)]
 pub(crate) struct AnalyseArgs {
+    /// Keep configured rules (default) or run and score only security and sensitive-data.
+    #[arg(long, value_enum, default_value = "default")]
+    pub(crate) profile: Profile,
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
@@ -40,17 +43,18 @@ pub(crate) struct AnalyseArgs {
     /// Include paths ignored by Git ignore files or built-in default dirs; config `paths.ignore` and VCS internals remain blocked.
     #[arg(long)]
     pub(crate) include_ignored: bool,
-    /// Limit findings to changes in the working tree, staged or unstaged edits, or changes since a Git ref.
-    /// Requires the unsafe-Git opt-in. To supply a patch directly, use `--diff-patch`.
+    /// Limit findings to changes in a unified stdin patch (`-`, Git-free) or a Git diff (`working-tree`, `staged`, `unstaged`, or a Git ref).
+    /// Git-executing modes require the unsafe-Git opt-in; literal `-` reads stdin without executing Git. `--diff-patch` remains an alias.
     #[arg(
         long,
         value_name = "MODE",
         num_args = 0..=1,
-        default_missing_value = "working-tree",
-        allow_hyphen_values = true,
-        requires = "diff_git_unsafe"
+        default_missing_value = "working-tree"
     )]
     pub(crate) diff: Option<String>,
+    /// Compare tracked working-tree changes with REF, with or without a bare `--diff`. Requires the unsafe-Git opt-in.
+    #[arg(long, value_name = "REF", conflicts_with_all = ["since", "diff_patch", "changed_ranges"], requires = "diff_git_unsafe")]
+    pub(crate) diff_base: Option<String>,
     /// Git base ref for changed-region filtering; executes Git, so it needs the unsafe-Git opt-in.
     #[arg(long, value_name = "REF", conflicts_with_all = ["diff", "diff_patch"], requires = "diff_git_unsafe")]
     pub(crate) since: Option<String>,
@@ -70,7 +74,12 @@ pub(crate) struct AnalyseArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
     pub(crate) baseline: Option<PathBuf>,
     /// Write current findings to a baseline file, defaulting to gruff-baseline.json.
-    #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = DEFAULT_BASELINE,
+        conflicts_with_all = ["diff", "diff_base", "diff_patch", "since", "changed_ranges"]
+    )]
     pub(crate) generate_baseline: Option<PathBuf>,
     /// 0.5 baseline whose reviewed findings are carried into --generate-baseline; the original is left untouched.
     #[arg(long, value_name = "PATH", requires = "generate_baseline")]
@@ -81,7 +90,7 @@ pub(crate) struct AnalyseArgs {
     /// Do not apply the default gruff-baseline.json file even when it exists.
     #[arg(long)]
     pub(crate) no_baseline: bool,
-    /// Opt in to the Git-executing diff modes (`--diff`, `--since`). Git-free
+    /// Opt in to the Git-executing diff modes (`--diff`, `--diff-base`, `--since`). Git-free
     /// modes (`--diff-patch`, `--changed-ranges`) never need it.
     #[arg(long, hide = true)]
     pub(crate) diff_git_unsafe: bool,
@@ -164,17 +173,15 @@ pub(crate) struct HookArgs {
     /// Changed-region scope: symbol or hunk.
     #[arg(long, default_value = "symbol")]
     pub(crate) changed_scope: ChangedScope,
-    /// Git base ref for native new-only comparison; executes Git, so it needs the unsafe-Git opt-in.
-    #[arg(
-        long,
-        value_name = "REF",
-        conflicts_with = "baseline",
-        allow_hyphen_values = true,
-        requires = "diff_git_unsafe"
-    )]
+    /// Changed-region/new-only source: `-` reads a unified diff from stdin without executing Git.
+    /// Git modes (`working-tree`, `staged`, `unstaged`, or a Git ref) require the unsafe-Git opt-in.
+    #[arg(long, value_name = "MODE")]
     pub(crate) diff: Option<String>,
+    /// Report oversized functions entering the upper band with --diff working-tree or a commit ref.
+    #[arg(long)]
+    pub(crate) report_size_crossings: bool,
     /// Apply a baseline file for native new-only comparison.
-    #[arg(long, value_name = "PATH", conflicts_with = "diff")]
+    #[arg(long, value_name = "PATH")]
     pub(crate) baseline: Option<PathBuf>,
     /// Opt in to the Git-executing `--diff` mode. The Git-free modes
     /// (`--changed-ranges`, `--baseline`) never need it.
@@ -182,9 +189,67 @@ pub(crate) struct HookArgs {
     pub(crate) diff_git_unsafe: bool,
 }
 
+impl HookArgs {
+    /// Returns whether the hook requested only a working tree or single revision for measuring size growth.
+    fn has_size_comparison_base(&self) -> bool {
+        self.diff_git_unsafe
+            && !self.fail_on_new
+            && self.baseline.is_none()
+            && self.changed_ranges.is_none()
+            && self.diff.as_deref().is_some_and(|base| {
+                !matches!(base, "staged" | "unstaged" | "-" | "")
+                    && !base.contains("..")
+                    && !base.ends_with("^!")
+                    && !base.ends_with("^@")
+                    && !base
+                        .trim_end_matches(|c: char| c.is_ascii_digit())
+                        .ends_with("^-")
+            })
+    }
+
+    /// Check the hook's comparison options before scanning. A patch from stdin supplies changed lines but no prior sizes.
+    /// `diff_is_git` excludes stdin. Returns the fatal diagnostic type and message for an incompatible request, or None.
+    pub(crate) fn comparison_error(
+        &self,
+        diff_is_git: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        if self.report_size_crossings && !self.has_size_comparison_base() {
+            return Some((
+                "usage-error",
+                "--report-size-crossings requires only --diff working-tree or a commit ref",
+            ));
+        }
+
+        if self.diff.is_some() && self.baseline.is_some() {
+            return Some(("usage-error", "--diff cannot be combined with --baseline"));
+        }
+
+        // A new-only gate needs an earlier scan or baseline. A stdin patch supplies no Git base tree.
+        if self.fail_on_new && self.baseline.is_none() && !diff_is_git {
+            return Some((
+                "baseline",
+                "--fail-on-new requires --baseline or a Git --diff base",
+            ));
+        }
+
+        None
+    }
+
+    /// Returns the commit for `revision` under `project_root`, or an error for a missing or ambiguous base.
+    pub(crate) fn resolve_size_commit(
+        project_root: &std::path::Path,
+        revision: &str,
+    ) -> Result<String, String> {
+        crate::changed_region::git_resolve_unambiguous_commit(project_root, revision)
+    }
+}
+
 #[derive(Args, Debug)]
 #[command(help_template = SUBCOMMAND_HELP_TEMPLATE)]
 pub(crate) struct ReportArgs {
+    /// Keep configured rules (default) or run and score only security and sensitive-data.
+    #[arg(long, value_enum, default_value = "default")]
+    pub(crate) profile: Profile,
     /// Files or directories to scan. Defaults to the current directory.
     #[arg(value_name = "paths")]
     pub(crate) paths: Vec<PathBuf>,
@@ -336,4 +401,61 @@ pub(crate) struct InitArgs {
     /// Print the generated config to stdout instead of writing to a file.
     #[arg(long, conflicts_with_all = ["output", "force"])]
     pub(crate) stdout: bool,
+}
+
+impl Cli {
+    /// Parse CLI arguments from the process environment and enforce the ADR-019 `--diff-git-unsafe` gate on Git-executing `--diff` modes.
+    ///
+    /// Exits the process with clap's status code on parse or opt-in validation failure; returns the validated `Cli` on success.
+    pub(crate) fn parse() -> Self {
+        match Self::try_parse_from(std::env::args_os()) {
+            Ok(cli) => cli,
+            Err(error) => error.exit(),
+        }
+    }
+
+    /// Parse CLI arguments from `itr` and reject any Git-executing `--diff <MODE>` that omits `--diff-git-unsafe`.
+    ///
+    /// Literal `--diff -` reads a unified patch from standard input without spawning Git and is therefore exempt from `--diff-git-unsafe`.
+    /// Returns the validated `Cli`, or a `clap::Error` when parsing fails or a Git diff mode lacks `--diff-git-unsafe`.
+    pub(crate) fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let cli = <Self as clap::Parser>::try_parse_from(itr)?;
+        if let Commands::Hook(args) = &cli.command {
+            // A Git ref can supply the comparison base for explicit ranges. A patch on stdin would supply a second set of changed lines.
+            if args.changed_ranges.is_some() && args.diff.as_deref() == Some("-") {
+                return Err(<Self as clap::CommandFactory>::command().error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "`--changed-ranges` cannot be combined with `--diff -`",
+                ));
+            }
+        }
+        let needs_opt_in = match &cli.command {
+            Commands::Analyse(args) => {
+                if args.diff_base.is_some()
+                    && !matches!(args.diff.as_deref(), None | Some("working-tree"))
+                {
+                    return Err(<Self as clap::CommandFactory>::command().error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "`--diff-base` can only accompany a working-tree diff",
+                    ));
+                }
+                !args.diff_git_unsafe && args.diff.as_deref().is_some_and(|mode| mode != "-")
+            }
+            Commands::Hook(args) => {
+                !args.diff_git_unsafe && args.diff.as_deref().is_some_and(|mode| mode != "-")
+            }
+            _ => false,
+        };
+        if needs_opt_in {
+            return Err(<Self as clap::CommandFactory>::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "Git-executing `--diff <MODE>` requires `--diff-git-unsafe` (use `--diff -` for Git-free stdin patches)",
+            ));
+        }
+        Ok(cli)
+    }
 }

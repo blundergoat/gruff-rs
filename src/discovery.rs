@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// Skip label for a requested directory that links outside the project. No published ignore reason covers it.
+pub(crate) const OUTSIDE_DIRECTORY_LINK: &str = "directory link outside project";
+
 /// Record which requested source files can reach analysis.
 ///
 /// The report uses the missing and ignored paths to explain gaps in the scan.
@@ -12,6 +15,9 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct DiscoveryResult {
     pub(crate) files: Vec<SourceFile>,
+    /// Unchanged parents the hook may read to decide whether a changed `tests.rs` is test-only.
+    /// An empty list means all potential parents are already selected or absent. None means discovery retained no ownership context.
+    pub(crate) test_module_parents: Option<Vec<SourceFile>>,
     pub(crate) complete_root: bool,
     pub(crate) missing_paths: Vec<String>,
     pub(crate) ignored_paths: Vec<String>,
@@ -71,6 +77,7 @@ pub(crate) fn discover_sources(
     let (ignored_paths, ignored_path_details) = collected_ignored(&ignored_paths);
     DiscoveryResult {
         files,
+        test_module_parents: None,
         complete_root,
         missing_paths,
         ignored_paths,
@@ -185,21 +192,17 @@ pub(crate) fn collect_directory_sources(
     else {
         return false;
     };
-    let Ok(relative) = real.strip_prefix(root) else {
-        record_ignored_path(
-            session.ignored_paths,
-            IgnoredPath {
-                path: display_path(session.project_root, absolute),
-                source: IgnoreSource::Default,
-                pattern: Some("directory link outside project".to_string()),
-            },
-        );
-        return false;
-    };
-    let real = session.project_root.join(relative);
     // Check the typed alias first. A file must pass Git and config exclusions under both its alias and its real path.
     let mut aliases = Vec::new();
     walk_directory_sources(absolute, session, true, &mut aliases);
+    let Ok(relative) = real.strip_prefix(root) else {
+        // A link holding only ignored or unsupported files leaves no gap to report.
+        if !aliases.is_empty() {
+            record_outside_link(absolute, session);
+        }
+        return false;
+    };
+    let real = session.project_root.join(relative);
     let admitted: BTreeSet<PathBuf> = aliases
         .iter()
         .filter_map(|file| {
@@ -220,6 +223,19 @@ pub(crate) fn collect_directory_sources(
         );
     }
     false
+}
+
+/// Record in `session` that the requested directory `absolute` links outside the project, under the name the caller typed.
+/// Returns unit.
+fn record_outside_link(absolute: &Path, session: &DiscoverySession<'_>) {
+    record_ignored_path(
+        session.ignored_paths,
+        IgnoredPath {
+            path: display_path(session.project_root, absolute),
+            source: IgnoreSource::Default,
+            pattern: Some(OUTSIDE_DIRECTORY_LINK.to_string()),
+        },
+    );
 }
 
 /// Append files under `absolute` admitted by the Git and config policy in `session` to `files`.

@@ -1,7 +1,7 @@
 # Upgrading
 
-`gruff-rs` follows SemVer with one explicit caveat: the `0.7.x` line is
-"mostly stable", which means the surface listed below is locked across `0.7.x`
+`gruff-rs` follows SemVer with one explicit caveat: the `0.8.x` line is
+"mostly stable", which means the surface listed below is locked across `0.8.x`
 releases, but the surrounding edges may evolve.
 
 ## Refresh your config after upgrading
@@ -10,9 +10,9 @@ After upgrading `gruff-rs`, save a copy of `.gruff-rs.yaml` and run `gruff-rs in
 
 To keep a config as written and only drop what a release retired, run `gruff-rs migrate-config --config <old> --output <new>` instead.
 
-## What is stable across `0.7.x`
+## What is stable across `0.8.x`
 
-These will not change in a `0.7.x` release without a bump to `0.8.0`:
+These will not change in a `0.8.x` release without a bump to `0.9.0`:
 
 - **Rule ids.** `security.process-command`, `dead-code.unused-private-function`,
   `complexity.cognitive`, etc. Baselines key on these.
@@ -36,6 +36,24 @@ These will not change in a `0.7.x` release without a bump to `0.8.0`:
   closed.
 - **Exit codes.** `0` clean, `1` finding at the `--fail-on` threshold, `2`
   fatal diagnostic (parse error, missing path, etc).
+
+## What changes in `0.8.0`
+
+Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON schema names stay the same.
+
+1. **BREAKING: Git diff hooks skip untracked files.** `hook --diff` with a ref, `staged` or `unstaged` no longer checks them, so a hook that failed on a new file can now pass. Use `--diff working-tree` to include them.
+2. **BREAKING: some file names stop a scan.** A source path that starts with a drive prefix such as `C:`, contains a literal backslash on Linux or macOS, or is not valid UTF-8 exits with code `2`. Rename the file or exclude it with `paths.ignore`.
+3. **BREAKING: links out of the project stop a scan.** Naming a linked directory with source files outside the project exits with code `2`. With `--diff`, a linked file does too. Pass the real path instead.
+4. **BREAKING: moved files are checked in full.** `analyse --diff` and `analyse --since` report every finding in a file that you move or rename without editing, so a gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
+5. **BREAKING: a changed-line run can't save a baseline.** `analyse --generate-baseline` exits with code `2` with `--diff`, `--diff-base`, `--diff-patch`, `--since` or `--changed-ranges`, because it would drop every review outside the changed code. Save from a run without those options.
+6. **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+7. **Two more kinds of patch exit with code `2`.** `--diff-patch` and `--diff -` refuse a patch that names an added or deleted file without its content, as `git diff -D` does for deletions. They also refuse a patch made with `diff.mnemonicPrefix`. Pipe the patch without `-D`, and with `--src-prefix=a/ --dst-prefix=b/`.
+8. **A source file with a NUL byte fails a diff scan.** `analyse --diff` and `analyse --since` now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
+9. **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if `gruff-baseline.json` was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
+10. **A failed scan saves no baseline.** If a file does not parse, `analyse --generate-baseline` exits with code `2` and writes nothing. Fix the file or add it to `paths.ignore`, then save again.
+11. **`migrate-config` rejects repeated keys.** Remove duplicate keys from the old config before you run it. Scans still use the last value.
+
+Install `0.8.0` with `cargo install gruff-rs --locked --version 0.8.0 --root ./.cargo-tools`. To go back, install `0.7.0` the same way and restore the config and baseline you had before the upgrade.
 
 ## What changes in `0.7.0`
 
@@ -138,9 +156,9 @@ at a time, so a project using more than one of them moves once. This port's reco
 
 Each entry above is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
-## What may change in `0.7.x` with deprecation
+## What may change in `0.8.x` with deprecation
 
-These can evolve inside `0.7.x` provided users get at least one minor release
+These can evolve inside `0.8.x` provided users get at least one minor release
 of warning before the change lands:
 
 - **New rules.** Default-on additions ship as new ids. Add `rules.ignore`
@@ -156,16 +174,17 @@ of warning before the change lands:
 
 ## What may change without warning
 
-- **Pre-`0.7.x` behaviour.** Each earlier line had its own "mostly stable" tier.
+- **Pre-`0.8.x` behaviour.** Each earlier line had its own "mostly stable" tier.
   `0.2.0` collected the `0.1.x` breaking changes (analyse-default flip from
   `error` to `advisory`, required config `schemaVersion`, analysis JSON schema
   bump from `gruff.analysis.v1` to `gruff.analysis.v2`, `gruff.summary.v1` to
   `gruff.summary.v2`); `0.4.0` retired two default rules; `0.5.0` removed the
   composite Action's `args` input; `0.6.0` carried the breaks listed under
   [What changes in `0.6.0`](#what-changes-in-060); `0.7.0` removed two rules and
-  turned eight security rules on by default. Anything that existed only
-  inside an earlier line and is not named under "What is stable across `0.7.x`"
-  is not covered.
+  turned eight security rules on by default; `0.8.0` carries the breaks listed
+  under [What changes in `0.8.0`](#what-changes-in-080). Anything that existed
+  only inside an earlier line and is not named under "What is stable across
+  `0.8.x`" is not covered.
 - **Internal Rust API.** `gruff-rs` is a binary crate; its library symbols are
   `pub(crate)` and intentionally not part of the public surface. Treat
   `gruff-rs` as a CLI, not a library dependency.
@@ -399,6 +418,6 @@ All 15 removals land in `0.6.0` because accepted precision measurements put each
 
 ## Reporting compatibility regressions
 
-If a `0.7.x` upgrade silently changes a rule id, fingerprint input, exit code,
+If a `0.8.x` upgrade silently changes a rule id, fingerprint input, exit code,
 or JSON/SARIF field declared stable above, open an issue. Those are the
-load-bearing contracts and breaking them inside `0.7.x` is a bug.
+load-bearing contracts and breaking them inside `0.8.x` is a bug.

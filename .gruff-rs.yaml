@@ -62,14 +62,6 @@ allowlists:
     - ui
     - url
 
-# The reviewed entry below belongs to this repository's own dogfood scan only;
-# `gruff-rs init` does not generate it.
-exclude:
-  - rule: security.unsafe-deserialization
-    paths: ["src/built_in_rules/github_metadata_rules.rs"]
-    message_contains: "YAML deserialization"
-    reason: "`parse_workflow` reads a scanned repository's workflow text into a generic `serde_yaml::Value`, never a typed value, and serde_yaml's recursion and alias-expansion limits bound what a hostile file can cost."
-
 # sensitiveExclusions suppresses reviewed sensitive-data findings, and only
 # those. Each entry names one exact sensitive-data rule id, one project-
 # relative path, an optional symbol, and a required reason; every entry

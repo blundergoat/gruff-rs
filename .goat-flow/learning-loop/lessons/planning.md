@@ -1,7 +1,25 @@
 ---
 category: planning
-last_reviewed: 2026-10-03
+last_reviewed: 2026-12-20
 ---
+
+## Lesson: An Unsupported Time Estimate Led Me To Recommend The Weaker Option
+
+**Created:** 2026-12-20
+**Decision changed:** Check the strongest option against the code and tests before using effort to recommend a compromise.
+**Trigger phase:** SCOPE
+
+**Prevention:** Compare the options against the user's goal first. Identify the callers that need changes and the tests that cover them.
+If one uncertainty could change the recommendation, check it before the user has to ask.
+Base estimates on comparable agent runs or a small, timed check when the task permits one. If the evidence is thin, say what remains uncertain.
+
+**What happened:** I estimated 1–2 days for `serde-saphyr` using a guess about human development time.
+That estimate led me to recommend `yaml_serde` for 0.8.0. It addressed the maintenance warning but kept an unsafe Rust translation of libyaml
+in the path that reads untrusted workflows. The user had to ask what that meant and why the safer option would take a day.
+
+I then recommended `serde-saphyr` and guessed again at 30–90 minutes.
+Replacing both `chrono` with `time` and `serde_yaml` with `serde-saphyr` took about **6 minutes 22 seconds** from the comparison build
+at 07:40:22 to the end of release preflight at 07:46:44. That interval excludes the earlier research and discussion.
 
 ## Lesson: A Complete Milestone Must Have Ticked Checkboxes
 

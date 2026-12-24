@@ -148,7 +148,10 @@ pub(crate) fn score_report(
     evaluated_files: usize,
 ) -> ScoreReport {
     let penalties = clustered_penalties(findings, config);
-    let pillars = pillar_scores(findings, &penalties, evaluated_files);
+    let mut pillars = pillar_scores(findings, &penalties, evaluated_files);
+    if let Some(active) = &config.selectors.profile_pillars {
+        pillars.retain(|row| active.contains(&row.pillar));
+    }
     let composite = composite_score(&pillars);
     let top_offenders = rank_file_scores(findings, &penalties, evaluated_files);
 

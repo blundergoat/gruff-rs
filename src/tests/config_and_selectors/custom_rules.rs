@@ -501,6 +501,7 @@ rules:
             "--- a/src/lib.rs\n",
             "+++ b/src/lib.rs\n",
             "@@ -3,1 +3,1 @@\n",
+            "-// old\n",
             "+CUSTOM_MARKER\n"
         ),
     )

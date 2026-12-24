@@ -597,22 +597,17 @@ pub(crate) fn default_config_path(project_root: &Path) -> Option<PathBuf> {
 /// `path` picks the format by its extension and names the file in errors, and `raw` is the file text to parse.
 /// Returns the parsed value, or Err for invalid YAML or a `json` extension in any letter case; every other extension is read as YAML.
 pub(crate) fn parse_config_value(path: &Path, raw: &str) -> Result<Value, String> {
-    match path
+    if path
         .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
     {
-        "yaml" | "yml" => serde_yaml::from_str(raw)
-            .map_err(|error| format!("invalid config YAML {}: {error}", path.display())),
-        "json" => Err(format!(
+        return Err(format!(
             "unsupported config extension `json`; use .gruff-rs.yaml or another YAML config path instead: {}",
             path.display()
-        )),
-        _ => serde_yaml::from_str(raw)
-            .map_err(|error| format!("invalid config YAML {}: {error}", path.display())),
+        ));
     }
+    yaml::parse_settings(raw)
+        .map_err(|error| format!("invalid config YAML {}: {error}", path.display()))
 }
 
 /// Confirm a rule exposes a numeric threshold before accepting the user's override.

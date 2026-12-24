@@ -24,6 +24,35 @@ pub(crate) fn missing_path_diagnostics(missing_paths: &[String]) -> Vec<RunDiagn
         .collect()
 }
 
+/// Turn each requested directory that links outside the project into a fatal `target-error`, because the scan checks nothing behind it.
+///
+/// Moves those entries out of the skip records in `discovery`. Reports publish a reason for every skip, and an ignore rule did not cause this one.
+/// Returns one diagnostic per link in path order, or an empty list when every requested directory stays inside the project.
+fn outside_link_diagnostics(discovery: &mut DiscoveryResult) -> Vec<RunDiagnostic> {
+    let (outside, ignored): (Vec<_>, Vec<_>) = std::mem::take(&mut discovery.ignored_path_details)
+        .into_iter()
+        .partition(|detail| {
+            detail.pattern.as_deref() == Some(crate::discovery::OUTSIDE_DIRECTORY_LINK)
+        });
+    discovery.ignored_path_details = ignored;
+    discovery
+        .ignored_paths
+        .retain(|path| !outside.iter().any(|detail| detail.path == *path));
+    outside
+        .into_iter()
+        .map(|detail| RunDiagnostic {
+            diagnostic_type: "target-error".to_string(),
+            message: format!(
+                "{} links to a directory outside the project; pass its real path",
+                detail.path
+            ),
+            file_path: Some(detail.path),
+            line: None,
+            invalidates_run: Some(true),
+        })
+        .collect()
+}
+
 /// Warn about each Security or SensitiveData built-in rule set to `excludeFromScore: true`, so the score exclusion stays visible.
 /// Config rejects this option on custom rules. Built-in warnings follow rule ID order so report diffs stay useful.
 ///
@@ -542,6 +571,27 @@ pub(crate) fn run_analysis_in_project(
     })
 }
 
+/// Check native names before normalized display paths can merge distinct POSIX files.
+///
+/// `project_root` anchors each source in `files`. Returns unit on success or an error for unrepresentable paths.
+fn validate_source_paths(project_root: &Path, files: &[SourceFile]) -> Result<(), RunFailure> {
+    if files.iter().any(|file| {
+        let relative = file
+            .absolute_path
+            .strip_prefix(project_root)
+            .unwrap_or(&file.absolute_path);
+        !relative
+            .to_str()
+            .is_some_and(|path| cfg!(windows) || !path.contains('\\'))
+            || !crate::diff::is_relative_scan_path(&file.display_path)
+    }) {
+        return Err(RunFailure::ReportPath(
+            "a source path is not portable. Rename it or exclude it from the scan".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Run discovery, diff selection, rules and report assembly for `run_analysis_in_project` on the current thread.
 ///
 /// `project_root`, `options` and `config` are passed through unchanged from `run_analysis_in_project`.
@@ -553,11 +603,15 @@ fn analyse_in_project(
 ) -> Result<AnalysisReport, RunFailure> {
     let mut discovery = discover_sources(project_root, options, config);
     let mut diagnostics = missing_path_diagnostics(&discovery.missing_paths);
-    diagnostics.extend(excluded_security_rule_diagnostics(config));
+    diagnostics.extend(outside_link_diagnostics(&mut discovery));
     let diff_filter = resolve_diff_filter(project_root, options, &discovery.files)
         .map_err(RunFailure::ChangedRegion)?;
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);
     apply_diff_file_selection(&mut discovery, diff_filter.as_ref());
+    validate_source_paths(project_root, &discovery.files)?;
+    if diff_filter.is_none() || !discovery.files.is_empty() {
+        diagnostics.extend(excluded_security_rule_diagnostics(config));
+    }
     let coverage = project_coverage(
         project_root,
         options,
@@ -566,6 +620,14 @@ fn analyse_in_project(
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
     );
+    // Siblings can fill a gap introduced by the diff, but an earlier operand can hide a production owner.
+    if discovery.test_module_parents.is_some()
+        && !coverage
+            .discoverable_rust_files
+            .is_subset(&pre_diff_rust_paths)
+    {
+        discovery.test_module_parents = None;
+    }
     let inputs = collect_report_inputs(
         project_root,
         options,
@@ -578,6 +640,7 @@ fn analyse_in_project(
     .map_err(RunFailure::Baseline)?;
     let mut report = build_report(project_root, options, config, inputs);
     if matches!(options.format, OutputFormat::Json) {
+        machine_contract::omit_unnameable_paths(&mut report);
         machine_contract::validate_required_paths(&report).map_err(RunFailure::ReportPath)?;
     }
     record_history_if_requested(project_root, options, config, &mut report);
@@ -605,14 +668,11 @@ pub(crate) fn apply_gate_diagnostic(report: &mut AnalysisReport, gate: Option<&G
     report.diagnostics.push(diagnostic);
 }
 
-/// Analyse the discovered sources, meet the baseline and apply suppressions to gather everything `build_report` needs.
+/// Gather the inputs for `build_report` from `discovery` and its Rust file `coverage` under `project_root`.
+/// Apply a whole-file `diff_filter` before suppressions and baseline matching, or a hunk or symbol filter afterwards.
 ///
-/// `project_root` roots the analysis, baseline and suppressions, and `config` supplies the rule and suppression settings.
-/// `options` selects the baseline and diff behaviour, and `discovery` lists the selected sources and moves into the inputs.
-///
-/// `diagnostics` holds the diagnostics so far, to which source, project and baseline-collision diagnostics are added.
-/// `coverage` describes which Rust files the scan covered, and `diff_filter`, when set, narrows the inputs to the changed region.
-/// Returns the report inputs; Err holds the message when the baseline cannot be resolved.
+/// `config` supplies the rule and suppression settings. `options` selects the baseline and diff behaviour.
+/// Returns the inputs with source, project and baseline collision notices added to `diagnostics`, or an error if baseline resolution fails.
 fn collect_report_inputs(
     project_root: &Path,
     options: &AnalysisOptions,
@@ -624,7 +684,8 @@ fn collect_report_inputs(
 ) -> Result<ReportInputs, String> {
     let analysed_paths = analysed_display_paths(&discovery.files);
     let whole_project = discovery.complete_root && !coverage.is_partial();
-    let scan = analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
+    let mut scan = analysed_findings(project_root, config, &discovery, coverage, &mut diagnostics);
+    restrict_file_findings(&mut scan.findings, diff_filter, &analysed_paths);
     let lint_scopes = &scan.lint_scopes_by_file;
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
     // This keeps explicit exclusions ahead of baseline states and out of newly generated baselines (`baseline.v3.json`).
@@ -664,6 +725,19 @@ fn collect_report_inputs(
     ))
 }
 
+/// Project rules can also inspect unchanged files such as the manifest and lockfile.
+/// When `diff_filter` selects whole files, keep only `findings` from `analysed_paths` before suppression and counting.
+/// Returns unit.
+fn restrict_file_findings(
+    findings: &mut Vec<Finding>,
+    diff_filter: Option<&ResolvedDiffFilter>,
+    analysed_paths: &BTreeSet<String>,
+) {
+    if diff_filter.is_some_and(|filter| filter.files_only) {
+        findings.retain(|finding| analysed_paths.contains(&finding.file_path));
+    }
+}
+
 /// Run the rules over the discovered sources and hand back the named findings, the parsed functions and the lint scopes.
 ///
 /// `project_root`, `config` and `discovery` give the root, rule settings and selected files; `coverage` says which Rust files the scan covered.
@@ -678,7 +752,7 @@ fn analysed_findings(
 ) -> AnalysisArtifacts {
     let mut artifacts = analyse_discovered_sources_with_artifacts(
         project_root,
-        &discovery.files,
+        discovery,
         config,
         coverage,
         // Every run keeps the parsed functions: the baseline identity names a finding by the function it sits
@@ -687,8 +761,7 @@ fn analysed_findings(
         diagnostics,
     );
     sort_and_dedupe_findings(&mut artifacts.findings);
-    // Naming every finding before suppressions or the baseline filter any of them keeps one alert one alert:
-    // code scanning reads the same identity the baseline does, and excluded siblings preserve full-file ordinals.
+    // Assign identities before filtering so suppressing one occurrence cannot renumber its siblings in the baseline or SARIF.
     name_findings(&mut artifacts.findings, &artifacts.function_blocks_by_file);
     artifacts
 }
@@ -735,12 +808,9 @@ fn report_suppressions(
     }
 }
 
-/// Apply a caller's changed-code scope to findings, suppressions, and counts before building the final report.
-/// An absent diff filter keeps the whole result. Discovery and baseline metadata still describe what the run used.
-///
-/// `project_root`, `options` and `config` rebuild the report from `inputs`, and `diff_filter` supplies the patch and changed-region scope.
-/// `analysed_paths` lists the analysed files; `function_blocks_by_file` holds the parsed functions the changed-region filter reads.
-/// Returns the filtered inputs, with the all-findings summary recounted for the changed scope; with no `diff_filter`, `inputs` itself.
+/// Returns `inputs` unchanged for a missing or whole-file `diff_filter`. Otherwise returns filtered findings, suppressions and counts.
+/// Rebuild the report with `project_root`, `options` and `config`, retaining discovery and baseline metadata.
+/// Use `analysed_paths` to identify unscanned files and `function_blocks_by_file` to match findings in symbol scope.
 fn apply_changed_region_to_inputs(
     project_root: &Path,
     options: &AnalysisOptions,
@@ -750,7 +820,7 @@ fn apply_changed_region_to_inputs(
     analysed_paths: &BTreeSet<String>,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
 ) -> ReportInputs {
-    let Some(diff_filter) = diff_filter else {
+    let Some(diff_filter) = diff_filter.filter(|filter| !filter.files_only) else {
         return inputs;
     };
     let discovery = inputs.discovery.clone();
@@ -788,7 +858,7 @@ fn apply_changed_region_to_inputs(
 ///
 /// `options` supplies the requested diff selection and `diff_filter` the resolved filter whose patch lists the changed files.
 /// Returns the diff mode and the changed files, or None when either the filter or the selection is absent.
-/// The mode is `stdin` for a patch read from `-`, `patch` for a patch file, `changed-ranges` for explicit ranges, or the git mode as given.
+/// Patch sources use `stdin`, `patch` or `changed-ranges`. Git comparisons retain the requested mode or ref even after the hook resolves a commit.
 fn machine_diff_context(
     options: &AnalysisOptions,
     diff_filter: Option<&ResolvedDiffFilter>,
@@ -798,7 +868,9 @@ fn machine_diff_context(
     let mode = match selection {
         DiffSelection::Patch { path, .. } if path == Path::new("-") => "stdin".to_string(),
         DiffSelection::Patch { .. } => "patch".to_string(),
-        DiffSelection::Git { mode, .. } => mode.clone(),
+        DiffSelection::Git { mode, .. }
+        | DiffSelection::GitFiles { mode, .. }
+        | DiffSelection::PriorFiles { mode, .. } => mode.clone(),
         DiffSelection::ExplicitRanges { .. } => "changed-ranges".to_string(),
     };
     Some(MachineDiffContext {
@@ -807,11 +879,9 @@ fn machine_diff_context(
     })
 }
 
-/// Summarise the pre-baseline findings under the diff filter's changed-region scope for the report's all-findings summary.
-///
-/// `all_findings` holds the findings before baseline and suppression, and `diff_filter` gives the patch and the scope.
-/// `function_blocks_by_file` holds the parsed functions by file, passed through to the changed-findings summary.
-/// Returns the `Summary` that `summarize_changed_findings` computes for the changed scope.
+/// Returns the counts for `gate.scope: all` within the changed region, including findings matched by the baseline.
+/// `all_findings` contains the findings left after suppressions. `diff_filter` supplies the patch and scope.
+/// `function_blocks_by_file` supplies the parsed functions for symbol matching.
 fn changed_scope_all_summary(
     all_findings: &[Finding],
     diff_filter: &ResolvedDiffFilter,
@@ -840,6 +910,7 @@ type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
 /// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
 /// `diagnostics` gains one `baseline-collision` entry per collision.
 /// Set `whole_project` for a full scan. Missing findings count as resolved only when diagnostics also confirm that the source checks completed.
+/// A failure in `diagnostics` stops a generated baseline from being written, so the existing file keeps its reviews.
 ///
 /// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
 /// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
@@ -852,6 +923,10 @@ fn resolve_run_baseline(
     diagnostics: &mut Vec<RunDiagnostic>,
     whole_project: bool,
 ) -> Result<RunBaseline, String> {
+    // An invalid scan, such as one with a file that does not parse, would replace accepted reviews with partial findings.
+    if options.generate_baseline.is_some() && diagnostics.iter().any(RunDiagnostic::is_failure) {
+        return Ok((None, None, summarize(findings)));
+    }
     let position = declaration_position_from_blocks(function_blocks_by_file);
     let (resolution, summary) = resolve_baseline(
         project_root,
@@ -886,13 +961,9 @@ fn rust_display_paths(files: &[SourceFile]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Compare the Rust files this run analyses with those a whole-project scan would find, so later steps can spot a partial scan.
-///
-/// `project_root`, `options` and `config` drive a rediscovery of the whole project, done only when the unused-private-item rule is enabled.
-/// `discovery` holds this run's files after diff selection, `pre_diff_rust_paths` its Rust paths before it, and `diff_filter` the resolved diff.
-///
-/// Returns the analysed and discoverable Rust paths, flagged as diff-narrowed when a diff that is not explicit ranges dropped Rust files.
-/// With the rule off, both sets hold the analysed paths and nothing is flagged; `parse_incomplete` is always false here.
+/// Compare `discovery` with `pre_diff_rust_paths` to record whether `diff_filter` removed Rust files, even when no rule needs a full scan.
+/// Use `project_root`, `options` and `config` to rediscover all Rust paths for unused private items or unwrap checks.
+/// Returns both path sets with `parse_incomplete` initially false. With both rules off, the analysed paths stand in for the discoverable set.
 fn project_coverage(
     project_root: &Path,
     options: &AnalysisOptions,
@@ -1096,17 +1167,30 @@ fn report_run_info(project_root: &Path, options: &AnalysisOptions) -> RunInfo {
         project_root: project_root.display().to_string(),
         format: options.format.as_str().to_string(),
         fail_on: options.fail_on.as_str().to_string(),
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at: timestamp::utc_timestamp(),
     }
 }
 
 /// Turn the discovery result into the report's path section.
 ///
-/// `discovery` is consumed for its file count, ignored paths with their details, and missing paths.
-/// Returns the path summary with the number of analysed files and those three lists moved in unchanged.
-fn report_path_summary(discovery: DiscoveryResult) -> PathSummary {
+/// Returns the discovered paths in `discovery` except those that `diagnostics` identify as unreadable.
+/// A parse error still counts as analysis because text rules could inspect the source.
+fn report_path_summary(discovery: DiscoveryResult, diagnostics: &[RunDiagnostic]) -> PathSummary {
+    let mut scanned = analysed_display_paths(&discovery.files);
+    for diagnostic in diagnostics {
+        if !matches!(
+            diagnostic.diagnostic_type.as_str(),
+            "read-error" | "read-skip-non-utf8"
+        ) {
+            continue;
+        }
+        if let Some(path) = &diagnostic.file_path {
+            scanned.remove(path);
+        }
+    }
     PathSummary {
         analysed_files: discovery.files.len(),
+        scanned: scanned.into_iter().collect(),
         ignored_paths: discovery.ignored_paths,
         ignored_path_details: discovery.ignored_path_details,
         missing_paths: discovery.missing_paths,
@@ -1133,6 +1217,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
+                test_module_parents: None,
                 complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),
@@ -1199,7 +1284,7 @@ pub(crate) fn build_report(
         },
         run: report_run_info(project_root, options),
         summary,
-        paths: report_path_summary(discovery),
+        paths: report_path_summary(discovery, &diagnostics),
         diagnostics,
         suppressions: suppressions.summaries,
         findings,
