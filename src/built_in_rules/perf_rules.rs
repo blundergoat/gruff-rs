@@ -8,7 +8,7 @@ use super::*;
 /// Run every performance check over one function body and record a finding for each check whose loop-pattern count is above zero.
 ///
 /// `file` and `block` are the source file and function the findings point at, and `searchable_body` is the body text to search.
-/// Rust comments are stripped from `searchable_body` before any pattern is counted.
+/// Rust comments are stripped from `searchable_body` before any pattern is counted, and an argument on the line after `Regex::new(` joins it.
 ///
 /// `findings` gains one finding per check in `PERFORMANCE_CHECKS` whose pattern `loop_pattern_count_filtered` counts at least once.
 /// That helper decides which loops count; this function calls it with a filter that accepts everything.
@@ -19,7 +19,10 @@ pub(crate) fn analyse_performance_block(
     searchable_body: &str,
     findings: &mut Vec<Finding>,
 ) {
+    static WRAPPED_CALL_REGEX: OnceLock<Regex> = OnceLock::new();
     let code_only_body = strip_rust_comments_after_string_mask(searchable_body);
+    let code_only_body = static_regex(&WRAPPED_CALL_REGEX, r"\bRegex::new\s*\(\s*\n\s*")
+        .replace_all(&code_only_body, "Regex::new(");
     for check in PERFORMANCE_CHECKS {
         let regex = static_regex(check.regex, check.pattern);
         let occurrences = loop_pattern_count_filtered(&code_only_body, regex, |_| true);

@@ -20,6 +20,9 @@ pub(crate) fn analyse_blocks(
     for block in blocks {
         analyse_block(unit, block, config, families, findings);
     }
+    if families.block_concurrency {
+        analyse_async_blocking_calls(unit, blocks, findings);
+    }
 }
 
 /// Runs the enabled test, metric, documentation and behavior rules for one parsed function.
@@ -92,6 +95,7 @@ fn analyse_block_metric_rules(
 ///
 /// `file` and `block` locate the function, `config` supplies rule settings, and `families` gates naming and doc rules separately.
 /// Doc rules cover public docs, errors, panics and safety sections, parameters and returns; findings are pushed onto `findings`.
+/// They stay silent when part of the rustdoc could not be read, because the missing text may hold what they look for.
 /// Returns unit.
 fn analyse_block_documentation_rules(
     file: &SourceFile,
@@ -104,12 +108,45 @@ fn analyse_block_documentation_rules(
         analyse_block_naming(file, block, config, findings);
     }
     if families.block_docs {
-        analyse_public_function_doc(file, block, config, findings);
-        analyse_missing_errors_section(file, block, findings);
-        analyse_missing_safety_section(file, block, findings);
-        analyse_missing_param_doc(file, block, config, findings);
-        analyse_missing_return_doc(file, block, config, findings);
+        analyse_block_docs(file, block, config, findings);
     }
+}
+
+/// Run the documentation rules on every method that a trait of this file declares, outside test code.
+///
+/// `unit` is the source file and `ast` its parsed form; `config` supplies rule settings, and findings are pushed onto `findings`.
+/// Returns unit.
+pub(crate) fn analyse_trait_method_docs(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    for method in unit_blocks(unit, ast, rust_trait_method_blocks) {
+        if !method.is_test_context() {
+            analyse_block_docs(unit.file, &method, config, findings);
+        }
+    }
+}
+
+/// Run every rule that reads one function's rustdoc, unless part of that rustdoc could not be read.
+///
+/// `file` and `block` locate the function or trait method and `config` supplies rule settings; findings are pushed onto `findings`.
+/// Returns unit.
+fn analyse_block_docs(
+    file: &SourceFile,
+    block: &FunctionBlock,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    if has_unread_rustdoc(block) {
+        return;
+    }
+    analyse_public_function_doc(file, block, config, findings);
+    analyse_missing_errors_section(file, block, findings);
+    analyse_missing_safety_section(file, block, findings);
+    analyse_missing_param_doc(file, block, config, findings);
+    analyse_missing_return_doc(file, block, config, findings);
 }
 
 /// Runs the enabled error-handling, concurrency and insecure-randomness rules for one function outside test context.

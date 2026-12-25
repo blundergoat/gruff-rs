@@ -3,6 +3,8 @@
 //! An unsafe block can use a nearby SAFETY comment across attributes. Intervening executable code breaks that connection.
 //! Preserve the explanation across consecutive comment lines so the check can distinguish a bare marker from a reason.
 
+use super::*;
+
 const SAFETY_MARKER: &[u8] = b"SAFETY:";
 /// Lines read inside an opened `unsafe {` block for a rationale written as its first comment.
 const SAFETY_RATIONALE_LOOKAHEAD_LINES: usize = 2;
@@ -19,9 +21,16 @@ const SAFETY_RATIONALE_LOOKAHEAD_LINES: usize = 2;
 /// A marker with no rationale text gives `Some` of an empty string, which `is_weak_safety_rationale` rates weak, unlike `None`.
 pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) -> Option<String> {
     // Prefer an explanation attached directly to the unsafe code.
-    if let Some(rationale) = safety_rationale_in_comment(lines[line_index]) {
-        return Some(rationale);
-    }
+    safety_rationale_in_comment(lines[line_index])
+        .or_else(|| safety_rationale_above(lines, line_index))
+        // A rationale written as the first comment inside the opened block explains it just as well.
+        .or_else(|| forward_safety_rationale(lines, line_index))
+}
+
+/// Read the rationale in the comment prelude that ends directly above `line_index`, a 0-based index into `lines`.
+///
+/// Returns the marker's text joined with its continuation lines, or `None` when the prelude has no marker.
+fn safety_rationale_above(lines: &[&str], line_index: usize) -> Option<String> {
     let mut prelude = SafetyPreludeScanner::default();
     let mut candidates = (0..line_index).rev().peekable();
     while let Some(candidate_index) = candidates.next() {
@@ -37,12 +46,88 @@ pub(crate) fn find_nearby_safety_rationale(lines: &[&str], line_index: usize) ->
         match prelude.scan_line(line) {
             SafetyPreludeStep::Found(rationale) => return Some(rationale),
             SafetyPreludeStep::Continue => {}
-            SafetyPreludeStep::Boundary => break,
+            SafetyPreludeStep::Boundary => return None,
+        }
+    }
+    None
+}
+
+/// Find the one-line `unsafe impl` items that the comment above their neighbours covers, as in a list of `Send` and `Sync` impls.
+///
+/// `lines` are the lines of the file. Only attributes may stand between two neighbours, and a weak comment covers none of them.
+/// Returns the one-based lines of the covered impls, without the first one below the comment.
+pub(crate) fn impls_covered_by_neighbours(lines: &[&str]) -> BTreeSet<usize> {
+    let mut covered = BTreeSet::new();
+    // Whether the comment above the current run of neighbours explains them.
+    let mut is_explained = None;
+    for (index, line) in lines.iter().enumerate() {
+        if is_one_line_unsafe_impl(line) {
+            match is_explained {
+                Some(true) => drop(covered.insert(index + 1)),
+                Some(false) => {}
+                None => {
+                    let rationale = safety_rationale_above(lines, index);
+                    is_explained =
+                        Some(rationale.is_some_and(|text| !is_weak_safety_rationale(&text)));
+                }
+            }
+        } else if !is_rust_attribute_line(line) {
+            is_explained = None;
+        }
+    }
+    covered
+}
+
+/// Map each `unsafe` block that opens below its statement's first line to that first line, where the statement's comment stands.
+///
+/// A statement hands its comment to the first unsafe block in it only, so a later block still needs its own.
+/// Blocks inside a nested closure, `if` or `match` body belong to the statement in that body.
+///
+/// `ast` is the parsed file.
+/// Returns one-based statement lines by the one-based line of the `unsafe` keyword.
+pub(crate) fn unsafe_statement_lines(ast: &syn::File) -> BTreeMap<usize, usize> {
+    let mut statements = UnsafeStatements::default();
+    statements.visit_file(ast);
+    let lines = statements.lines.into_iter();
+    lines
+        .filter_map(|(line, statement)| Some((line, statement?)))
+        .collect()
+}
+
+/// Walks the statements of a file and hands out their comments.
+#[derive(Default)]
+struct UnsafeStatements {
+    /// The lines of the unsafe blocks in the current statement, in source order.
+    blocks: Vec<usize>,
+    /// Where the statement starts whose comment covers the blocks on a line, or `None` when one of them needs its own comment.
+    lines: BTreeMap<usize, Option<usize>>,
+}
+
+impl<'ast> Visit<'ast> for UnsafeStatements {
+    /// Hand the comment above `statement` to the first unsafe block in it. Returns unit.
+    fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+        let outer = std::mem::take(&mut self.blocks);
+        syn::visit::visit_stmt(self, statement);
+        let blocks = std::mem::replace(&mut self.blocks, outer);
+        // Finding where a statement starts reads all of it, so statements without an unsafe block are left out.
+        if blocks.is_empty() {
+            return;
+        }
+        let start = line_from_span(statement.span().start());
+        for (index, line) in blocks.into_iter().enumerate() {
+            let covered = (index == 0 && start < line).then_some(start);
+            // A line is reported as a whole, so one block on it that needs a comment of its own decides.
+            let known = self.lines.entry(line).or_insert(covered);
+            *known = known.and(covered);
         }
     }
 
-    // A rationale written as the first comment inside the opened block explains it just as well.
-    forward_safety_rationale(lines, line_index)
+    /// Remember that `block` belongs to the current statement. Returns unit.
+    fn visit_expr_unsafe(&mut self, block: &'ast syn::ExprUnsafe) {
+        self.blocks
+            .push(line_from_span(block.unsafe_token.span.start()));
+        syn::visit::visit_expr_unsafe(self, block);
+    }
 }
 
 /// Say whether `line` may be the last line of an outer attribute that spans lines.
@@ -409,6 +494,16 @@ fn trim_block_comment_line(comment: &str) -> &str {
 /// Returns the text trimmed of surrounding whitespace and any trailing `*/` delimiters.
 fn trim_comment_suffix(comment: &str) -> &str {
     comment.trim().trim_end_matches("*/").trim()
+}
+
+/// Returns whether `line` is a complete unsafe impl without members, such as `unsafe impl Send for Handle {}`, with or without a comment after it.
+fn is_one_line_unsafe_impl(line: &str) -> bool {
+    if !line.trim_start().starts_with("unsafe") {
+        return false;
+    }
+    let code = crate::built_in_rules::without_trailing_comment(line);
+    let code: String = code.split_whitespace().collect();
+    code.starts_with("unsafeimpl") && code.ends_with("{}")
 }
 
 /// Return whether one complete outer attribute may connect a comment to an unsafe expression.

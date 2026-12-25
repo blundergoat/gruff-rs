@@ -21,16 +21,17 @@ pub(crate) fn read_lockfile_summary(
     })
 }
 
-/// Load the raw text of `Cargo.lock` from the project root, recording a diagnostic only when `Path::exists` finds it but the read fails.
+/// Load the raw text of `Cargo.lock` from the project root, recording a diagnostic only when it is a regular file but the read fails.
 ///
 /// `project_root` is the directory joined with `Cargo.lock`, and `diagnostics` receives a `lockfile-read-error` entry on a read failure.
-/// Returns the file contents, or `None` when `Path::exists` finds no file there, which includes an unreachable path, or the read fails.
+/// Returns the file contents, or `None` when there is no regular file, which includes an unreachable path, or the read fails.
 pub(crate) fn read_lockfile_raw(
     project_root: &Path,
     diagnostics: &mut Vec<RunDiagnostic>,
 ) -> Option<String> {
     let path = project_root.join("Cargo.lock");
-    if !path.exists() {
+    // Git can store a link to a device under this name, and reading one may never end.
+    if !path.is_file() {
         return None;
     }
     Some(match fs::read_to_string(&path) {
@@ -102,7 +103,7 @@ fn collect_locked_packages(
         .collect()
 }
 
-/// Convert one `package` table from the lockfile into a summary of its name, version, optional source and line.
+/// Convert one `package` table from the lockfile into a summary of its name, version, optional source, line and dependencies.
 ///
 /// `package` is one entry of the `package` array, and `package_lines` supplies its line, which defaults to 1 when the pair is not listed.
 /// Returns the summary, or `None` when `package` is not a table or lacks a string `name` or `version`.
@@ -122,11 +123,21 @@ fn locked_package_from_value(
         .get(&(name.clone(), version.clone()))
         .copied()
         .unwrap_or(1);
+    let dependencies = table
+        .get("dependencies")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        // Cargo writes `name`, or `name version` when it locked several versions.
+        .filter_map(|entry| entry.as_str()?.split(' ').next())
+        .map(str::to_string)
+        .collect();
     Some(LockedPackageSummary {
         name,
         version,
         line,
         source,
+        dependencies,
     })
 }
 

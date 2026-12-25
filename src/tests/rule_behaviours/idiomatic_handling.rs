@@ -2,6 +2,7 @@
 //!
 //! The tests write temporary projects, run analysis, and check the findings a developer running `analyse` would see:
 //! - retired boolean naming stays silent;
+//! - `waste.unwrap-expect` accepts a checked value only until it can change;
 //! - `security.unsafe-block` and `docs.weak-safety-rationale` read nearby safety comments;
 //! - `test-quality.ignored-without-reason` accepts attribute reasons and attached comment reasons;
 //! - naming options such as `extraPlaceholders` reach the rules through config.
@@ -390,4 +391,173 @@ pub fn path(from: usize, to: usize, at: usize, by: usize, on: bool, up: bool) ->
             "non-exempt two-letter name `{expected}` must still report; flagged={flagged:?}"
         );
     }
+}
+
+#[test]
+fn a_check_ends_where_the_value_can_change() {
+    // Each loop reads its body twice, so without a limit the time would double with every loop around another.
+    let nested = format!(
+        "fn nested(next: Option<u32>) {{\n{}next.unwrap(); // reported\n{}}}\n",
+        "loop {\n".repeat(60),
+        "}\n".repeat(60)
+    );
+    assert_marked_lines_report(
+        "waste.unwrap-expect",
+        &[
+            ("src/nested.rs", &nested),
+            (
+                "src/queue.rs",
+                r#"fn in_loops(mut next: Option<u32>, steps: &[Option<u32>]) {
+    while next.is_some() {
+        next.unwrap();
+        next = steps[0];
+    }
+    if next.is_none() {
+        return;
+    }
+    for step in steps {
+        next.unwrap();
+    }
+    for step in steps {
+        next.unwrap(); // reported
+        next = *step;
+    }
+}
+
+fn in_closures(mut next: Option<u32>) {
+    if next.is_none() {
+        return;
+    }
+    repeat(|| next.unwrap());
+    repeat(|| {
+        next.unwrap(); // reported
+        next = None;
+    });
+}
+
+fn after_assignments(mut key: u32, names: &BTreeMap<u32, u32>, mut next: Option<u32>) {
+    if names.contains_key(&key) && next.is_some() {
+        names.get(&key).unwrap();
+        key += 1;
+        names.get(&key).unwrap(); // reported
+        (next, _) = (None, 0);
+        next.unwrap(); // reported
+    }
+}
+
+fn after_a_method_of_this_file(reader: &mut Reader, text: &str) {
+    if reader.current.is_none() || text.is_empty() {
+        return;
+    }
+    text.chars().next().unwrap();
+    text.chars().next_back().unwrap();
+    reader.current.unwrap();
+    reader.skip();
+    reader.current.unwrap(); // reported
+}
+
+impl Reader {
+    fn skip(&mut self) {
+        self.current = None;
+    }
+}
+"#,
+            ),
+            (
+                "src/leaving.rs",
+                r#"fn around_blocks_that_leave(mut text: &str, mut next: Option<u32>, stop: bool) {
+    while !text.is_empty() {
+        if stop {
+            text = "";
+            continue;
+        }
+        text.chars().next().unwrap();
+    }
+    if next.is_none() {
+        return;
+    }
+    if stop {
+        next = None;
+        return;
+    }
+    next.unwrap();
+    'skip: {
+        if stop {
+            next = None;
+            break 'skip;
+        }
+    }
+    next.unwrap(); // reported
+}
+
+async fn after_an_async_block(mut next: Option<u32>, stop: bool) {
+    if next.is_none() {
+        return;
+    }
+    async {
+        if stop {
+            next = None;
+            return;
+        }
+    }
+    .await;
+    next.unwrap(); // reported
+}
+"#,
+            ),
+            (
+                "src/handed_on.rs",
+                r#"fn by_the_condition_itself(mut queue: Vec<u32>, mut words: Vec<u32>, kind: u32) -> u32 {
+    if queue.is_empty() || queue.pop() == Some(0) {
+        return 0;
+    }
+    match kind {
+        1 if !words.is_empty() && words.pop() != Some(0) => words.pop().unwrap(), // reported
+        _ => queue.pop().unwrap(), // reported
+    }
+}
+
+fn by_another_function(queue: &mut Vec<u32>, name: Option<&str>) {
+    if queue.is_empty() || name.is_none() {
+        return;
+    }
+    show(name);
+    name.unwrap();
+    queue.first().unwrap();
+    refill(queue);
+    queue.first().unwrap(); // reported
+}
+
+fn by_a_method(mut words: Peekable<Chars>, items: &[u32], slot: &Cell<Option<u32>>) {
+    if words.peek().is_none() || items.is_empty() || slot.get().is_none() {
+        return;
+    }
+    show(items.iter().take(3));
+    items.first().unwrap();
+    slot.get().unwrap();
+    slot.set(None);
+    slot.get().unwrap(); // reported
+    words.peek().unwrap();
+    words.next_if_eq(&' ');
+    words.peek().unwrap(); // reported
+}
+
+fn by_a_swap(mut first: Option<u32>, mut second: Option<u32>) {
+    if first.is_some() {
+        [first, second] = [second, first];
+        first.unwrap(); // reported
+    }
+}
+
+fn only_after_its_own_condition(node: Option<Node>) {
+    if node.is_some() {
+        if let Some(node) = node.unwrap().next {
+            show(node);
+        }
+    }
+}
+"#,
+            ),
+        ],
+    );
 }

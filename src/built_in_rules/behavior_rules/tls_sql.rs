@@ -4,13 +4,13 @@
 
 use super::*;
 
-static TLS_VERIFICATION_DISABLED_REGEX: OnceLock<Regex> = OnceLock::new();
-
-/// Flag `danger_accept_invalid_certs` or `accept_invalid_hostnames` calls passed `true` directly or through a local bound to `true`.
+/// Flag calls that switch certificate or host name checks off, with a literal argument or through a local bound to `true`.
+/// The names come from reqwest, native-tls, attohttpc, lettre, ureq, schannel and openssl.
 ///
 /// `source` is the file text, scanned line by line with string literals and comments masked, and `file` is the file each finding names.
 /// Per line, only the first non-`mut` `let` of a lowercase name updates the tracked set: `true` adds it, any other value removes it.
 /// Each function-start line clears the set, and each matching line appends one `security.tls-verification-disabled` finding to `findings`.
+/// Other checks are called `disable_verification` too, so that name counts only in a file whose code mentions TLS.
 /// Returns unit.
 pub(crate) fn analyse_tls_verification_disabled(
     file: &SourceFile,
@@ -18,10 +18,7 @@ pub(crate) fn analyse_tls_verification_disabled(
     findings: &mut Vec<Finding>,
 ) {
     let searchable = strip_rust_comments_after_string_mask(&strip_rust_string_literals(source));
-    let direct_regex = static_regex(
-        &TLS_VERIFICATION_DISABLED_REGEX,
-        r"\.(?:danger_accept_invalid_certs|accept_invalid_hostnames)\s*\(\s*true\s*\)",
-    );
+    let is_about_tls = searchable.contains("Tls") || searchable.contains("tls");
     // `let x = true;` bindings are tracked only within the function currently being
     // scanned: a new `fn` clears the set, and a binding counts only once it has
     // appeared above the sink. This stops a `true` binding in one function from
@@ -41,7 +38,8 @@ pub(crate) fn analyse_tls_verification_disabled(
                 true_bindings.remove(&name);
             }
         }
-        if direct_regex.is_match(line) || tls_bypass_uses_true_binding(line, &true_bindings) {
+        let has_tls_name = is_about_tls || !line.contains("disable_verification");
+        if has_tls_name && disables_tls_checks(line, &true_bindings) {
             findings.push(tls_verification_disabled_finding(file, line_index + 1));
         }
     }
@@ -94,18 +92,23 @@ fn boolean_let_binding(line: &str) -> Option<(String, bool)> {
     Some((name, value == "true"))
 }
 
-/// Detect a TLS bypass call whose argument is a local currently bound to `true`.
+/// Detect a call on this line that switches a TLS certificate or host name check off.
 ///
 /// `line` is one masked source line, and `true_bindings` holds the names the caller recorded as bound to `true`, including on this line.
-/// Returns true when the first bypass call on the line whose argument is a lowercase identifier passes one of those names, and false otherwise.
-fn tls_bypass_uses_true_binding(line: &str, true_bindings: &BTreeSet<String>) -> bool {
-    static TLS_BINDING_REGEX: OnceLock<Regex> = OnceLock::new();
-    let regex = static_regex(
-        &TLS_BINDING_REGEX,
-        r"\.(?:danger_accept_invalid_certs|accept_invalid_hostnames)\s*\(\s*(?P<arg>[a-z_][a-z0-9_]*)\s*\)",
+/// Returns true for an accept-invalid call that gets `true` or one of those names, and for a host name check set to `false`.
+fn disables_tls_checks(line: &str, true_bindings: &BTreeSet<String>) -> bool {
+    static ACCEPT_INVALID_REGEX: OnceLock<Regex> = OnceLock::new();
+    static HOSTNAME_CHECK_OFF_REGEX: OnceLock<Regex> = OnceLock::new();
+    let accept_invalid = static_regex(
+        &ACCEPT_INVALID_REGEX,
+        r"\.(?:(?:(?:tls_)?danger(?:ous)?_)?accept_invalid_(?:certs|hostnames)|disable_verification)\s*\(\s*(?P<arg>[a-z_][a-z0-9_]*)\s*\)",
     );
-    regex
-        .captures(line)
-        .and_then(|captures| captures.name("arg"))
-        .is_some_and(|arg| true_bindings.contains(arg.as_str()))
+    accept_invalid
+        .captures_iter(line)
+        .any(|call| &call["arg"] == "true" || true_bindings.contains(&call["arg"]))
+        || static_regex(
+            &HOSTNAME_CHECK_OFF_REGEX,
+            r"\.(?:set_)?verify_hostname\s*\(\s*false\s*\)",
+        )
+        .is_match(line)
 }

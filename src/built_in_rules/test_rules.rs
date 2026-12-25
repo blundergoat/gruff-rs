@@ -283,6 +283,7 @@ fn long_test_effective_line_count(block: &FunctionBlock) -> usize {
 /// Report a test that `has_trivial_assertion` flags as asserting a value the code already fixes rather than behaviour.
 ///
 /// `searchable_body` is the masked test body that is checked, and `block` and `file` identify the test.
+/// In a test that names its expected panic, `assert!(false)` marks a line that must not be reached, so it is left out.
 /// One `test-quality.trivial-assertion` warning is appended to `findings` when the check fires.
 /// Returns unit.
 pub(crate) fn analyse_test_assertions(
@@ -291,7 +292,14 @@ pub(crate) fn analyse_test_assertions(
     searchable_body: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if has_trivial_assertion(searchable_body) {
+    let names_its_panic =
+        searchable_body.contains("#[should_panic") && !block.unpinned_should_panic;
+    let is_trivial = if names_its_panic {
+        has_trivial_assertion(&searchable_body.replace("assert!(false)", ""))
+    } else {
+        has_trivial_assertion(searchable_body)
+    };
+    if is_trivial {
         findings.push(block_finding(BlockFindingDescriptor {
             rule_id: "test-quality.trivial-assertion",
             message: format!(

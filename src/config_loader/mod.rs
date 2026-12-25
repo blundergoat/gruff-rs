@@ -582,13 +582,14 @@ pub(crate) fn apply_custom_rules_section(
 /// Find the first supported default config file in the user's project root.
 /// `None` means the project has not created Gruff config yet.
 ///
-/// `project_root` is joined with each name in `DEFAULT_CONFIG_FILES`, in order, until the joined path exists.
-/// Returns the first existing path, or None when no default file is present.
+/// `project_root` is joined with each name in `DEFAULT_CONFIG_FILES`, in order, until the joined path is a regular file.
+/// Git can store a link to a device under such a name, and reading one may never end.
+/// Returns that path, or None when no default file is present.
 pub(crate) fn default_config_path(project_root: &Path) -> Option<PathBuf> {
     DEFAULT_CONFIG_FILES
         .iter()
         .map(|file_name| project_root.join(file_name))
-        .find(|path| path.exists())
+        .find(|path| path.is_file())
 }
 
 /// Parse YAML config selected by the user and reject the retired JSON format with a migration hint.

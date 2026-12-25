@@ -312,6 +312,13 @@ fn named_symbol(finding: &Finding) -> Option<&str> {
 pub(crate) fn declaration_position_from_blocks(
     blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
 ) -> impl Fn(&Finding) -> usize + '_ {
+    // Every finding asks once or more, so a file with thousands of functions is not searched each time.
+    let mut by_name: BTreeMap<(&str, &str), Vec<&FunctionBlock>> = BTreeMap::new();
+    for (path, blocks) in blocks_by_file {
+        for block in blocks {
+            by_name.entry((path, &block.name)).or_default().push(block);
+        }
+    }
     move |finding: &Finding| {
         let line = finding.line.unwrap_or(1).max(1);
         let Some(symbol) = finding
@@ -322,12 +329,11 @@ pub(crate) fn declaration_position_from_blocks(
             return line;
         };
         let wanted = symbol.rsplit("::").next().unwrap_or(symbol);
-        blocks_by_file
-            .get(&finding.file_path)
+        by_name
+            .get(&(finding.file_path.as_str(), wanted))
             .and_then(|blocks| {
                 blocks.iter().find(|block| {
-                    block.name == wanted
-                        && block.start_line <= line
+                    block.start_line <= line
                         && line <= block.start_line + block.line_count.saturating_sub(1)
                 })
             })
@@ -338,8 +344,8 @@ pub(crate) fn declaration_position_from_blocks(
 /// Build the inventory that lists, for a finding, the start line of every parsed function in its file that shares
 /// its symbol.
 ///
-/// A qualified symbol such as `Widget::process` returns nothing: blocks carry only the short name, so counting every
-/// `process` in the file would merge two types' methods into one sequence. A raw identifier matches its plain name.
+/// A qualified symbol such as `Widget::process` returns nothing: the block of an impl method carries only the short name, so counting
+/// every `process` in the file would merge two types' methods into one sequence. A raw identifier matches its plain name.
 ///
 /// `blocks_by_file` maps a finding's file path to its parsed function blocks.
 /// Returns a closure yielding an empty list for an ineligible, symbol-less or qualified finding, or one whose file has no blocks.

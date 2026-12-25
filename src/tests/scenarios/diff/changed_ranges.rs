@@ -177,6 +177,32 @@ pub(crate) fn changed_ranges_keep_a_required_trait_method_when_a_parameter_line_
     }
 }
 
+/// A documentation finding stands on the line of the method's name, and symbol scope keeps it for a change elsewhere in that method.
+#[test]
+pub(crate) fn changed_ranges_symbol_scope_covers_the_methods_of_a_trait() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    fs::write(project.path().join("README.md"), "# Fixture\n").expect("readme write");
+    fs::write(
+        project.path().join("sample.rs"),
+        "/// Draws shapes.\npub trait Surface {\n    /// Draws one shape.\n    fn draw(\n        &self,\n        size: u8,\n    );\n\n    /// Draws every shape.\n    fn draw_all(&self, size: u8);\n}\n",
+    )
+    .expect("fixture write");
+    let report = run_project_analysis(
+        project.path(),
+        changed_region_options("6-6", ChangedScope::Symbol),
+    )
+    .expect("symbol-scope analysis succeeds");
+
+    let lines: Vec<Option<usize>> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule_id == "docs.missing-param-doc")
+        .map(|finding| finding.line)
+        .collect();
+    assert_eq!(lines, vec![Some(4)], "only the changed method reports");
+}
+
 // `--no-baseline` must override an applied baseline in changed-region mode.
 //
 // The agent hook always passes `--no-baseline`, so a stray baseline, explicit or the default `gruff-baseline.json`, never hides findings.

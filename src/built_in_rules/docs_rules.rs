@@ -8,8 +8,6 @@ use super::*;
 mod panic_doc_source;
 pub(crate) use panic_doc_source::panic_doc_source;
 
-pub(crate) static UNSAFE_FN_SIGNATURE_REGEX: OnceLock<Regex> = OnceLock::new();
-
 /// Report a public function, or any non-test function under the rule's `everyCallable` switch, that has no attached outer rustdoc.
 ///
 /// `block` is the parsed function to check and `file` is the source file the finding points at.
@@ -57,6 +55,7 @@ pub(crate) fn analyse_public_function_doc(
 
 /// Check an externally public function in `block` when its return type ends in `Result`, including `io::Result`. Skip `!` and `Infallible` errors.
 /// An `Errors` heading at levels one to three or prose such as `fails if` or `returns an error` satisfies the rule.
+/// A function without rustdoc is left to `docs.missing-public-doc`, which asks for the error text too.
 /// Otherwise append a finding for `file` to `findings`. Returns unit.
 pub(crate) fn analyse_missing_errors_section(
     file: &SourceFile,
@@ -67,7 +66,7 @@ pub(crate) fn analyse_missing_errors_section(
         return;
     }
     let docs = function_doc_text(block);
-    if docs.contains_section("Errors") || docs.has_error_contract_prose() {
+    if docs.is_empty() || docs.contains_section("Errors") || docs.has_error_contract_prose() {
         return;
     }
     findings.push(block_finding_with_extras(
@@ -93,7 +92,7 @@ pub(crate) fn analyse_missing_errors_section(
     ));
 }
 
-/// Check the externally public function in `block` outside test code. Skip empty rustdoc, a `Panics` heading or prose such as `panics if`.
+/// Check the externally public function in `block` outside test code. Skip empty rustdoc and text that `describes_panics`.
 /// The byte-aligned `runtime` masks unused local declarations so their panics do not count against the enclosing function.
 /// Returns unit after adding at most one entry to `findings` for `file`, naming the first panic operation found.
 pub(crate) fn analyse_missing_panics_section(
@@ -105,11 +104,11 @@ pub(crate) fn analyse_missing_panics_section(
     if !block.is_externally_public || block.is_test || block.test_context {
         return;
     }
-    if path_is_test_infrastructure(&file.display_path) {
+    if path_is_test_infrastructure(&file.display_path) || has_unread_rustdoc(block) {
         return;
     }
     let docs = function_doc_text(block);
-    if docs.is_empty() || docs.contains_section("Panics") || docs.has_panic_contract_prose() {
+    if docs.is_empty() || docs.describes_panics() {
         return;
     }
     let body = runtime.get(block.body_range.clone()).unwrap_or_default();
@@ -163,7 +162,7 @@ fn missing_panics_section_finding(
 
 /// Report a public `unsafe fn` whose rustdoc has no `# Safety` section explaining the caller's invariants.
 ///
-/// Unsafety is read from the signature line in `block.body`, which includes the `fn` line and preceding attributes.
+/// Unsafety is read from the function's own signature, so an `unsafe fn` declared inside its body does not count.
 ///
 /// `block` is the parsed function and `file` is the source file the finding points at.
 /// A `docs.missing-safety-section` warning is appended to `findings` unless the rustdoc has a `Safety` heading.
@@ -176,9 +175,8 @@ pub(crate) fn analyse_missing_safety_section(
     if !block.is_externally_public {
         return;
     }
-    let code = body_without_doc_comments(&block.body);
-    let is_unsafe_fn =
-        static_regex(&UNSAFE_FN_SIGNATURE_REGEX, r"\bunsafe\s+fn\s+").is_match(&code);
+    let is_unsafe_fn = own_signature(&block.body)
+        .is_some_and(|signature| matches!(signature.safety, syn::Safety::Unsafe(_)));
     if !is_unsafe_fn {
         return;
     }
@@ -404,13 +402,14 @@ pub(crate) fn analyse_missing_return_doc(
 /// Other prose leaves the missing-description warning in place.
 ///
 /// `summary` is the rustdoc summary sentence, `signature` the parsed signature, if any, and `block` supplies the fn name a getter is judged by.
-/// Returns true when a return-stem, getter or conversion summary form matches, false otherwise.
+/// Returns true when a return-stem, predicate, getter or conversion summary form matches, false otherwise.
 fn has_described_return_value(
     block: &FunctionBlock,
     signature: Option<&syn::Signature>,
     summary: &str,
 ) -> bool {
     summary_has_return_stem(summary, signature)
+        || is_predicate_summary(summary, signature)
         || is_getter_summary_naming_value(block, signature, summary)
         || is_conversion_summary_naming_return_value(summary, signature)
 }
@@ -589,8 +588,8 @@ fn has_bool_result(signature: &syn::Signature) -> bool {
     })
 }
 
-/// Report whether the summary opens with an imperative stem naming what comes back, as in
-/// `/// Return the FIPS status.` or `/// Get the parsed overrides.`. The word after the stem must name a
+/// Report whether the summary opens with a stem naming what comes back, as in
+/// `/// Return the FIPS status.` or `/// Gets the parsed overrides.`. The word after the stem must name a
 /// value, so `Return early` and `Get ready` do not count. `Create` counts only when the fn does not return
 /// `bool` or `Option<bool>`, whose meaning a creation summary leaves unsaid, and neither does `Return` on
 /// such a fn when the summary gives something back (`to the pool`, `into`, `back`). With no parsed
@@ -614,11 +613,24 @@ fn summary_has_return_stem(summary: &str, signature: Option<&syn::Signature>) ->
             .windows(2)
             .any(|pair| pair[0] == "to" && is_listed("the its their a an", &pair[1]));
     match stem.as_str() {
-        "get" => true,
+        "get" | "gets" => true,
         "return" => !(is_bool_result && gives_back),
-        "create" => !is_bool_result,
+        "create" | "creates" => !is_bool_result,
         _ => false,
     }
+}
+
+/// Report whether the summary of a fn returning `bool` asks the question the result answers, as in `/// Checks if the queue is empty.`.
+///
+/// `summary` is the rustdoc summary sentence and `signature` the parsed signature, if any.
+/// Returns false for any other return type, and for an opener such as `Sets whether` that changes state instead.
+fn is_predicate_summary(summary: &str, signature: Option<&syn::Signature>) -> bool {
+    let words = lowercase_words(described_clause(summary));
+    signature.is_some_and(has_bool_result)
+        && words.first().is_some_and(|opener| {
+            (is_listed("whether true false", opener) || is_listed(QUERY_VERBS, opener))
+                && has_bool_meaning(&words, opener)
+        })
 }
 
 /// Report whether a signature takes `&self` and nothing else.
@@ -1102,7 +1114,10 @@ impl DocCommentText {
     }
 
     /// Accept concise prose that explains when a Result-returning function fails.
+    ///
+    /// Returns true for a phrase such as `fails if`, and for a named error such as `returns a [`SendError`]` or `` `Err(…)` is returned``.
     fn has_error_contract_prose(&self) -> bool {
+        static NAMED_ERROR_REGEX: OnceLock<Regex> = OnceLock::new();
         let normalized = normalized_contract_text(&self.text);
         contains_any_phrase(
             &normalized,
@@ -1118,14 +1133,35 @@ impl DocCommentText {
                 "errors if",
                 "error when",
                 "error if",
+                "return an error",
+                "returns with an error",
+                "error is returned",
+                "error will be returned",
             ],
+        ) || static_regex(
+            &NAMED_ERROR_REGEX,
+            r"(?i)`err\([^`]*`\s+(?:is|will\s+be)\s+returned|\breturns?\s+an?\s+\[?`[\w:]*error[\w:]*`|\bor\s+\[?`error::\w+`",
         )
+        .is_match(&self.text)
+    }
+
+    /// Report whether callers are told that the function can panic, under a `# Panics` or `# Panic` heading or in prose.
+    ///
+    /// Returns true for either form, and false when the text mentions no panic or only denies one, as `# Panic-free` does.
+    pub(crate) fn describes_panics(&self) -> bool {
+        let is_singular_heading = |line: &str| {
+            let heading = line.trim().trim_start_matches('#');
+            line.trim().starts_with('#') && heading.trim() == "Panic"
+        };
+        self.contains_section("Panics")
+            || self.text.lines().any(is_singular_heading)
+            || self.has_panic_contract_prose()
     }
 
     /// Accept concise prose that identifies a panic trigger and reject denial-only text.
     ///
     /// Returns false when the text contains a denial such as `never panics` or `does not panic`, even beside a trigger phrase.
-    /// Otherwise it returns true when a trigger phrase such as `panics if` or `panic when` appears, and false when none does.
+    /// Otherwise it returns true when a phrase such as `panics if` or `will panic` appears, and false when none does.
     fn has_panic_contract_prose(&self) -> bool {
         let normalized = normalized_contract_text(&self.text);
 
@@ -1148,8 +1184,9 @@ impl DocCommentText {
                 "panics if",
                 "panic when",
                 "panic if",
-                "will panic when",
-                "will panic if",
+                "panics with",
+                "will panic",
+                "may panic",
             ],
         )
     }

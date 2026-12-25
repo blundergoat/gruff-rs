@@ -49,6 +49,7 @@ mod init;
 mod inline_suppressions;
 mod machine_contract;
 mod migrate_config;
+mod module_ownership;
 mod parser;
 mod project;
 mod render;

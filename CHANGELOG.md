@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `docs.commented-out-code` reports each unbroken block of disabled code once instead of once per line. A comment that shows code to explain something, such as `// This expands to:`, no longer reports.
+- `concurrency.lock-across-await` no longer reports a lock taken with `.lock().await`, `.read().await` or `.write().await`, because an async-aware lock is made to be held across an await.
+- `dependency.duplicate-locked-version` no longer reports packages that are duplicated only by other duplicated packages, such as the `windows-*` crates below `windows-targets`.
+- `complexity.cognitive` counts a run of the same operator, such as `a && b && c`, once instead of once per operator, so fewer functions report.
+- `sensitive-data.private-key` also reports private keys with a password and OpenPGP private keys.
+- `docs.commented-out-code` also reports a disabled call or macro, such as `// dbg!(&value);`.
+- The documentation rules also check the methods that a trait declares, and name them with their trait, such as `Store::get`. This can add many findings, so update your baseline if you use one.
+- `concurrency.blocking-call-in-async` also reports calls through an import, such as `fs::read(...)` after `use std::fs;`, and more blocking calls, such as `std::fs::remove_file` and `TcpStream::connect`. A `Command` reports only when the function waits for it, as with `.output()` or `.status()`. Closures and nested functions no longer count, unless a method such as `map` calls them on the spot. The rule no longer takes `async_std::fs::read` for the standard library.
+
+### Fixed
+
+- A file with extremely long operator chains, such as 100,000 nested `match` or `if` expressions, no longer crashes the scan. More than 10,000 operators in one expression now give a `parse-error` and exit `2`, as deeply nested brackets do.
+- Rules that skip test code now skip every file that only `#[cfg(test)]` modules load, not just `tests.rs`, and files that open with `#![cfg(test)]`. A hook or a scan of one file looks up the modules that load it, as a full scan does. The waste and error-handling rules also skip `benches/`.
+- `waste.unwrap-expect` no longer reports calls that hide no recoverable error: poisoned locks, thread joins, `write!` into a `String`, conversions of literals and fixed-length slices, values that an enclosing condition already checked, and calls with a written reason in the `expect` message or a comment.
+- The dead-code rules no longer report names that start with `_` or files that a compile-test harness feeds to the compiler, such as `tests/ui/lint.rs`.
+- `error-handling.production-panic` no longer counts a `panic!` that is named in a comment, quoted for generated code or described in the function's rustdoc. `docs.missing-panics-section` also accepts the heading `# Panic` and sentences such as `This will panic otherwise.`
+- `security.unsafe-block` accepts a `SAFETY:` comment above the statement that contains the unsafe block, and one comment above neighbouring one-line `unsafe impl` items.
+- `docs.missing-return-doc` accepts summaries such as `Gets the length`, `Creates a queue` and `Checks if the queue is empty`. `docs.missing-errors-section` accepts named errors such as ``returns a [`SendError`]`` and leaves functions without rustdoc to `docs.missing-public-doc`.
+- Documentation rules no longer report a function whose rustdoc comes from `#[doc = include_str!(...)]`.
+- `concurrency.blocking-call-in-async` no longer reports calls inside `spawn_blocking` or paths that only appear in a comment, and it now names `std::fs::read_dir` correctly.
+- `dependency.missing-package-metadata` accepts values inherited from the workspace and `license-file`, and skips manifests without a package and packages with `publish = false`.
+- `performance.regex-in-loop` no longer reports a pattern held in a variable.
+- `security.github-actions-unpinned-action` no longer reports actions of the project's own GitHub owner. It reads the owner from `repository` in `Cargo.toml`.
+- `sensitive-data.private-key` no longer reports a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
+- `security.tls-verification-disabled` also reports `danger_accept_invalid_hostnames(true)` and the matching calls of lettre, ureq and openssl.
+- `waste.unwrap-expect` and `waste.unnecessary-clone-candidate` no longer report code in `#[cfg(test)]` macros or in macros inside a test module.
+- `docs.missing-safety-section` no longer reports a safe function that declares an `unsafe fn` inside its body, and it now checks `unsafe extern "C" fn` as well.
+- Documentation rules know a parameter such as `r#type` by the name `type`.
+- `test-quality.ignored-without-reason` accepts a comment beside `#[ignore]`, and `test-quality.trivial-assertion` ignores `assert!(false)` after an expected panic.
+- A config file, `Cargo.toml`, `Cargo.lock`, `.gitignore`, `.ignore` or default baseline that is a pipe or a link to a device no longer makes gruff-rs hang or run out of memory. Scans treat such a file as missing, and `init --force` and `--generate-baseline` do not overwrite it.
+
 ## v0.8.0 - 2026-12-24
 
 ### Added

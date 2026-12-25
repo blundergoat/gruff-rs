@@ -238,6 +238,43 @@ pub(crate) fn an_earlier_same_named_method_that_starts_warning_does_not_inherit_
     );
 }
 
+/// Keep a stored review on its own function when a trait above it declares a method of the same name.
+///
+/// Under one shared name, the method would take ordinal 1 and with it the review, and the reviewed function would come back as new.
+#[test]
+pub(crate) fn a_trait_method_does_not_inherit_the_review_of_a_function_with_its_name() {
+    let dir = tempdir().expect("tempdir");
+    let analyse = |method: &str, baseline: AnalysisOptions| {
+        let source = format!("//! Loads texts.\n\n/// Keeps texts.\npub trait Store {{\n{method}}}\n\npub fn load() {{}}\n");
+        fs::write(dir.path().join("sample.rs"), source).expect("source write");
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from("sample.rs")],
+            no_config: true,
+            ..baseline
+        };
+        run_project_analysis(dir.path(), options).expect("analysis succeeds")
+    };
+    let generate = AnalysisOptions {
+        generate_baseline: Some(PathBuf::from("baseline.json")),
+        ..default_test_options()
+    };
+    analyse("", generate);
+    let compare = AnalysisOptions {
+        baseline: Some(PathBuf::from("baseline.json")),
+        no_baseline: false,
+        ..default_test_options()
+    };
+    let report = analyse("    fn load(&self);\n", compare);
+
+    let visible: Vec<Option<usize>> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule_id == "docs.missing-public-doc")
+        .map(|finding| finding.line)
+        .collect();
+    assert_eq!(visible, vec![Some(5)], "only the new trait method reports");
+}
+
 /// Give two findings inside one function that function's ordinal, and the next same-named function the next one.
 ///
 /// A finding is ranked by the start line of the function it sits in, not by its own line, so two rules on one

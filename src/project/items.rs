@@ -24,6 +24,18 @@ pub(crate) struct ProjectIndexPart {
     pub(super) call_names: Vec<CallNameSummary>,
 }
 
+impl ProjectIndexPart {
+    /// Returns this part with every item marked as test code when its file is one of `test_only_files`, as items in an inline test module are.
+    pub(crate) fn marked_test_only(mut self, test_only_files: &BTreeSet<String>) -> Self {
+        if test_only_files.contains(&self.file_path) {
+            for item in &mut self.items {
+                item.test_context = true;
+            }
+        }
+        self
+    }
+}
+
 /// Index one parsed Rust file into its identifier counts, modules, items and call names.
 ///
 /// `source` is a parsed file; only a file with a Rust syntax tree contributes to the index.

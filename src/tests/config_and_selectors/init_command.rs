@@ -340,6 +340,26 @@ pub(crate) fn read_existing_fail_on_returns_empty_for_missing_or_malformed() {
     );
 }
 
+/// `init --force` neither reads nor writes a pipe or a device, because either may never end and a config written to it would be lost.
+#[cfg(unix)]
+#[test]
+pub(crate) fn init_force_refuses_an_output_that_is_a_pipe() {
+    use clap::Parser;
+    let dir = tempdir().expect("tempdir");
+    let output = dir.path().join(".gruff-rs.yaml");
+    make_pipe(&output);
+    let args = crate::cli::InitArgs {
+        output,
+        force: true,
+        stdout: false,
+    };
+    let writer = crate::cli::Cli::parse_from(["gruff-rs", "--silent", "list"])
+        .global
+        .writer();
+    let exit = finish_in_time(move || crate::init::run_init(args, writer));
+    assert_eq!(exit, Ok(ExitCode::from(2)));
+}
+
 #[test]
 pub(crate) fn read_existing_ignore_patterns_returns_empty_for_missing_or_malformed() {
     let dir = tempdir().expect("tempdir");

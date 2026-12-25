@@ -500,3 +500,32 @@ pub(crate) fn broad_permissions_allow_a_contents_grant_every_job_uses() {
         "only the extra scopes and the job that never uses the token should report"
     );
 }
+
+/// Actions of the GitHub owner that `Cargo.toml` names are first-party in any letter case, as `max-sixty/tend` is in worktrunk.
+/// Every other owner stays third-party, and without a GitHub address no owner is known to be the project's own.
+#[test]
+pub(crate) fn unpinned_action_allows_the_projects_own_owner() {
+    let _guard = analysis_lock();
+    for (manifest, third_party) in [
+        ("[package]\nname = \"tool\"\nrepository = \"https://github.com/acme/tool\"\n", 1),
+        ("[package]\nname = \"tool\"\nrepository.workspace = true\n[workspace.package]\nrepository = \"https://github.com/acme/tool\"\n", 1),
+        ("[package]\nname = \"tool\"\nrepository = \"https://gitlab.com/acme/tool\"\n", 2),
+        ("[package]\nname = \"tool\"\n", 2),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        baseline_with_lib(dir.path(), "/// Probe.\npub fn entry() {}\n");
+        fs::write(dir.path().join("Cargo.toml"), manifest).expect("manifest write");
+        fs::create_dir_all(dir.path().join(".github/workflows")).expect("workflow dir");
+        fs::write(
+            dir.path().join(".github/workflows/ci.yml"),
+            "name: ci\non: push\njobs:\n  build:\n    steps:\n      - uses: Acme/shared@v1\n      - uses: acme-tools/setup@v1\n",
+        )
+        .expect("workflow write");
+        let report = analyse_project_paths(dir.path(), vec![PathBuf::from(".")]);
+        let reported = report
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == "security.github-actions-unpinned-action");
+        assert_eq!(reported.count(), third_party, "{manifest}");
+    }
+}

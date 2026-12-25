@@ -134,6 +134,14 @@ receipt. `scripts/test-performance.sh` (search: `PERF_BUILD_TARGET`) now uses
 an explicit per-checkout benchmark target for both building and execution.
 When comparing revisions, check each receipt against its build artifact.
 
+**2026-12-25 extension:** A publish dry run the evening before had left the
+packaged 0.8.0 build in `target/debug`. `scripts/preflight-checks.sh` then ran its
+rule-list, smoke and self-scan checks (search: `dogfood_scan`) on that copy, so new
+code in `src/` was judged by old code. Only `focused_github_metadata_scan` has its
+own fingerprint. Touching one file below `target/package/gruff-rs-0.8.0/src/` made
+the next `cargo build` compile the worktree again. After packaging, trust the gate
+only once Cargo has compiled.
+
 ## Footgun: Cargo Install Will Not Adopt An Unmanaged Existing Binary
 
 **Status:** active | **Created:** 2026-07-13 | **Evidence:** OBSERVED

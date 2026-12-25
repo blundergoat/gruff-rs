@@ -26,10 +26,10 @@ produced Rust ASTs and marks any missing selected input incomplete. Keep the
 `src/tests/project_tests/dead_code_coverage.rs` (search:
 `dead_code_partial_context_suppresses_candidate_when_rust_read_fails`).
 
-**2026-12-04** With both cross-crate rules off, `src/analysis.rs` (search:
-`if !needs_universe`) treats a single file as the Rust universe. A partial
-scan then falsely resolved reviewed rows. See `src/tests/scenarios/stable_identity.rs`
-(search: `partial_scan_reports_no_reviewed_row_resolved`).
+**2026-12-04** With both cross-crate rules off, one file stood for the Rust
+universe, so a partial scan falsely resolved reviewed rows. Every scan now lists
+it: `src/analysis.rs` (search: `fn discover_project_rust_universe`). See
+`src/tests/scenarios/stable_identity.rs` (search: `partial_scan_reports_no_reviewed_row_resolved`).
 
 **2026-12-13** A skipped root link or a diff omitting only a workflow also
 caused false resolutions. Require a successful root walk in `src/discovery.rs`
@@ -254,9 +254,9 @@ Text a rule derives is a new token stream. `body_without_doc_comments` in `src/b
 
 `own_signature` now uses `parse_rust_fragment`. `is_parseable_rust` in `src/built_in_rules/comment_item_and_blocks.rs` stays bounded by `is_snippet`'s caps (search: `const MAX_SNIPPET_BYTES`).
 
-The trap recurred on 2026-12-12: `multiline_attribute_start` in `src/built_in_rules/safety_rationale.rs` joined the lines above an `unsafe` block and ran `syn::Attribute::parse_outer` on them. Those lines can sit inside a block comment, so 30,000 commented brackets aborted the scan. It now lexes the lines and accepts exactly `#` plus one bracket group. The bracket guard does not bound an operator chain such as `!!!!x`, which recurses in syn without brackets.
+The trap recurred on 2026-12-12: `multiline_attribute_start` in `src/built_in_rules/safety_rationale.rs` joined the lines above an `unsafe` block and ran `syn::Attribute::parse_outer` on them. Those lines can sit inside a block comment, so 30,000 commented brackets aborted the scan. It now lexes the lines and accepts exactly `#` plus one bracket group. Since 2026-12-25 the guard also counts operators (search: `fn count`), because `!!!!x` and `match match x` recurse in syn without brackets. Test a change to it at 100,000 levels.
 
-Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`) and (search: `fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis`), and `src/tests/rule_behaviours/safety_rationale_guards.rs` (search: `fn nearby_safety_rationale_tells_comment_text_from_a_multiline_attribute`).
+Regression coverage: `src/tests/scenarios/smoke.rs` (search: `fn deep_brackets_exposed_by_comment_stripping_do_not_abort_analysis`) and (search: `fn deep_brackets_in_a_commented_attribute_do_not_abort_analysis`) and (search: `fn operator_nesting_past_the_limit_reports_parse_error`), and `src/tests/rule_behaviours/safety_rationale_guards.rs` (search: `fn nearby_safety_rationale_tells_comment_text_from_a_multiline_attribute`).
 
 ## Resolved Entries
 

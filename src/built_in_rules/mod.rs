@@ -245,6 +245,7 @@ pub(crate) fn analyse(unit: &SourceUnit<'_>, config: &Config) -> Vec<Finding> {
 ///
 /// `unit` is the source unit, carrying a Rust syntax tree when one is available, and `config` selects enabled rules and their severities.
 /// When `retain_function_blocks` is true and the unit has a syntax tree, the blocks are built even if no rule needed them.
+/// The methods that traits declare then follow the functions, because the documentation rules report them too.
 ///
 /// Returns the findings of enabled rules after `apply_configured_severity`, plus the function blocks if a rule or the caller needed them.
 /// The blocks are `None` without a syntax tree, or when neither an enabled rule nor `retain_function_blocks` asked for them.
@@ -266,8 +267,10 @@ pub(crate) fn analyse_with_artifacts(
             &mut function_blocks,
             &mut findings,
         );
-        if retain_function_blocks && function_blocks.is_none() {
-            function_blocks = Some(rust_function_blocks(ast, unit.source));
+        if retain_function_blocks {
+            function_blocks
+                .get_or_insert_with(|| unit_blocks(unit, ast, rust_function_blocks))
+                .extend(unit_blocks(unit, ast, rust_trait_method_blocks));
         }
     }
     let findings = findings
@@ -279,6 +282,22 @@ pub(crate) fn analyse_with_artifacts(
         findings,
         function_blocks,
     }
+}
+
+/// Collect one kind of block from a file, marking them all as test code when the file is an external test module.
+///
+/// `unit` is the source unit, `ast` its syntax tree and `collect` finds the blocks, such as `rust_function_blocks`.
+/// Returns the blocks with the same test context they would have inside an inline `#[cfg(test)] mod`.
+fn unit_blocks(
+    unit: &SourceUnit<'_>,
+    ast: &syn::File,
+    collect: fn(&syn::File, &str) -> Vec<FunctionBlock>,
+) -> Vec<FunctionBlock> {
+    let mut blocks = collect(ast, unit.source);
+    for block in &mut blocks {
+        block.test_context |= unit.external_test_module;
+    }
+    blocks
 }
 
 /// Run every enabled Rust rule family on one parsed file, building the function blocks only when some family reads them.
@@ -296,7 +315,7 @@ fn analyse_rust_rules(
 ) {
     let blocks = families.needs_function_blocks().then(|| {
         function_blocks
-            .get_or_insert_with(|| rust_function_blocks(ast, unit.source))
+            .get_or_insert_with(|| unit_blocks(unit, ast, rust_function_blocks))
             .as_slice()
     });
     analyse_block_dependent_rust_rules(unit, ast, config, families, blocks, findings);
@@ -328,16 +347,17 @@ fn analyse_block_dependent_rust_rules(
         analyse_blocks(unit, blocks, config, families, findings);
     }
     if families.block_docs {
-        let closure_items = rust_closure_item_blocks(ast, unit.source);
+        let closure_items = unit_blocks(unit, ast, rust_closure_item_blocks);
         analyse_closure_item_docs(unit.file, &closure_items, config, findings);
+        analyse_trait_method_docs(unit, ast, config, findings);
     }
     if families.block_size || families.block_complexity {
-        if families.block_size {
+        if families.block_size && !unit.external_test_module {
             analyse_required_trait_parameters(unit.file, &ast.items, config, findings);
         }
-        let trait_defaults = rust_trait_default_blocks(ast, unit.source);
+        let trait_defaults = unit_blocks(unit, ast, rust_trait_default_blocks);
         analyse_measure_only_blocks(unit.file, &trait_defaults, config, families, findings);
-        let const_closures = rust_const_closure_blocks(ast, unit.source);
+        let const_closures = unit_blocks(unit, ast, rust_const_closure_blocks);
         analyse_measure_only_blocks(unit.file, &const_closures, config, families, findings);
     }
     if families.network_block_security {
@@ -371,11 +391,13 @@ fn analyse_runtime_rules(
             strip_rust_comments_after_string_mask(&strip_rust_string_literals(original))
         });
         let panic_docs = panic_doc_source(&code, references.as_deref().unwrap_or(&code), ast);
-        for block in blocks {
+        let trait_methods = unit_blocks(unit, ast, rust_trait_method_blocks);
+        for block in blocks.iter().chain(&trait_methods) {
             analyse_missing_panics_section(unit.file, block, &panic_docs, findings);
         }
     }
     if families.line_rules {
+        let code = mask_accepted_unwraps(&code, &source, ast);
         analyse_line_rules(
             unit,
             blocks,
@@ -458,7 +480,7 @@ fn analyse_rust_ast_rules(
         analyse_item_rules(unit.file, ast, findings);
     }
     if families.dead_code {
-        analyse_dead_code(unit.file, ast, unit.source, findings);
+        analyse_dead_code(unit, ast, findings);
     }
     if families.comments {
         analyse_comment_rules(unit.file, unit.source, findings);

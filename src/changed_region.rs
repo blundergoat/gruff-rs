@@ -156,9 +156,6 @@ fn validate_parsed_patch(path: &Path, patch: &DiffPatchLineMap) -> Result<(), St
 /// Narrow discovery to the patch's changed files for file-based diff modes.
 /// Explicit-range mode keeps every analysed file because the ranges already scope the findings.
 ///
-/// A whole-file hook saves possible parents of changed test modules before narrowing `discovery`.
-/// These parents can establish test ownership without contributing findings or increasing the scanned file count.
-///
 /// An absent `diff_filter` leaves `discovery` untouched.
 /// Returns unit.
 pub(crate) fn apply_diff_file_selection(
@@ -173,47 +170,10 @@ pub(crate) fn apply_diff_file_selection(
     }
     let initial_count = discovery.files.len();
     let changed = diff_filter.patch.changed_files();
-    if diff_filter.files_only {
-        discovery.test_module_parents = test_module_parents(&discovery.files, &changed);
-    }
     discovery
         .files
         .retain(|file| changed.contains(&file.display_path));
     discovery.complete_root &= discovery.files.len() == initial_count;
-}
-
-/// Find possible parents of each directory-selected `tests.rs` in `changed` among the discovered `files`.
-/// Returns only unchanged siblings because selected parents already supply declarations. Returns None when no child needs context.
-fn test_module_parents(
-    files: &[SourceFile],
-    changed: &BTreeSet<String>,
-) -> Option<Vec<SourceFile>> {
-    let directories: BTreeSet<_> = files
-        .iter()
-        .filter(|file| {
-            file.origin == SourceOrigin::Directory && changed.contains(&file.display_path)
-        })
-        .filter(|file| file.absolute_path.ends_with("tests.rs"))
-        .filter_map(|file| file.absolute_path.parent())
-        .collect();
-    if directories.is_empty() {
-        return None;
-    }
-    // Any Rust sibling can load the file through a path attribute, even when its module has another name.
-    Some(
-        files
-            .iter()
-            .filter(|file| {
-                file.is_rust
-                    && file
-                        .absolute_path
-                        .parent()
-                        .is_some_and(|dir| directories.contains(dir))
-                    && !changed.contains(&file.display_path)
-            })
-            .cloned()
-            .collect(),
-    )
 }
 
 /// Build a `DiffPatchLineMap` from explicit `--changed-ranges` (e.g. `3-3,8-10`)

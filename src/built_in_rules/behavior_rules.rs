@@ -26,7 +26,10 @@ mod tls_sql;
 
 pub(crate) use jwt_verification::analyse_jwt_verify_bypass;
 pub(crate) use plaintext_transport::analyse_plaintext_transport_literal;
-pub(crate) use safety_rationale::{find_nearby_safety_rationale, is_weak_safety_rationale};
+pub(crate) use safety_rationale::{
+    find_nearby_safety_rationale, impls_covered_by_neighbours, is_weak_safety_rationale,
+    unsafe_statement_lines,
+};
 pub(crate) use timing_comparison::analyse_timing_safe_comparison;
 pub(crate) use tls_sql::analyse_tls_verification_disabled;
 
@@ -40,10 +43,10 @@ static WEAK_CRYPTO_CONSTRUCTOR_REGEX: OnceLock<Regex> = OnceLock::new();
 static UNSAFE_IMPL_REGEX: OnceLock<Regex> = OnceLock::new();
 
 /// Check each source line for unsafe and waste patterns in the user's scan.
-/// A proved external test module affects only `waste.unwrap-expect`.
+/// A proved external test module counts as test code for both waste rules.
 ///
 /// `unit` supplies the file, its source and its external test ownership. Each entry of `runtime_lines` pairs
-/// the runtime source, which preserves literal arguments, with the same line stripped of comments and strings.
+/// the runtime source, which preserves literal arguments, with the same line stripped of comments, strings and accepted unwraps.
 /// `blocks` are the parsed functions whose test-context line ranges silence both waste rules, and new findings are appended to `findings`.
 /// Returns unit.
 pub(crate) fn analyse_line_rules(
@@ -57,11 +60,14 @@ pub(crate) fn analyse_line_rules(
     let raw_lines: Vec<&str> = searchable_source.lines().collect();
     let code_only_source = strip_rust_comments_after_string_mask(&searchable_source);
     let code_only_lines: Vec<&str> = code_only_source.lines().collect();
-    let test_context_ranges: Vec<(usize, usize)> = blocks
+    let mut test_context_ranges: Vec<(usize, usize)> = blocks
         .iter()
         .filter(|block| block.is_test_context())
         .map(|block| (block.start_line, block.start_line + block.line_count))
         .collect();
+    if let Some(ast) = unit.rust_ast {
+        collect_test_only_ranges(&ast.items, &mut test_context_ranges);
+    }
     let context = LineRuleContext {
         file: unit.file,
         raw_lines: &raw_lines,
@@ -69,6 +75,11 @@ pub(crate) fn analyse_line_rules(
         test_context_ranges: &test_context_ranges,
         external_test_module: unit.external_test_module,
         runtime_lines,
+        unsafe_statement_lines: unit
+            .rust_ast
+            .map(unsafe_statement_lines)
+            .unwrap_or_default(),
+        covered_impls: impls_covered_by_neighbours(&raw_lines),
     };
 
     for line_index in 0..raw_lines.len() {
@@ -76,10 +87,33 @@ pub(crate) fn analyse_line_rules(
     }
 }
 
+/// Find the lines of inline test modules and test-only macros, where code outside a function is test code too.
+///
+/// `items` are a file's or module's items. Each range pushed onto `ranges` ends one line after the item.
+/// Returns unit.
+fn collect_test_only_ranges(items: &[Item], ranges: &mut Vec<(usize, usize)>) {
+    for item in items {
+        let is_test_only = match item {
+            Item::Mod(item_mod) => is_test_module(item_mod),
+            Item::Macro(item_macro) => has_cfg_test_attr(&item_macro.attrs),
+            _ => false,
+        };
+        if is_test_only {
+            let span = item.span();
+            ranges.push((line_from_span(span.start()), line_from_span(span.end()) + 1));
+        } else if let Item::Mod(syn::ItemMod {
+            content: Some((_, nested)),
+            ..
+        }) = item
+        {
+            collect_test_only_ranges(nested, ranges);
+        }
+    }
+}
+
 /// Source and test-context facts used while producing line-level findings.
 ///
-/// The external-module fact comes from another selected parsed file.
-/// A developer scanning only this file receives no parent-module exception.
+/// The external-module fact comes from the files that declare this one, even when the developer scans only this file.
 pub(crate) struct LineRuleContext<'a> {
     runtime_lines: Vec<(&'a str, &'a str)>,
     file: &'a SourceFile,
@@ -87,6 +121,8 @@ pub(crate) struct LineRuleContext<'a> {
     code_only_lines: &'a [&'a str],
     test_context_ranges: &'a [(usize, usize)],
     external_test_module: bool,
+    unsafe_statement_lines: BTreeMap<usize, usize>,
+    covered_impls: BTreeSet<usize>,
 }
 
 impl LineRuleContext<'_> {
@@ -104,9 +140,9 @@ impl LineRuleContext<'_> {
     /// Decide whether a line belongs to test code that the waste rules leave silent.
     ///
     /// `line_number` is the one-based source line to check.
-    /// Returns true when the file path marks test code or the line falls inside a test-context function, and false otherwise.
+    /// Returns true when the file is an external test module, its path marks test code or the line falls inside a test-context function, and false otherwise.
     fn line_is_in_test_context(&self, line_number: usize) -> bool {
-        if file_path_is_test_code(&self.file.display_path) {
+        if self.external_test_module || file_path_is_test_code(&self.file.display_path) {
             return true;
         }
         self.test_context_ranges
@@ -116,14 +152,14 @@ impl LineRuleContext<'_> {
 }
 
 /// Returns true when `display_path` lives under a conventional test
-/// directory (`tests/`, `src/tests/`) or ends in a `_test`/`_tests`
-/// segment. Lets `waste.unwrap-expect` and
+/// directory (`tests/`, `src/tests/`), in Cargo's `benches/` directory
+/// or ends in a `_test`/`_tests` segment. Lets `waste.unwrap-expect` and
 /// `waste.unnecessary-clone-candidate` stay silent inside test trees
 /// even when individual functions are not marked `#[test]` (a common
 /// shape for shared test fixture helpers).
 fn file_path_is_test_code(display_path: &str) -> bool {
     let normalized = display_path.replace('\\', "/");
-    if normalized.starts_with("tests/") || normalized.contains("/tests/") {
+    if path_is_in_folder(&normalized, "tests") || path_is_in_folder(&normalized, "benches") {
         return true;
     }
     let stem = std::path::Path::new(&normalized)
@@ -138,6 +174,7 @@ impl LineRuleContext<'_> {
     ///
     /// `code_only_line` is the line with strings and comments masked; `line_index` is its zero-based position for the rationale search.
     /// `line_number` is the one-based line each finding reports.
+    /// The comment may stand above the statement when the block opens further down in it, or above the neighbours of an impl.
     /// A missing rationale appends `security.unsafe-block` to `findings`, and a weak one appends `docs.weak-safety-rationale`.
     /// Returns unit.
     fn analyse_safety_line(
@@ -150,8 +187,12 @@ impl LineRuleContext<'_> {
         let Some((site, remediation)) = unsafe_site(code_only_line) else {
             return;
         };
-        match find_nearby_safety_rationale(self.raw_lines, line_index) {
-            None => {
+        let rationale = find_nearby_safety_rationale(self.raw_lines, line_index).or_else(|| {
+            let statement_line = self.unsafe_statement_lines.get(&line_number)?;
+            find_nearby_safety_rationale(self.raw_lines, statement_line - 1)
+        });
+        match rationale {
+            None if !self.covered_impls.contains(&line_number) => {
                 let mut result = finding(SimpleFindingDescriptor {
                     rule_id: "security.unsafe-block",
                     message: format!("{site} lacks a nearby SAFETY rationale."),
@@ -183,7 +224,7 @@ impl LineRuleContext<'_> {
                         metadata: json!({ "rationale": rationale.trim() }),
                     }));
             }
-            Some(_) => {}
+            _ => {}
         }
     }
 
@@ -191,7 +232,6 @@ impl LineRuleContext<'_> {
     ///
     /// `line` is the code-only text from the original source used to check clone calls and test attributes.
     /// `line_number` is the one-based line reported, and new findings are appended to `findings`.
-    /// The unwrap check also stays silent when the file is a proved external test module.
     /// Returns unit.
     fn analyse_waste_line(&self, line: &str, line_number: usize, findings: &mut Vec<Finding>) {
         // A file containing only a shebang or byte-order mark has no corresponding runtime line.
@@ -204,7 +244,6 @@ impl LineRuleContext<'_> {
             && !is_accepted_unwrap_line(runtime_source, &self.file.display_path)
             && !line.contains("#[test]")
             && !self.line_is_in_test_context(line_number)
-            && !self.external_test_module
         {
             let mut result = finding(SimpleFindingDescriptor {
                 rule_id: "waste.unwrap-expect",

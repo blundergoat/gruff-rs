@@ -4,6 +4,7 @@
 //! Record skipped paths and their reasons so users can explain why an expected finding is absent.
 
 use super::*;
+use crate::ignore_policy::IgnoreFiles;
 
 /// Skip label for a requested directory that links outside the project. No published ignore reason covers it.
 pub(crate) const OUTSIDE_DIRECTORY_LINK: &str = "directory link outside project";
@@ -15,9 +16,8 @@ pub(crate) const OUTSIDE_DIRECTORY_LINK: &str = "directory link outside project"
 #[derive(Clone)]
 pub(crate) struct DiscoveryResult {
     pub(crate) files: Vec<SourceFile>,
-    /// Unchanged parents the hook may read to decide whether a changed `tests.rs` is test-only.
-    /// An empty list means all potential parents are already selected or absent. None means discovery retained no ownership context.
-    pub(crate) test_module_parents: Option<Vec<SourceFile>>,
+    /// Unselected files that a partial scan reads only to decide whether a selected module is test-only.
+    pub(crate) module_owners: Vec<SourceFile>,
     pub(crate) complete_root: bool,
     pub(crate) missing_paths: Vec<String>,
     pub(crate) ignored_paths: Vec<String>,
@@ -77,7 +77,7 @@ pub(crate) fn discover_sources(
     let (ignored_paths, ignored_path_details) = collected_ignored(&ignored_paths);
     DiscoveryResult {
         files,
-        test_module_parents: None,
+        module_owners: Vec::new(),
         complete_root,
         missing_paths,
         ignored_paths,
@@ -246,13 +246,45 @@ fn walk_directory_sources(
     follow_target: bool,
     files: &mut Vec<SourceFile>,
 ) -> bool {
-    let include_ignored = session.options.include_ignored;
-    let builder = directory_walk_builder(absolute, session, include_ignored, follow_target);
+    let walk_root = if absolute.starts_with(session.project_root) {
+        session.project_root
+    } else {
+        absolute
+    };
+    // Walk again, matching the ignore files here, only when the walker would open one that may never end.
+    // The callers drop files that both walks found.
+    [false, true]
+        .into_iter()
+        .find_map(|matched_here| {
+            let include_ignored = session.options.include_ignored;
+            let ignore_files = IgnoreFiles::new(walk_root, include_ignored, matched_here);
+            walk_once(absolute, session, follow_target, ignore_files, files)
+        })
+        .unwrap_or(false)
+}
+
+/// Walk as `walk_directory_sources` does, with `ignore_files` as the policy for `.ignore` and `.gitignore` files.
+///
+/// `absolute`, `session`, `follow_target` and `files` mean the same as there.
+/// Returns whether the walk met no error, or `None` when the walker would have opened an ignore file that may never end.
+fn walk_once(
+    absolute: &Path,
+    session: &DiscoverySession<'_>,
+    follow_target: bool,
+    ignore_files: IgnoreFiles,
+    files: &mut Vec<SourceFile>,
+) -> Option<bool> {
+    // An endless file in the walk root is known before the walk starts.
+    if ignore_files.met_endless() {
+        return None;
+    }
+    let ignore_files = Arc::new(ignore_files);
+    let builder = directory_walk_builder(absolute, session, follow_target, &ignore_files);
     let outer_filters = DiscoveryFilters {
         project_root: session.project_root,
         config: session.config,
         ignored_paths: session.ignored_paths,
-        include_ignored,
+        include_ignored: session.options.include_ignored,
     };
     let mut complete = true;
     for entry in builder.build() {
@@ -274,40 +306,37 @@ fn walk_directory_sources(
             );
         }
     }
-    complete
+    (!ignore_files.met_endless()).then_some(complete)
 }
 
 /// Configure the walker for one input directory so hidden files are visited and ignored directories are pruned before descent.
 ///
 /// `absolute` is the requested directory, and `session` supplies the project root and config.
-/// `include_ignored` turns off `.ignore`, `.gitignore` and Git exclude files. Only in-project ignore files apply.
+/// Its `include_ignored` turns off Git exclude files. `ignore_files` holds the walk root and the policy for `.ignore` and `.gitignore` files.
 ///
 /// With `follow_target`, follow directory links only on the route to the operand.
 /// Returns the configured builder, whose entry filter runs `should_descend` on each entry below the walk root that the ignore rules keep.
 fn directory_walk_builder(
     absolute: &Path,
     session: &DiscoverySession<'_>,
-    include_ignored: bool,
     follow_target: bool,
+    ignore_files: &Arc<IgnoreFiles>,
 ) -> WalkBuilder {
+    let include_ignored = session.options.include_ignored;
     let filter_root = session.project_root.to_path_buf();
     let filter_config = session.config.clone();
     let filter_ignored_paths = Arc::clone(session.ignored_paths);
+    let filter_ignore_files = Arc::clone(ignore_files);
     let requested = absolute.to_path_buf();
-    let walk_root = if absolute.starts_with(session.project_root) {
-        session.project_root
-    } else {
-        absolute
-    };
     // Begin at the project root to load ancestor ignore files, while descending
     // only through ancestors of the requested directory and its own subtree.
-    let mut builder = WalkBuilder::new(walk_root);
+    let mut builder = WalkBuilder::new(&ignore_files.root);
     builder
         .hidden(false)
         .follow_links(follow_target)
         .parents(false)
-        .ignore(!include_ignored)
-        .git_ignore(!include_ignored)
+        .ignore(ignore_files.read_by_walker)
+        .git_ignore(ignore_files.read_by_walker)
         .git_global(false)
         .git_exclude(!include_ignored)
         .filter_entry(move |entry| {
@@ -317,6 +346,10 @@ fn directory_walk_builder(
             }
             // Follow only links explicitly present in the operand, never links found under the target.
             if follow_target && !requested.starts_with(entry.path()) && entry.path().is_symlink() {
+                return false;
+            }
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            if !filter_ignore_files.admits(entry.path(), is_dir) {
                 return false;
             }
             let filters = DiscoveryFilters {

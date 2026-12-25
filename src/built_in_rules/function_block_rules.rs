@@ -59,8 +59,10 @@ pub(crate) fn analyse_error_handling_block(
 /// Reports an `error-handling.production-panic` warning when the body text of a function outside test code matches a `panic!` invocation.
 ///
 /// Test functions, blocks in test context and files on test-infrastructure paths are skipped.
-/// `file` and `block` locate the function, and `searchable_body` is the body text, comments included, searched for a `panic!` invocation.
+/// `file` and `block` locate the function, and `searchable_body` is the body text, comments included.
+/// A `panic!` named in a comment or quoted into a `quote!` stream for generated code is not a call.
 /// A `PANIC:` or `INVARIANT:` substring anywhere in the body, found by `has_nearby_invariant_comment`, suppresses the finding.
+/// So does rustdoc that `describes_panics`, which is where callers look for it.
 ///
 /// The high-confidence finding is appended to `findings`; nothing is added when the function is skipped or passes.
 /// Returns unit.
@@ -73,8 +75,11 @@ pub(crate) fn analyse_panic_block(
     if block.is_test || block.test_context || path_is_test_infrastructure(&file.display_path) {
         return;
     }
-    let has_panic = static_regex(&PANIC_MACRO_REGEX, r"\bpanic!\s*\(").is_match(searchable_body);
-    if has_panic && !has_nearby_invariant_comment(searchable_body) {
+    let code = mask_quote_token_streams(&strip_rust_comments_after_string_mask(searchable_body));
+    let has_panic = static_regex(&PANIC_MACRO_REGEX, r"\bpanic!\s*\(").is_match(&code);
+    let is_documented = has_nearby_invariant_comment(searchable_body)
+        || function_doc_text(block).describes_panics();
+    if has_panic && !is_documented {
         findings.push(block_finding_with_extras(
             BlockFindingDescriptor {
                 rule_id: "error-handling.production-panic",
@@ -182,7 +187,7 @@ fn mask_quote_token_streams(code: &str) -> String {
 ///
 /// `bytes` is the code text being scanned, and `open_index` is the position of the opening bracket to match.
 /// Returns the first index where the bracket depth falls back to zero, so a closing bracket of any kind can end the stream.
-fn closing_delimiter_index(bytes: &[u8], open_index: usize) -> usize {
+pub(crate) fn closing_delimiter_index(bytes: &[u8], open_index: usize) -> usize {
     let mut depth = 0usize;
     for (index, byte) in bytes.iter().enumerate().skip(open_index) {
         match byte {
@@ -210,7 +215,8 @@ pub(crate) struct PerformanceCheck {
 pub(crate) const PERFORMANCE_CHECKS: &[PerformanceCheck] = &[PerformanceCheck {
     rule_id: "performance.regex-in-loop",
     regex: &PERF_REGEX_IN_LOOP_REGEX,
-    pattern: r"\bRegex::new\s*\(",
+    // Strings are masked, so a literal pattern shows as blank. A pattern held in a variable may change on each pass.
+    pattern: r"\bRegex::new\s*\(\s*(?:&?(?:\w+::)*[A-Z][A-Z0-9_]*\s*)?(?:,\s*)?(?:\)|$)",
     severity: Severity::Warning,
     confidence: Confidence::High,
     label: "Regex::new",

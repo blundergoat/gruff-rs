@@ -6,6 +6,7 @@
 use super::*;
 use crate::analysis_workers::{analyse_discovered_sources_with_artifacts, AnalysisArtifacts};
 use crate::inline_suppressions::apply_all_suppressions;
+use crate::module_ownership::possible_module_owners;
 
 /// Turn each requested input path that does not exist into a `missing-path` diagnostic for the report.
 ///
@@ -612,22 +613,14 @@ fn analyse_in_project(
     if diff_filter.is_none() || !discovery.files.is_empty() {
         diagnostics.extend(excluded_security_rule_diagnostics(config));
     }
+    let project_files = discover_project_rust_universe(project_root, options, config);
     let coverage = project_coverage(
-        project_root,
-        options,
-        config,
+        &project_files,
         &discovery,
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
     );
-    // Siblings can fill a gap introduced by the diff, but an earlier operand can hide a production owner.
-    if discovery.test_module_parents.is_some()
-        && !coverage
-            .discoverable_rust_files
-            .is_subset(&pre_diff_rust_paths)
-    {
-        discovery.test_module_parents = None;
-    }
+    discovery.module_owners = possible_module_owners(project_files, &coverage.analysed_rust_files);
     let inputs = collect_report_inputs(
         project_root,
         options,
@@ -961,13 +954,12 @@ fn rust_display_paths(files: &[SourceFile]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Compare `discovery` with `pre_diff_rust_paths` to record whether `diff_filter` removed Rust files, even when no rule needs a full scan.
-/// Use `project_root`, `options` and `config` to rediscover all Rust paths for unused private items or unwrap checks.
-/// Returns both path sets with `parse_incomplete` initially false. With both rules off, the analysed paths stand in for the discoverable set.
+/// Compare what this run scans with the whole project, and record whether `diff_filter` removed Rust files.
+///
+/// `project_files` are the project's Rust files, `discovery` holds the selected ones, and `pre_diff_rust_paths` the ones selected before the diff.
+/// Returns both path sets with `parse_incomplete` initially false.
 fn project_coverage(
-    project_root: &Path,
-    options: &AnalysisOptions,
-    config: &Config,
+    project_files: &[SourceFile],
     discovery: &DiscoveryResult,
     pre_diff_rust_paths: &BTreeSet<String>,
     diff_filter: Option<&ResolvedDiffFilter>,
@@ -977,21 +969,8 @@ fn project_coverage(
     let diff_selection_narrowed = diff_filter.is_some_and(|filter| {
         !filter.explicit_ranges && !pre_diff_rust_paths.is_subset(&analysed_rust_files)
     });
-    let needs_universe = config.is_rule_enabled("dead-code.unused-private-item-candidate")
-        || config.is_rule_enabled("waste.unwrap-expect");
-    // Without the two rules that reason across the whole crate, the scanned files are all the coverage the rules need.
-    if !needs_universe {
-        return ProjectCoverage {
-            discoverable_rust_files: analysed_rust_files.clone(),
-            analysed_rust_files,
-            diff_selection_narrowed,
-            parse_incomplete: false,
-        };
-    }
-
-    let discoverable_rust_files = discover_project_rust_universe(project_root, options, config);
     ProjectCoverage {
-        discoverable_rust_files,
+        discoverable_rust_files: rust_display_paths(project_files),
         analysed_rust_files,
         diff_selection_narrowed,
         parse_incomplete: false,
@@ -1002,16 +981,18 @@ fn project_coverage(
 ///
 /// `project_root` is where discovery starts and `config` supplies its settings.
 /// `options` is cloned with its paths replaced by `.` and its diff cleared, so every other discovery option still applies.
-/// Returns the sorted Rust display paths found, empty when the project has none.
+/// Returns the Rust files in path order, empty when the project has none.
 fn discover_project_rust_universe(
     project_root: &Path,
     options: &AnalysisOptions,
     config: &Config,
-) -> BTreeSet<String> {
-    let mut universe_options = options.clone();
-    universe_options.paths = vec![PathBuf::from(".")];
-    universe_options.diff = None;
-    rust_display_paths(&discover_sources(project_root, &universe_options, config).files)
+) -> Vec<SourceFile> {
+    let mut project_options = options.clone();
+    project_options.paths = vec![PathBuf::from(".")];
+    project_options.diff = None;
+    let mut files = discover_sources(project_root, &project_options, config).files;
+    files.retain(|file| file.is_rust);
+    files
 }
 
 /// Check whether a caller's targets cover enough of the project to run project-wide rules in a test.
@@ -1029,9 +1010,7 @@ pub(crate) fn project_coverage_for_test(
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);
     apply_diff_file_selection(&mut discovery, diff_filter.as_ref());
     Ok(project_coverage(
-        project_root,
-        options,
-        config,
+        &discover_project_rust_universe(project_root, options, config),
         &discovery,
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
@@ -1217,7 +1196,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
-                test_module_parents: None,
+                module_owners: Vec::new(),
                 complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),

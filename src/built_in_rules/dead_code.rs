@@ -7,19 +7,19 @@ use super::*;
 
 /// Runs the unused-private-function check over every top-level item of one parsed Rust file.
 ///
-/// `file` supplies the display path for each finding, `ast` supplies the top-level items, and `findings` receives every new finding.
-/// `source` is the file text; it passes through `rust_code_reference_source` before any same-file reference is counted.
-/// Top-level items start outside test context.
+/// `unit` supplies the file, its text and whether it is an external test module, where every item starts in test context.
+/// `ast` supplies the top-level items, and `findings` receives every new finding.
+/// The text passes through `rust_code_reference_source` before any same-file reference is counted.
 /// Returns unit.
 pub(crate) fn analyse_dead_code(
-    file: &SourceFile,
+    unit: &SourceUnit<'_>,
     ast: &syn::File,
-    source: &str,
     findings: &mut Vec<Finding>,
 ) {
-    let code_only_source = rust_code_reference_source(source);
+    let code_only_source = rust_code_reference_source(unit.source);
+    let test_context = unit.external_test_module;
     for item in &ast.items {
-        analyse_dead_code_item(file, item, &code_only_source, false, findings);
+        analyse_dead_code_item(unit.file, item, &code_only_source, test_context, findings);
     }
 }
 
@@ -162,7 +162,7 @@ pub(crate) struct DeadFunctionCandidate<'a> {
 /// `file` gives the display path, `source` is the file's reference-counting text, and any advisory finding is appended to `findings`.
 ///
 /// Functions `is_public` accepts, `main`, test-context functions and those `is_reached_outside_file_references` accepts are skipped.
-/// Nothing is reported for a file that `is_parent_module_file` matches.
+/// So are names `is_intentionally_unused` accepts. Nothing is reported for a file that `is_parent_module_file` matches.
 ///
 /// Panics when a checked name is long enough to push a generated regex past the regex crate's size limit, or the reference cache lock is poisoned.
 /// Returns unit.
@@ -183,6 +183,7 @@ pub(crate) fn analyse_dead_function(
     } = candidate;
     if is_public(visibility)
         || name == "main"
+        || is_intentionally_unused(&name, &file.display_path)
         || test_context
         || is_reached_outside_file_references(attrs, sig, block)
         || is_parent_module_file(source)
@@ -206,6 +207,15 @@ pub(crate) fn analyse_dead_function(
             metadata: json!({}),
         }));
     }
+}
+
+/// Report whether an item is unused on purpose, so removing it would lose something.
+///
+/// `name` is the item's name. A leading underscore is how Rust marks one, such as `fn _assert_send() { … }`.
+/// `display_path` locates its file. A compile-test input exists only to be compiled, so nothing calls its functions.
+/// Returns true when either signal applies, and false for an ordinary private item.
+pub(crate) fn is_intentionally_unused(name: &str, display_path: &str) -> bool {
+    name.starts_with('_') || path_is_compile_test_input(display_path)
 }
 
 /// Report whether a private fn is reached by something a same-file reference count cannot see: a test

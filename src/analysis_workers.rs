@@ -8,6 +8,7 @@
 use super::*;
 use crate::analysis::{AnalysisCapabilities, ANALYSIS_STACK_BYTES};
 use crate::inline_suppressions::{file_scopes, LintScope, ParsedLintScopes};
+use crate::module_ownership::{module_declarations, test_only_files, ModuleDeclaration};
 use crate::project::{project_index_part, read_and_parse_source, ProjectIndexPart};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -298,8 +299,8 @@ struct FileFacts {
     read_diagnostic: Option<RunDiagnostic>,
     /// True for a Rust file that parsed into a syntax tree.
     has_rust_tree: bool,
-    /// The sibling `tests.rs` this file declares and one flag per declaration, from `external_test_declarations`.
-    external_tests: Option<(String, Vec<bool>)>,
+    /// The files this file's out-of-line modules can load; empty without a syntax tree.
+    module_declarations: Vec<ModuleDeclaration>,
     /// The file's share of the project index, when a project rule is enabled and the file has a syntax tree.
     index_part: Option<ProjectIndexPart>,
     /// The lint scopes of a Rust file read with Rust parsing on; empty when the file has no syntax tree.
@@ -346,6 +347,7 @@ pub(crate) fn analyse_discovered_sources_with_artifacts(
             let parts: Vec<ProjectIndexPart> = facts
                 .iter_mut()
                 .filter_map(|fact| fact.index_part.take())
+                .map(|part| part.marked_test_only(&external_tests))
                 .collect();
             (external_tests, move || {
                 // Skip building project-wide graphs when the caller selected only single-file rules.
@@ -423,7 +425,7 @@ fn read_file_facts(
                 let facts = FileFacts {
                     read_diagnostic: Some(diagnostic),
                     has_rust_tree: false,
-                    external_tests: None,
+                    module_declarations: Vec::new(),
                     index_part: None,
                     lint_scopes: None,
                 };
@@ -433,7 +435,11 @@ fn read_file_facts(
     let facts = FileFacts {
         read_diagnostic: None,
         has_rust_tree: parsed.file.is_rust && parsed.rust_ast.is_some(),
-        external_tests: external_test_declarations(&parsed),
+        module_declarations: parsed
+            .rust_ast
+            .as_ref()
+            .map(|ast| module_declarations(&parsed.file, ast))
+            .unwrap_or_default(),
         index_part: capabilities
             .project_context
             .then(|| project_index_part(&parsed))
@@ -452,7 +458,7 @@ fn read_file_facts(
 
 /// Run the per-file rules on one parsed file and collect its diagnostics.
 ///
-/// `parsed` is the selected file. Membership in `external_tests` exempts it from production unwrap warnings.
+/// `parsed` is the selected file. Membership in `external_tests` makes the rules treat all of it as test code.
 /// `config` selects the rules, and `retain_function_blocks` keeps the parsed functions for the report.
 /// Returns the file's findings, its function blocks when kept or needed by a rule, and its parser and suppression diagnostics.
 fn analyse_parsed_file(
@@ -514,145 +520,46 @@ fn mark_unparsed_rust_files(
         .any(|path| !parsed_rust_paths.contains(path.as_str()));
 }
 
-/// Read unchanged parents retained by `discovery` within the scan budget in `config`.
-/// Returns declarations by child path. If a parent is unreadable, unparsed or explicitly named, None keeps unwrap warnings for the whole selection.
-fn unchanged_parent_declarations(
-    discovery: &DiscoveryResult,
+/// Read the module declarations of the unselected `owners` within the scan budget in `config`.
+///
+/// Returns None when one cannot be read or parsed, because it could load a selected file in production.
+fn unselected_owner_declarations(
+    owners: &[SourceFile],
     config: &Config,
-) -> Option<BTreeMap<String, Vec<bool>>> {
-    let mut owners: BTreeMap<String, Vec<bool>> = BTreeMap::new();
-    for file in discovery.test_module_parents.iter().flatten() {
-        let parent = read_and_parse_source(file, true, &config.deep_scan_budget).ok()?;
-        if parent.rust_ast.is_none() || file.origin != SourceOrigin::Directory {
-            return None;
-        }
-        if let Some((path, declarations)) = external_test_declarations(&parent) {
-            owners.entry(path).or_default().extend(declarations);
-        }
+) -> Option<Vec<ModuleDeclaration>> {
+    let mut declarations = Vec::new();
+    for file in owners {
+        let owner = read_and_parse_source(file, true, &config.deep_scan_budget).ok()?;
+        declarations.extend(module_declarations(file, owner.rust_ast.as_ref()?));
     }
-    Some(owners)
+    Some(declarations)
 }
 
-/// Find external `tests.rs` modules whose parent compiles them only for tests.
-/// Keep production warnings when discovery cannot prove the module owner.
+/// Find external modules that every parent compiles only for tests, such as `#[cfg(test)] mod tests;`.
+/// Keep production warnings when the owner of a module cannot be proved.
 ///
-/// `discovery` holds selected sources and their eligible parents. `facts` corresponds to the selected sources in order.
-/// A partial `coverage` requires the retained owner context. `config` limits its read budget and enables the rule.
-/// Returns the display paths of directory-scanned, parsed files that exactly one declaration claims, when that declaration is test-only.
+/// `discovery` holds the selected sources and their possible owners. `facts` corresponds to the selected sources in order and gives up its declarations.
+/// `coverage` lists the project's own files, and `config` limits the read budget.
+/// Returns the display paths of project files that no production module loads.
 fn source_proven_external_test_modules(
     discovery: &DiscoveryResult,
-    facts: &[FileFacts],
+    facts: &mut [FileFacts],
     coverage: &ProjectCoverage,
     config: &Config,
 ) -> BTreeSet<String> {
-    if !config.is_rule_enabled("waste.unwrap-expect")
-        || coverage.parse_incomplete
-        || (coverage.is_partial() && discovery.test_module_parents.is_none())
-    {
+    if coverage.parse_incomplete {
         return BTreeSet::new();
     }
-    let selected_rust_paths: BTreeSet<&str> = discovery
-        .files
-        .iter()
-        .zip(facts)
-        .filter(|(file, fact)| file.origin == SourceOrigin::Directory && fact.has_rust_tree)
-        .map(|(file, _)| file.display_path.as_str())
-        .collect();
-    let Some(mut module_declarations) = unchanged_parent_declarations(discovery, config) else {
+    let Some(mut declarations) = unselected_owner_declarations(&discovery.module_owners, config)
+    else {
         return BTreeSet::new();
     };
-    // A second parent can compile the same tests.rs in production. Count declarations from changed and unchanged parents together.
-    for (child_path, declarations) in facts.iter().filter_map(|fact| fact.external_tests.as_ref()) {
-        module_declarations
-            .entry(child_path.clone())
-            .or_default()
-            .extend(declarations);
+    // A second parent can compile the same file in production, so selected and unselected parents are judged together.
+    for fact in facts.iter_mut() {
+        declarations.append(&mut fact.module_declarations);
     }
-
-    module_declarations
-        .into_iter()
-        .filter(|(path, declarations)| {
-            selected_rust_paths.contains(path.as_str())
-                && declarations.len() == 1
-                && declarations[0]
-        })
-        .map(|(path, _)| path)
-        .collect()
-}
-
-/// Collect out-of-line modules in `parent` that can load its sibling `tests.rs`.
-/// Returns the sibling path and a test-only flag for each possible owner, or None without a parsed declaration.
-/// Only a directory scan can establish test-only ownership. An explicit file can still reveal a production use.
-fn external_test_declarations(parent: &ParsedSource) -> Option<(String, Vec<bool>)> {
-    let ast = parent.rust_ast.as_ref()?;
-    let parent_path = Path::new(&parent.file.display_path);
-    // In production.rs a bare mod tests looks under production/, but a path attribute is relative to the source directory.
-    let direct_parent = matches!(
-        parent_path.file_name().and_then(|name| name.to_str()),
-        Some("main.rs" | "lib.rs" | "mod.rs")
-    );
-    let mut declarations = Vec::new();
-    // Only external declarations can assign this file; inline modules remain local to the parent.
-    for item in &ast.items {
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        // An inline module does not make a separate `tests.rs` file test-only.
-        if module.content.is_some() {
-            continue;
-        }
-        if module
-            .attrs
-            .iter()
-            .any(|attr| may_load_sibling_tests(&attr.meta))
-        {
-            declarations.push(false);
-        } else if direct_parent
-            && module.ident == "tests"
-            && !module.attrs.iter().any(|attr| attr.path().is_ident("path"))
-        {
-            // A conditional attribute can leave the default module active in production. Count the owner even when its gate is uncertain.
-            declarations.push(
-                parent.file.origin == SourceOrigin::Directory
-                    && has_cfg_test_attr(&module.attrs)
-                    && !module
-                        .attrs
-                        .iter()
-                        .any(|attr| attr.path().is_ident("cfg_attr")),
-            );
-        }
-    }
-    (!declarations.is_empty()).then(|| {
-        let child = parent_path.with_file_name("tests.rs");
-        (
-            normalize_report_path(&child.to_string_lossy()),
-            declarations,
-        )
-    })
-}
-
-/// Returns true when `meta` can redirect a module to the sibling `tests.rs`. An unknown path keeps the production warning.
-fn may_load_sibling_tests(meta: &syn::Meta) -> bool {
-    match meta {
-        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
-            let attributes = list.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            );
-            // The first argument is the condition. Any following attribute could apply in a production build.
-            attributes.map_or(true, |args| args.iter().skip(1).any(may_load_sibling_tests))
-        }
-        syn::Meta::NameValue(pair) if pair.path.is_ident("path") => {
-            let syn::Expr::Lit(value) = &pair.value else {
-                return true;
-            };
-            let syn::Lit::Str(path) = &value.lit else {
-                return true;
-            };
-            let path = normalize_report_path(&path.value());
-            path == "tests.rs"
-                || (Path::new(&path).ends_with("tests.rs")
-                    && !crate::diff::is_relative_scan_path(&path))
-        }
-        _ => meta.path().is_ident("path"),
-    }
+    let mut test_only = test_only_files(&declarations);
+    // Nobody looked for the owners of a file outside the project's own sources, such as an ignored one that the user named.
+    test_only.retain(|path| coverage.discoverable_rust_files.contains(path));
+    test_only
 }

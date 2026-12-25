@@ -17,11 +17,11 @@ pub(crate) fn analyse_comment_rules(file: &SourceFile, source: &str, findings: &
     }
 }
 
-/// Report non-doc comments holding disabled Rust code, one finding per line; the caller skips a clippy UI test file.
+/// Report non-doc comments holding disabled Rust code, one finding per unbroken snippet; the caller skips a clippy UI test file.
 ///
 /// A line counts when [`is_disabled_rust_code`] accepts it and a snippet holding it parses, ignoring any trailing `//` comment in that code.
-/// The snippet is the comment run minus prose before the first code-looking line and after the last code-ending line, or a window from that line.
 /// A Markdown-fenced example is documentation and placeholder pseudocode such as `if .. { insert }` is prose, so neither is reported.
+/// Nor is a comment run that `is_illustration` recognises as explaining the code beside it.
 ///
 /// `comments` holds every comment extracted from the file, doc comments included; only non-doc comments are judged.
 /// `file` supplies the report path, and each finding is appended to `findings`.
@@ -36,24 +36,90 @@ pub(crate) fn analyse_commented_out_code(
             .iter()
             .map(|comment| without_trailing_comment(&comment.text))
             .collect();
-        let first_code = code
+        let Some(first_code) = code.iter().position(|line| is_disabled_rust_code(line)) else {
+            continue;
+        };
+        // A line with a keyword shows best where the code starts, because a call can also belong to the prose.
+        let first_keyword = code
             .iter()
-            .position(|line| is_disabled_rust_code(line))
-            .unwrap_or(0);
-        let last_code = code
-            .iter()
-            .rposition(|line| line.ends_with([';', '{', '}', ',', ')', ']']))
-            .map_or(code.len(), |index| index + 1)
-            .max(first_code + 1);
-        let is_whole_snippet = is_snippet(&code[first_code..last_code]);
-        for (index, comment) in block.iter().enumerate() {
-            let is_in_whole = is_whole_snippet && (first_code..last_code).contains(&index);
-            if is_disabled_rust_code(code[index]) && (is_in_whole || is_snippet_start(&code, index))
-            {
-                analyse_commented_out_code_comment(file, comment, findings);
-            }
+            .position(|line| opens_with_rust_keyword(line) && is_disabled_rust_code(line));
+        if is_illustration(&block, first_keyword.unwrap_or(first_code)) {
+            continue;
+        }
+        for index in snippet_starts(&code, first_code) {
+            analyse_commented_out_code_comment(file, block[index], findings);
         }
     }
+}
+
+/// Find where each unbroken snippet of a comment run starts. Neighbouring statements were disabled together, so the reader decides about them once.
+///
+/// `code` holds the run's lines with trailing comments removed, and `first_code` is the index of its first code-looking line.
+/// A snippet is the run minus prose before that line and after the last code-ending line, or a window from a code-looking line.
+/// Returns the index of the first line of each snippet, in reading order.
+fn snippet_starts(code: &[&str], first_code: usize) -> Vec<usize> {
+    let last_code = code
+        .iter()
+        .rposition(|line| line.ends_with([';', '{', '}', ',', ')', ']']))
+        .map_or(code.len(), |index| index + 1)
+        .max(first_code + 1);
+    let is_whole_snippet = is_snippet(&code[first_code..last_code]);
+    let mut starts = Vec::new();
+    let mut index = first_code;
+    let mut follows_code = false;
+    while index < code.len() {
+        let end = if !is_disabled_rust_code(code[index]) {
+            None
+        } else if is_whole_snippet && index < last_code {
+            Some(last_code)
+        } else {
+            snippet_end(code, index)
+        };
+        if end.is_some() && !follows_code {
+            starts.push(index);
+        }
+        // A line that only looks like code, such as `total += $value;`, does not end the block.
+        follows_code = end.is_some() || (follows_code && code[index].ends_with([';', '{', '}']));
+        index = end.unwrap_or(index + 1);
+    }
+    starts
+}
+
+/// Report whether a comment run shows code to explain something rather than to keep it for later.
+///
+/// Either the prose above the first code line introduces it, as in `// This expands to:`, or a caret line points into it.
+/// A lead-in that says the code was switched off or replaced keeps the finding.
+///
+/// `block` holds the run's comments and `first_code` is the index of its first code line.
+/// The full comment text decides, because the `//` of a link would otherwise end the line in a colon.
+/// Returns true for an illustration, and false when nothing in the run marks it as one.
+fn is_illustration(block: &[&RustComment], first_code: usize) -> bool {
+    static DISABLED_REGEX: OnceLock<Regex> = OnceLock::new();
+    static INTRODUCES_REGEX: OnceLock<Regex> = OnceLock::new();
+    let points_into_code = |comment: &&RustComment| {
+        let mark = comment.text.trim_start_matches([' ', '|']);
+        mark.starts_with("^^") || mark.starts_with("^-")
+    };
+    if block.iter().any(points_into_code) {
+        return true;
+    }
+    let mut lead = block[..first_code]
+        .iter()
+        .map(|comment| comment.text.trim_end());
+    // A line such as `counter += 1;` is part of the code below the prose.
+    let is_prose = |line: &&str| !line.is_empty() && !line.ends_with([';', '{', '}']);
+    lead.rfind(is_prose).is_some_and(|lead| {
+        static_regex(
+            &INTRODUCES_REGEX,
+            r"(?i)(?::|\be\.g\.|\bi\.e\.|\bfor example|\bsuch as|\blike|\bequivalent to|\bexamples?)$",
+        )
+        .is_match(lead)
+            && !static_regex(
+                &DISABLED_REGEX,
+                r"(?i)\b(?:todo|fixme|old|original(?:ly)?|previous(?:ly)?|before|was|used\s+to|disabled?|removed?|temporar(?:y|ily)|restore|re-?enable|uncomment|comment(?:ed|ing)?[ -]out|hack|debug)\b",
+            )
+            .is_match(lead)
+    })
 }
 
 /// Report whether lines form disabled code: they parse as Rust and hold no pseudocode placeholder.
@@ -96,17 +162,32 @@ fn is_snippet(lines: &[&str]) -> bool {
         && is_parseable_rust(&text)
 }
 
-/// Report whether a snippet that parses starts at `start`, trying the shortest window first, so prose after it
+/// Find where the snippet that starts at `start` ends, trying the shortest window first, so prose after it
 /// in the same comment run does not hide it. A snippet ends where code does, so only a window whose last line
 /// ends in `;`, `}`, `)` or `]` is parsed; a run of `{`-ending lines costs no parse at all.
 ///
 /// `code` holds a comment run's lines with trailing comments removed, and each window is at most 24 lines long.
-/// Returns true when one of those windows passes `is_snippet`, and false when none does.
-fn is_snippet_start(code: &[&str], start: usize) -> bool {
+/// A line that is a whole statement gets no larger window, because more lines cannot make it parse.
+/// Returns the index after the first window that passes `is_snippet`, or `None` when none does.
+fn snippet_end(code: &[&str], start: usize) -> Option<usize> {
     const WINDOW_LINES: usize = 24;
-    (start + 1..=code.len().min(start + WINDOW_LINES))
+    let window = if is_whole_statement(code[start]) {
+        1
+    } else {
+        WINDOW_LINES
+    };
+    (start + 1..=code.len().min(start + window))
         .filter(|&end| code[end - 1].ends_with([';', '}', ')', ']']))
-        .any(|end| is_snippet(&code[start..end]))
+        .find(|&end| is_snippet(&code[start..end]))
+}
+
+/// Report whether `line` closes every bracket it opens and ends in a semicolon.
+///
+/// Returns false when a string runs on into the next line, because its text then hides the end of `line`.
+fn is_whole_statement(line: &str) -> bool {
+    let code = crate::strip_rust_string_literals(line);
+    let count = |brackets: [char; 3]| code.matches(brackets).count();
+    code.ends_with(';') && count(['(', '[', '{']) == count([')', ']', '}'])
 }
 
 /// Report whether a file is a clippy or rustc UI test: some line's own first comment is an annotation such as
@@ -243,13 +324,26 @@ pub(crate) fn analyse_commented_out_code_comment(
 
 /// Judge whether one comment line looks like a disabled Rust statement or item rather than prose.
 ///
-/// `text` is one comment line's payload; its prefixes are keywords such as `let `, `fn ` and `impl `, plus `self.`.
-/// Returns true when the trimmed text is at least five bytes long, opens with such a prefix and ends in `;`, `{` or `}`; false otherwise.
+/// `text` is one comment line's payload. A line that opens with a keyword must end in `;`, `{` or `}`.
+/// Any other line counts only as a whole call or macro, such as `assert_eq!(a, b);`. An assignment does not count, because SQL and
+/// pseudocode look the same.
+/// Returns true for such a line of at least five bytes; false otherwise.
 pub(crate) fn is_disabled_rust_code(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.len() < 5 {
         return false;
     }
+    if !opens_with_rust_keyword(trimmed) {
+        return is_whole_call(trimmed);
+    }
+    let last = trimmed.as_bytes().last().copied().unwrap_or(0);
+    matches!(last, b';' | b'}' | b'{')
+}
+
+/// Report whether `text` opens like a Rust statement or item, with a keyword such as `let `, `fn ` or `impl `, or with `self.`.
+///
+/// Returns false for prose, and for a call or an assignment without a keyword.
+fn opens_with_rust_keyword(text: &str) -> bool {
     const STARTERS: &[&str] = &[
         "let ",
         "let mut ",
@@ -277,12 +371,42 @@ pub(crate) fn is_disabled_rust_code(text: &str) -> bool {
         "mut ",
         "self.",
     ];
-    let starter_ok = STARTERS.iter().any(|prefix| trimmed.starts_with(prefix));
-    if !starter_ok {
+    let text = text.trim_start();
+    STARTERS.iter().any(|prefix| text.starts_with(prefix))
+}
+
+/// Report whether `text` is a whole call or macro up to its semicolon, such as `store.save(first)?.log();`.
+///
+/// Returns false for text that does not parse as Rust, and for any other statement, such as `totals[0] += 1;`.
+fn is_whole_call(text: &str) -> bool {
+    if !text.ends_with(';') || !is_snippet(&[text]) {
         return false;
     }
-    let last = trimmed.as_bytes().last().copied().unwrap_or(0);
-    matches!(last, b';' | b'}' | b'{')
+    let statements = syn::parse_str::<syn::Block>(&format!("{{{text}}}"));
+    match statements.as_ref().map(|block| block.stmts.first()) {
+        // `m! {} - 1;` is a macro and then a second statement.
+        Ok(Some(syn::Stmt::Macro(call))) => call.semi_token.is_some(),
+        Ok(Some(syn::Stmt::Expr(expr, _))) => is_call(expr),
+        _ => false,
+    }
+}
+
+/// Report whether `expr` calls something, looking through a final `?` or `.await`.
+///
+/// Returns true for a function call, a method call and a macro, and false for every other expression.
+/// `TODO(name)` is a note to its author, so a function written in capitals does not count.
+fn is_call(expr: &syn::Expr) -> bool {
+    let has_lowercase = |name: &syn::Ident| name.to_string().contains(char::is_lowercase);
+    match expr {
+        syn::Expr::Call(call) => match &*call.func {
+            syn::Expr::Path(function) => function.path.get_ident().is_none_or(has_lowercase),
+            _ => true,
+        },
+        syn::Expr::MethodCall(_) | syn::Expr::Macro(_) => true,
+        syn::Expr::Try(tried) => is_call(&tried.expr),
+        syn::Expr::Await(awaited) => is_call(&awaited.base),
+        _ => false,
+    }
 }
 
 /// Report externally public structs, enums, traits and inline modules without a doc comment, walking every item of a parsed file.
@@ -434,7 +558,7 @@ pub(crate) fn rust_trait_default_blocks(ast: &syn::File, source: &str) -> Vec<Fu
     blocks
 }
 
-/// Walk traits and inline modules for default method bodies, carrying a `#[cfg(test)]` module's test context down.
+/// Walk traits and inline modules for default method bodies, carrying a `#[cfg(test)]` module's or trait's test context down.
 ///
 /// `item` is the item to inspect, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
 /// Each default method found is pushed onto `blocks`.
@@ -447,6 +571,7 @@ fn collect_trait_default_blocks(
 ) {
     match item {
         Item::Trait(item_trait) => {
+            let test_context = test_context || has_cfg_test_attr(&item_trait.attrs);
             for trait_item in &item_trait.items {
                 // A required method has no body to measure.
                 if let syn::TraitItem::Fn(syn::TraitItemFn {
@@ -481,6 +606,67 @@ fn collect_trait_default_blocks(
             }
         }
         _ => {}
+    }
+}
+
+/// Collect every method that a trait declares, for the documentation rules. A required method is its signature without a body.
+///
+/// `ast` is the parsed file whose traits, inline modules included, are walked; `source` is its text, split into lines for the blocks.
+/// Returns one block per method in item order, public when its trait is; empty when the file declares no trait method.
+/// Each is named like `Store::get`, so that it takes no place among the functions called `get` when a baseline counts them.
+pub(crate) fn rust_trait_method_blocks(ast: &syn::File, source: &str) -> Vec<FunctionBlock> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut blocks = Vec::new();
+    collect_trait_method_blocks(&ast.items, &lines, false, &mut blocks);
+    blocks
+}
+
+/// Walk traits and inline modules for declared methods, carrying a `#[cfg(test)]` module's or trait's test context down.
+///
+/// `items` are the items to inspect, `lines` holds the file's source lines, and `test_context` says whether an enclosing module is test code.
+/// Each method found is pushed onto `blocks`.
+/// Returns unit.
+fn collect_trait_method_blocks(
+    items: &[Item],
+    lines: &[&str],
+    test_context: bool,
+    blocks: &mut Vec<FunctionBlock>,
+) {
+    let no_body = syn::Block {
+        brace_token: syn::token::Brace::default(),
+        stmts: Vec::new(),
+    };
+    for item in items {
+        match item {
+            Item::Trait(item_trait) => {
+                let test_context = test_context || has_cfg_test_attr(&item_trait.attrs);
+                for trait_item in &item_trait.items {
+                    let syn::TraitItem::Fn(method) = trait_item else {
+                        continue;
+                    };
+                    blocks.push(function_block_from_parts(FunctionBlockParts {
+                        lines,
+                        name: format!("{}::{}", item_trait.ident, method.sig.ident),
+                        param_count: count_params(&method.sig.inputs),
+                        visibility: &item_trait.vis,
+                        attrs: &method.attrs,
+                        test_context,
+                        is_async: method.sig.asyncness.is_some(),
+                        output: &method.sig.output,
+                        name_start: method.sig.ident.span().start(),
+                        block_end: method.span().end(),
+                        block: method.default.as_ref().unwrap_or(&no_body),
+                    }));
+                }
+            }
+            Item::Mod(item_mod) => {
+                if let Some((_, nested)) = &item_mod.content {
+                    let test_context = test_context || is_test_module(item_mod);
+                    collect_trait_method_blocks(nested, lines, test_context, blocks);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -778,8 +964,9 @@ pub(crate) fn rust_function_blocks(ast: &syn::File, source: &str) -> Vec<Functio
             .into_iter()
             .filter(|comment| {
                 let lexeme = &masked[comment.span.clone()];
+                let line = masked_lines[comment.line - 1].trim_start();
                 lexeme.starts_with("//")
-                    && masked_lines[comment.line - 1].trim_start() == lexeme.trim_end_matches('\r')
+                    && (line == lexeme.trim_end_matches('\r') || line.starts_with("#[ignore]"))
             })
             .map(|comment| comment.line)
             .collect();

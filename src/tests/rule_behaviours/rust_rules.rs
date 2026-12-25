@@ -474,7 +474,8 @@ async fn async_step() {}
 "#;
 
 #[test]
-/// Keeps supported guard acquisitions while rejecting I/O and domain methods.
+/// Keeps synchronous guard acquisitions while rejecting I/O and domain methods.
+/// `lock().await` takes an async-aware lock, which exists to be held across an await and is what the remediation asks for.
 pub(crate) fn lock_across_await_requires_guard_shaped_acquisitions() {
     let _guard = analysis_lock();
     let dir = tempdir().expect("tempdir");
@@ -502,11 +503,6 @@ pub(crate) fn lock_across_await_requires_guard_shaped_acquisitions() {
     assert_eq!(
         lock_symbols,
         BTreeSet::from([
-            "async_mutex_await",
-            "async_read_await",
-            "async_write_await",
-            // A guard taken from a lock-typed struct field is the common async-service shape.
-            "field_write_await",
             "local_read_constructor",
             "mutex_expect",
             "mutex_question",

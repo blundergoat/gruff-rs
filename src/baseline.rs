@@ -168,6 +168,13 @@ fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<
     if force || output_path.file_name().and_then(|name| name.to_str()) != Some(DEFAULT_BASELINE) {
         return Ok(());
     }
+    // A link to a device or a pipe holds no reviews, and reading one may never end.
+    if output_path.exists() && !output_path.is_file() {
+        return Err(format!(
+            "unable to verify existing baseline {}: it is not a regular file; remove it first",
+            output_path.display()
+        ));
+    }
     let existing = match fs::read_to_string(output_path) {
         Ok(existing) => existing,
         // A first-time generation has no accepted review file to protect.
@@ -1108,7 +1115,7 @@ pub(crate) fn split_baseline_resolution(
     (Some(report), deltas, collisions)
 }
 
-/// Choose the baseline a run compares against: the `--baseline` file when given, otherwise the default file when it exists.
+/// Choose the baseline a run compares against: the `--baseline` file when given, otherwise the default file when it is a regular file.
 ///
 /// `project_root` anchors a relative `--baseline` path and is where the default file is looked for; `options` supplies that path.
 /// Returns the resolved path with source `explicit` or `default`, or None when no path was given and no default file exists.
@@ -1121,7 +1128,8 @@ fn select_baseline_path(
         return Some((absolutize(project_root, path), "explicit"));
     }
     let default = project_root.join(DEFAULT_BASELINE);
-    default.exists().then_some((default, "default"))
+    // Git can store a link to a device under this name, and reading one may never end.
+    default.is_file().then_some((default, "default"))
 }
 
 /// Apply the chosen baseline file to this run and describe the outcome as a `BaselineResolution`.

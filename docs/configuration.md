@@ -156,9 +156,9 @@ Use `exclude` for documented suppressions:
 ```yaml
 exclude:
   - rule: waste.unwrap-expect
-    paths: ["benches/**"]
+    paths: ["examples/**"]
     message_contains: "unwrap()"
-    reason: benchmark setup may panic on bad fixtures
+    reason: example programs stop at the first error
 ```
 
 Each entry takes a `rule` (an ID or selector) and a required `reason`; optional

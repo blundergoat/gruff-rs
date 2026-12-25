@@ -22,21 +22,39 @@ pub(crate) fn read_manifest_summary(
         package_line: manifest_package_line(&raw),
         package_name: manifest_package_field(&value, "name"),
         package_description: manifest_package_field(&value, "description"),
-        package_license: manifest_package_field(&value, "license"),
+        package_license: manifest_package_field(&value, "license")
+            .or_else(|| manifest_package_field(&value, "license-file")),
+        package_is_unpublished: manifest_package_is_unpublished(&value),
         dependencies: manifest_dependencies(&value, &raw),
     })
+}
+
+/// Read the GitHub owner that a `Cargo.toml` names in `repository`, such as `acme` for `https://github.com/acme/tool`.
+///
+/// `project_root` is the directory to look in. A workspace can name the address in `[workspace.package]` instead of `[package]`.
+/// Returns None when the file names no GitHub repository, or is absent, unreadable or invalid, which the project rules report.
+pub(crate) fn read_repository_owner(project_root: &Path) -> Option<String> {
+    let raw = read_manifest_raw(project_root, &mut Vec::new())?;
+    let manifest = parse_manifest_value(&raw, &mut Vec::new())?;
+    let workspace = manifest.get("workspace").unwrap_or(&manifest);
+    let address = [&manifest, workspace]
+        .iter()
+        .find_map(|table| table.get("package")?.get("repository")?.as_str())?;
+    let (_, path) = address.split_once("://github.com/")?;
+    path.split('/').next().map(str::to_string)
 }
 
 /// Read the text of the project's `Cargo.toml`, reporting a failed read as a run diagnostic.
 ///
 /// `project_root` is the directory to look in, and `diagnostics` gets a `manifest-read-error` entry when the file exists but cannot be read.
-/// Returns the file text, or None when the file is absent or unreadable.
+/// Returns the file text, or None when the file is absent, not a regular file or unreadable.
 pub(crate) fn read_manifest_raw(
     project_root: &Path,
     diagnostics: &mut Vec<RunDiagnostic>,
 ) -> Option<String> {
     let path = project_root.join("Cargo.toml");
-    if !path.exists() {
+    // Git can store a link to a device under this name, and reading one may never end.
+    if !path.is_file() {
         return None;
     }
     Some(match fs::read_to_string(&path) {
@@ -83,14 +101,29 @@ pub(crate) fn parse_manifest_value(
 /// Read one string field from the manifest's `package` table.
 ///
 /// `value` is the parsed manifest, and `field` is the key to read, such as `name` or `license`.
-/// Returns the field's text, or None when the `package` table or the field is missing or the field is not a string.
+/// A field written as `license.workspace = true` reads as `workspace`. Its text may stand in another manifest, and Cargo refuses to build without it.
+/// Returns the field's text, or None when the `package` table or the field is missing or the field is neither a string nor inherited.
 pub(crate) fn manifest_package_field(value: &toml::Value, field: &str) -> Option<String> {
-    value
+    let declared = value.get("package")?.get(field)?;
+    if declared.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+        return Some("workspace".to_string());
+    }
+    declared.as_str().map(str::to_string)
+}
+
+/// Decide whether the manifest keeps its package off every registry, with `publish = false` or an empty registry list.
+///
+/// `value` is the parsed manifest. An inherited `publish.workspace = true` counts as published, because its value may stand in another manifest.
+/// Returns true only when this manifest itself rules publishing out.
+pub(crate) fn manifest_package_is_unpublished(value: &toml::Value) -> bool {
+    match value
         .get("package")
-        .and_then(toml::Value::as_table)
-        .and_then(|package| package.get(field))
-        .and_then(toml::Value::as_str)
-        .map(str::to_string)
+        .and_then(|package| package.get("publish"))
+    {
+        Some(toml::Value::Boolean(is_allowed)) => !is_allowed,
+        Some(toml::Value::Array(registries)) => registries.is_empty(),
+        _ => false,
+    }
 }
 
 /// Collect the dependencies listed in the top-level and target-specific dependency tables, with line 1 when no declaration line was found.

@@ -479,6 +479,20 @@ pub(crate) fn legacy_config_byte_identical_rule_blocks_remain_selector_neutral()
     assert_has_rule(&report, "size.parameter-count");
 }
 
+/// Git can store a link to a device under the config's name, and reading one may never end. The null device stands in for an endless one.
+/// A path the user names stays their choice.
+#[cfg(unix)]
+#[test]
+pub(crate) fn discovery_skips_a_config_that_links_to_a_device() {
+    use crate::config_loader::read_config_value;
+    let dir = tempdir().expect("tempdir");
+    let config = dir.path().join(".gruff-rs.yaml");
+    std::os::unix::fs::symlink("/dev/null", &config).expect("link");
+    assert_eq!(read_config_value(dir.path(), None), Ok(None));
+    let named = read_config_value(dir.path(), Some(&config)).expect("named config");
+    assert!(named.is_some());
+}
+
 #[test]
 pub(crate) fn config_rejects_missing_schema_version() {
     let dir = tempdir().expect("tempdir");

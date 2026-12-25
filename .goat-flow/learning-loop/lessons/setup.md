@@ -1,6 +1,6 @@
 ---
 category: setup
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-25
 ---
 
 ## Lesson: Verify Goat-Flow Setup Output Before Assuming Apply Finished
@@ -99,3 +99,14 @@ What replaced it: `scripts/preflight-checks.sh` (search: `MANAGED_HOOK_DELTAS`) 
 **Recurrence 2026-10-03:** The 1.15.1 to 1.17.0 upgrade left 7 of the 8 hook and doc anchor rows missing, but only 2 of those 7 marked real losses: the allow marker and the `++` bypass in the then-Bash post-turn-safety hook. Upstream had adopted the other 5 in its own words. The one row that still matched hid a third, silent loss, found only by the follow-up quality review: the gruff playbook still contained `bin/$target`, but 1.17.0 had moved `target/release/$target` ahead of it, so the wrapper-first property that row protected was gone while its anchor passed. When a repair is about ordering or precedence, assert something that fails when the precedence changes, here the `binaries.rs` pin in `.goat-flow/config.yaml`, not the presence of a token. A missing anchor cannot tell "regressed" apart from "adopted under different text", so prove each missing row by behaviour before porting anything. Run the retained self-test on the candidate hook, and send the exact bypass command to the candidate deny hook. Then repoint the rows for adopted fixes to upstream's own text, so a later upstream regression still fails the build. The installer preview was also no guide to which fixes were at risk. It rated `run-with-bash.mjs` a safe `template-changed` refresh even though that file carried a local repair, because the recorded baseline hash already included the repair. Only the 4 files whose bytes differed from that baseline came back `both-changed`. What worked was running the whole multi-agent install on a scratchpad copy of the repository (excluding `target/` and `node_modules/`) and checking the result before touching the real tree. On the real tree, the forced Claude pass then used `--force-path` for only those 4 files and kept the `config.yaml` hook toggles. The other agents installed without force.
 
 **Recurrence 2026-11-23:** goat-flow 1.19.0 replaced every Bash hook with a Node module, so all four `MANAGED_HOOK_DELTAS` anchors went missing at once. Behaviour probes on a scratchpad install showed that 3 had been adopted upstream: the `+++` header-position check, symlink-safe launching, and the unknown-wrapper-option cases. Only the ADR-022 allow marker was lost. The retained self-test proved to be the reusable asset. It needed only a new invocation (`node … --root`, with the hook's own self-test environment) to run all 12 cases against the Node hook. 11 passed unchanged, wording included, and the one failure named the marker. The marker was ported as three lines in `.goat-flow/hooks/post-turn/scanner.mjs` after the conflict scan. The same self-test passes against the installed hook and fails only on the marker case against the pristine package hook, which is the mutation proof. Keep project self-tests runtime-agnostic, driving the hook through the Git repositories they build rather than through its internals, so that a runtime rewrite costs an invocation change rather than a rewrite.
+
+## Lesson: A Blocked Command Ran None Of Its Parts
+
+**Created:** 2026-12-25
+**Decision changed:** After a hook blocks a command, repeat each part that is still needed. Before copying a file over a tree that another session also edits, read the diff.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**What happened:** Two sessions worked in this checkout. One command was meant to merge the other session's line into a scratch copy of `CHANGELOG.md` and then run a check. The hook blocked the command because the check piped into an interpreter, so the merge did not run either. Only the check was repeated. Later the scratch copy went over the tree and dropped that line. The diff printed by the same command showed it, and a backup restored it.
+
+**Prevention:** Keep edits and checks in separate commands. Back up each file before copying over it, and read the diff before the copy instead of after it.

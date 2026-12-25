@@ -31,7 +31,9 @@ pub(crate) fn analyse_dependency_rules(
 
 /// Report a package whose Cargo manifest lacks description or license text under the `dependency.missing-package-metadata` rule.
 ///
-/// `manifest` supplies the package name, metadata, file path and package line; an unnamed package is reported as `package`.
+/// `manifest` supplies the package name, metadata, file path and package line.
+/// A manifest without a package name is a virtual workspace, which has no package to describe, so nothing is reported.
+/// Nor is a package that is never published, because only a registry asks for these fields.
 /// `config` must enable the rule or nothing is checked, and `findings` receives at most one advisory finding listing the missing fields.
 /// Returns unit.
 pub(crate) fn analyse_manifest_metadata(
@@ -41,6 +43,12 @@ pub(crate) fn analyse_manifest_metadata(
 ) {
     let rule_id = "dependency.missing-package-metadata";
     if !config.is_rule_enabled(rule_id) {
+        return;
+    }
+    let Some(package) = manifest.package_name.clone() else {
+        return;
+    };
+    if manifest.package_is_unpublished {
         return;
     }
 
@@ -55,10 +63,6 @@ pub(crate) fn analyse_manifest_metadata(
         return;
     }
 
-    let package = manifest
-        .package_name
-        .clone()
-        .unwrap_or_else(|| "package".to_string());
     findings.push(Finding::new(FindingDescriptor {
         rule_id: rule_id.to_string(),
         message: format!(
@@ -198,6 +202,7 @@ pub(crate) fn analyse_wildcard_dependency(
 }
 
 /// Report each locked package whose count of distinct version strings exceeds the `dependency.duplicate-locked-version` threshold.
+/// A package duplicated only by other duplicated packages is left out, because aligning those aligns it too.
 ///
 /// `lockfile` supplies the locked packages and the reported file path; `config` must enable the rule and sets the allowed version count.
 /// `findings` receives one finding per package over the threshold, in package-name order, located at that package's earliest line.
@@ -213,14 +218,25 @@ pub(crate) fn analyse_lockfile_duplicates(
     }
     let allowed_versions = config.threshold(rule_id) as usize;
     let by_name = group_locked_packages_by_name(lockfile);
+    let duplicated: BTreeSet<&str> = by_name
+        .iter()
+        .filter(|(_, packages)| distinct_versions(packages).len() > allowed_versions)
+        .map(|(name, _)| *name)
+        .collect();
+    let needed_by = |is_duplicated: bool| -> BTreeSet<&str> {
+        let packages = lockfile.packages.iter();
+        packages
+            .filter(|package| duplicated.contains(package.name.as_str()) == is_duplicated)
+            .flat_map(|package| package.dependencies.iter().map(String::as_str))
+            .collect()
+    };
+    let (needed_by_duplicated, needed_by_single) = (needed_by(true), needed_by(false));
     for (name, packages) in by_name {
-        let versions: Vec<&str> = packages
-            .iter()
-            .map(|package| package.version.as_str())
-            .collect::<BTreeSet<&str>>()
-            .into_iter()
-            .collect();
-        if versions.len() > allowed_versions {
+        // `windows-targets` has several versions only because `windows-sys` does.
+        let follows_others =
+            needed_by_duplicated.contains(name) && !needed_by_single.contains(name);
+        if duplicated.contains(name) && !follows_others {
+            let versions = distinct_versions(&packages).into_iter().collect();
             let summary = LockedPackageDuplicate {
                 name,
                 first_line: packages
@@ -239,6 +255,14 @@ pub(crate) fn analyse_lockfile_duplicates(
             ));
         }
     }
+}
+
+/// Returns the version strings locked across `packages`, which share one name.
+fn distinct_versions<'a>(packages: &[&'a LockedPackageSummary]) -> BTreeSet<&'a str> {
+    packages
+        .iter()
+        .map(|package| package.version.as_str())
+        .collect()
 }
 
 /// Group a lockfile's packages by name so the versions locked for one crate can be counted together.

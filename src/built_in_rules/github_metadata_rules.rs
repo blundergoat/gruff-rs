@@ -3,6 +3,7 @@
 //! then structurally placed step rules and workflow-only rules feed the normal report.
 
 use super::super::*;
+use crate::project::read_repository_owner;
 
 #[path = "github_metadata_rules/event_guards.rs"]
 mod event_guards;
@@ -124,6 +125,7 @@ pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut
         .then(|| parse_workflow(unit.source))
         .flatten();
     let mut scan_state = GithubMetadataScanState {
+        project_owner: project_owner(unit.file),
         workflow_permissions: WorkflowPermissionsState {
             single_concrete_job: workflow.as_ref().is_some_and(workflow_has_one_concrete_job),
             contents_grant_used_by_every_job: workflow
@@ -150,6 +152,15 @@ pub(super) fn analyse_github_actions_rules(unit: &SourceUnit<'_>, findings: &mut
     if metadata_kind == GithubMetadataKind::Workflow {
         push_github_actions_summary_findings(unit, findings, scan_state.workflow_summary);
     }
+}
+
+/// Name the GitHub owner of the scanned project, whose own actions are not third-party.
+///
+/// `file` lies as many folders below the scan root as its display path has, and the `Cargo.toml` there names the repository.
+/// Returns None for a file outside the scan root, and when that manifest names no GitHub repository.
+fn project_owner(file: &SourceFile) -> Option<String> {
+    let depth = file.display_path.split(['/', '\\']).count();
+    read_repository_owner(file.absolute_path.ancestors().nth(depth)?)
 }
 
 /// Read a workflow's text as a generic YAML value for the permission checks that need its job structure.
@@ -218,9 +229,10 @@ fn workflow_contents_grant_used_by_every_job(workflow: &Value) -> bool {
 
 /// Mutable state shared while one GitHub metadata file is scanned.
 ///
-/// Step tracking applies to workflows and actions; permission and event state is populated only for workflows.
+/// Step tracking and the project's own GitHub owner apply to workflows and actions; permission and event state is populated only for workflows.
 #[derive(Default)]
 struct GithubMetadataScanState {
+    project_owner: Option<String>,
     run: WorkflowRunState,
     steps: GithubStepState,
     workflow_permissions: WorkflowPermissionsState,
@@ -277,7 +289,9 @@ fn analyse_github_actions_line(
     let trimmed = line.trim();
     // Only a `uses:` property attached directly to a real step names an action dependency.
     if let Some(action) = scan_state.steps.action_dependency(line, metadata_kind) {
-        maybe_push_unpinned_action(unit, findings, metadata_kind, line_number, action);
+        if !is_first_party_action(action, scan_state.project_owner.as_deref()) {
+            maybe_push_unpinned_action(unit, findings, metadata_kind, line_number, action);
+        }
     }
     // Composite action metadata has no workflow-level permissions contract. A `permissions:`
     // key inside a step is an action input, not a grant, so step placement disqualifies it.
@@ -659,9 +673,20 @@ fn strip_inline_comment(value: &str) -> &str {
     }
 }
 
+/// Check whether an action comes from GitHub's own `actions` or `github` owner, or from the project's own owner.
+///
+/// `action` is the normalised `uses:` value, and `project_owner` is None when no manifest names the project's repository.
+/// Returns true for those first-party actions, which this rule does not report. GitHub ignores letter case in owner names.
+fn is_first_party_action(action: &str, project_owner: Option<&str>) -> bool {
+    let owner = action.split(['/', '@']).next().unwrap_or_default();
+    owner == "actions"
+        || owner == "github"
+        || project_owner.is_some_and(|own| owner.eq_ignore_ascii_case(own))
+}
+
 /// Report a third-party step dependency unless its ref is an immutable full SHA.
 ///
-/// `action` is the normalised `uses:` value at 1-based `line`; local `./` paths and `actions/` or `github/` owners are skipped.
+/// `action` is the normalised `uses:` value at 1-based `line`, without those of a first-party owner; local `./` paths are skipped.
 /// A `docker://` image is reported unless it names a sha256 digest, and any finding for the file in `unit` goes to `findings`.
 /// Refs on names containing `/` need a 40-hex commit SHA, and `metadata_kind` selects workflow or composite-action wording.
 /// Returns unit.
@@ -682,12 +707,6 @@ fn maybe_push_unpinned_action(
         if !is_digest_pinned_image(image) {
             push_unpinned_image(unit, findings, metadata_kind, line, action);
         }
-        return;
-    }
-    // GitHub's own `actions/*` and `github/*` actions are first-party, not the third-party dependency this rule
-    // reports; gruff-ts exempts the same two owners.
-    let owner = action.split(['/', '@']).next().unwrap_or_default();
-    if owner == "actions" || owner == "github" {
         return;
     }
     // A third-party action without any ref is unpinned for either metadata kind.

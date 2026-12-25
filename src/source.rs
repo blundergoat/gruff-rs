@@ -21,8 +21,7 @@ pub(crate) enum SourceOrigin {
 
 /// One selected source as the rules see it during a scan.
 ///
-/// A complete project scan can attach test-only ownership from a selected parent module.
-/// A single-file scan carries no such ownership proof.
+/// `external_test_module` says that only test modules load the file. The files that declare it prove that, selected or not.
 pub(crate) struct SourceUnit<'a> {
     pub(crate) file: &'a SourceFile,
     pub(crate) source: &'a str,
@@ -138,6 +137,7 @@ pub(crate) struct ManifestSummary {
     pub(crate) package_name: Option<String>,
     pub(crate) package_description: Option<String>,
     pub(crate) package_license: Option<String>,
+    pub(crate) package_is_unpublished: bool,
     pub(crate) dependencies: Vec<DependencySummary>,
 }
 
@@ -163,6 +163,8 @@ pub(crate) struct LockedPackageSummary {
     pub(crate) version: String,
     pub(crate) line: usize,
     pub(crate) source: Option<String>,
+    /// Names of the packages it depends on, without their versions.
+    pub(crate) dependencies: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

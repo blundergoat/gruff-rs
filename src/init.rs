@@ -78,6 +78,15 @@ pub(crate) fn run_init(args: InitArgs, writer: OutputWriter) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // A device or a pipe cannot hold the config, and opening one may never end.
+    if output.exists() && !output.is_file() {
+        eprintln!(
+            "gruff-rs: refusing to overwrite {}: it is not a regular file",
+            output.display()
+        );
+        return ExitCode::from(2);
+    }
+
     // A write can fail when the selected folder is read-only or the file was removed during the command.
     if let Err(error) = fs::write(output, &body) {
         eprintln!("gruff-rs: unable to write {}: {error}", output.display());
@@ -728,8 +737,8 @@ fn parse_preserved_entry((command, value): (&String, &Value)) -> Option<(String,
 ///
 /// Returns the parsed YAML document when the file exists, reads as text, and parses, or `None` otherwise.
 fn read_existing_yaml(path: &Path, purpose: &str) -> Option<Value> {
-    // A missing destination is a normal first-run state with nothing to preserve.
-    if !path.exists() {
+    // A missing destination is a normal first-run state with nothing to preserve. Reading a device or a pipe may never end.
+    if !path.is_file() {
         return None;
     }
     let content = fs::read_to_string(path).ok()?;

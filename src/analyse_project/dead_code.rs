@@ -70,6 +70,7 @@ fn partial_context_rule_diagnostic(rule_id: &str) -> RunDiagnostic {
 ///
 /// `item` must have its `public`, `cfg_gated`, `test_context`, `trait_impl` and `exported_by_attr` flags all false.
 /// Its kind must be function, struct, enum, trait, const, static or type alias, and its name must not be `main`.
+/// An item that `is_intentionally_unused` accepts is not eligible.
 ///
 /// Returns `true` only when all of these conditions hold, otherwise `false`.
 fn is_private_item_candidate(item: &ItemSummary) -> bool {
@@ -83,6 +84,7 @@ fn is_private_item_candidate(item: &ItemSummary) -> bool {
             "function" | "struct" | "enum" | "trait" | "const" | "static" | "type alias"
         )
         && item.name != "main"
+        && !crate::built_in_rules::is_intentionally_unused(&item.name, &item.file_path)
 }
 
 /// Builds the advisory, medium-confidence dead-code finding for a private item the caller judged unreferenced.
