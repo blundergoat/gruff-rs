@@ -334,6 +334,12 @@ pub(crate) struct SummaryArgs {
     /// Override paired deep Rust-analysis limits, or disable the budget.
     #[arg(long, value_name = "LINES:BYTES|off")]
     pub(crate) deep_scan_budget: Option<DeepScanBudgetOverride>,
+    /// Apply the named baseline instead of the project default.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) baseline: Option<PathBuf>,
+    /// Skip the project baseline.
+    #[arg(long, conflicts_with = "baseline")]
+    pub(crate) no_baseline: bool,
     /// Choose how to display the scan summary.
     #[arg(long, default_value = "text")]
     pub(crate) format: SummaryFormat,

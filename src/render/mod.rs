@@ -4,6 +4,7 @@ mod github;
 mod hotspot;
 mod markdown;
 mod sarif;
+pub(crate) mod terminal;
 mod text;
 
 #[cfg(test)]

@@ -200,7 +200,7 @@ pub(crate) fn explicit_ranges_patch(
     Ok(line_map)
 }
 
-/// Choose files to export from `base_ref` under `project_root`. Only a directory-selected `tests.rs` needs unchanged Rust siblings.
+/// Choose files to export from `base_ref` under `project_root`. Changed Rust modules can have unchanged owners.
 /// Each `.gitignore` above a selected file comes along, because discovery skips folders such as `build/` in a project that has none.
 /// Returns the paths selected by `options` plus that context, or an error if Git cannot list the tree.
 pub(crate) fn git_base_tree_paths(
@@ -222,31 +222,38 @@ pub(crate) fn git_base_tree_paths(
             files.insert(normalize_report_path(&target.to_string_lossy()));
         }
     }
-    let directories: BTreeSet<_> = files
-        .iter()
-        .map(Path::new)
-        .filter(|path| path.ends_with("tests.rs"))
-        .filter_map(Path::parent)
-        .collect();
+    // Conventional crate roots cannot inherit a test gate. A named module can, even if no parent changed.
+    let needs_owners = files.iter().map(Path::new).any(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            && !path.ends_with("src/lib.rs")
+            && !path.ends_with("src/main.rs")
+    });
     let ignore_files: BTreeSet<_> = files
         .iter()
         .flat_map(|file| Path::new(file).ancestors().skip(1))
         .flat_map(|folder| [".gitignore", ".ignore"].map(|name| folder.join(name)))
         .collect();
-    if directories.is_empty() {
+    if !needs_owners {
         let sources = files.iter().map(PathBuf::from);
         let context: BTreeSet<_> = sources.chain(ignore_files).collect();
         return list_git_tree_files(project_root, base_ref, &context);
     }
-    // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
+    // Keep context within the original operands. PriorFiles still limits rule execution to the changed files.
     let mut paths = list_git_tree_paths(project_root, base_ref, &operands)?;
     paths.retain(|path| {
         let source = Path::new(path);
         files.contains(path)
-            || (source.extension().is_some_and(|ext| ext == "rs")
-                && source.parent().is_some_and(|dir| directories.contains(dir)))
+            || source
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            || source.ends_with("Cargo.toml")
+            || source.ends_with(".gitignore")
+            || source.ends_with(".ignore")
     });
     paths.extend(list_git_tree_files(project_root, base_ref, &ignore_files)?);
+    paths.sort();
+    paths.dedup();
     Ok(paths)
 }
 

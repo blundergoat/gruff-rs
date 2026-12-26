@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
+- `summary` accepts `--baseline PATH` and `--no-baseline`. It continues to use the project baseline by default.
+
 - `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
 - A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
 - A bare `--generate-baseline` now writes `gruff-baseline.json` at the project root. To keep saving in the current directory, type `--generate-baseline gruff-baseline.json`.

@@ -16,8 +16,8 @@ pub(crate) const OUTSIDE_DIRECTORY_LINK: &str = "directory link outside project"
 #[derive(Clone)]
 pub(crate) struct DiscoveryResult {
     pub(crate) files: Vec<SourceFile>,
-    /// Unselected files that a partial scan reads only to decide whether a selected module is test-only.
-    pub(crate) module_owners: Vec<SourceFile>,
+    /// Discovered Cargo manifests and unselected Rust files that can establish how a selected module is loaded.
+    pub(crate) module_context: Vec<SourceFile>,
     pub(crate) complete_root: bool,
     pub(crate) missing_paths: Vec<String>,
     pub(crate) ignored_paths: Vec<String>,
@@ -77,7 +77,7 @@ pub(crate) fn discover_sources(
     let (ignored_paths, ignored_path_details) = collected_ignored(&ignored_paths);
     DiscoveryResult {
         files,
-        module_owners: Vec::new(),
+        module_context: Vec::new(),
         complete_root,
         missing_paths,
         ignored_paths,

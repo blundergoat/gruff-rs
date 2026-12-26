@@ -275,7 +275,7 @@ fn write_worker_fixture(root: &Path) {
     .expect("crate root");
     fs::write(
         src.join("tests.rs"),
-        "fn setup(value: Option<i32>) -> i32 {\n    value.unwrap()\n}\n",
+        "fn setup(value: Option<i32>) -> i32 {\n    value.unwrap()\n}\nfn stop() { panic!(\"missing\"); }\n",
     )
     .expect("external test module");
     let wide = "a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32";
@@ -364,6 +364,11 @@ pub(crate) fn analyse_report_is_the_same_with_one_worker_and_four() {
     assert!(has_finding(&json, "docs.missing-readme", "README.md"));
     // Files that cannot be parsed make the scan partial, so the test module's owner is unproved and its warning stays.
     assert!(has_finding(&json, "waste.unwrap-expect", "src/tests.rs"));
+    assert!(has_finding(
+        &json,
+        "error-handling.production-panic",
+        "src/tests.rs"
+    ));
 
     for name in ["broken", "deep", "nul"] {
         fs::remove_file(project.path().join("src").join(format!("{name}.rs"))).expect("remove");
@@ -373,5 +378,145 @@ pub(crate) fn analyse_report_is_the_same_with_one_worker_and_four() {
     assert_eq!(one_worker, four_workers);
     // A complete scan proves the test module from its parent, and the workers receive that proof.
     assert!(!has_finding(&json, "waste.unwrap-expect", "src/tests.rs"));
+    assert!(!has_finding(
+        &json,
+        "error-handling.production-panic",
+        "src/tests.rs"
+    ));
     assert!(has_finding(&json, "waste.unwrap-expect", "src/alpha.rs"));
+}
+
+/// A helper may be loaded from outside the selected folder. Each production rule needs the same proof on its own.
+#[test]
+fn external_module_ownership_agrees_across_scan_scopes() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    let root = project.path();
+    baseline_with_lib(root, "pub mod panel;\npub mod live;\n");
+    fs::create_dir(root.join("src/panel")).unwrap();
+    let child = "src/panel/fake.rs";
+    let helper =
+        "pub fn load(v: Option<u8>) { v.unwrap(); }\npub fn stop() { panic!(\"missing\"); }\n";
+    fs::write(root.join(child), helper).unwrap();
+    fs::write(root.join("src/panel.rs"), "#[cfg(test)] pub mod fake;\n").unwrap();
+
+    for (other, expected) in [
+        ("", 0),
+        ("#[cfg(test)] #[path = \"panel/fake.rs\"] mod other;", 0),
+        ("#[path = \"panel/fake.rs\"] mod other;", 1),
+        ("mod nested { include!(\"panel/fake.rs\"); }", 1),
+        ("#[cfg_attr(unix, path = \"panel/fake.rs\")] mod other;", 1),
+    ] {
+        fs::write(root.join("src/live.rs"), other).unwrap();
+        for rule in ["waste.unwrap-expect", "error-handling.production-panic"] {
+            write_config(root, &format!("rules:\n  select: [{rule}]\n"));
+            for scope in [".", "src/panel", child] {
+                let options = AnalysisOptions {
+                    paths: vec![PathBuf::from(scope)],
+                    ..default_test_options()
+                };
+                let report = run_project_analysis(root, options).unwrap();
+                assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+                assert_eq!(report.findings.len(), expected, "{other} {scope} {rule}");
+                assert!(report
+                    .findings
+                    .iter()
+                    .all(|row| row.file_path == child && row.rule_id == rule));
+                if scope != "." {
+                    assert_eq!(report.paths.analysed_files, 1);
+                }
+            }
+        }
+    }
+}
+
+/// Cargo roots resolve modules beside the target. An independent target must also keep its descendants in production.
+#[test]
+fn nested_cargo_targets_and_ambiguous_modules_keep_production_findings() {
+    let helper = "pub fn stop() { panic!(\"missing\"); }\n";
+    let manifest = "[package]\nname = 'app'\nversion = '0.1.0'\nautobins = false\n[[bin]]\nname = 'tool'\npath = 'src/bin/tool.rs'\n[[bin]]\nname = 'live'\npath = 'src/panel/live.rs'\n";
+    let files = [
+        ("app/Cargo.toml", manifest),
+        ("app/src/lib.rs", "mod panel;\nmod tests;\n"),
+        ("app/src/tests.rs", helper),
+        ("app/src/bin/tool.rs", "#[cfg(test)] mod helper;\n"),
+        ("app/src/bin/helper.rs", helper),
+        (
+            "app/src/panel.rs",
+            "#[cfg(test)] mod live;\n#[cfg(test)] mod shared;\n#[cfg(test)] mod both;\n",
+        ),
+        (
+            "app/src/panel/live.rs",
+            "mod shared;\nfn main() { panic!(\"missing\"); }\n",
+        ),
+        ("app/src/panel/shared.rs", helper),
+        ("app/src/panel/both.rs", helper),
+        ("app/src/panel/both/mod.rs", helper),
+    ];
+    assert_eq!(
+        crate::tests::rule_behaviours::flagged("error-handling.production-panic", &files),
+        [
+            ("app/src/panel/both.rs".to_string(), 1),
+            ("app/src/panel/both/mod.rs".to_string(), 1),
+            ("app/src/panel/live.rs".to_string(), 2),
+            ("app/src/panel/shared.rs".to_string(), 1),
+            ("app/src/tests.rs".to_string(), 1),
+        ]
+    );
+}
+
+/// Test-only ownership changes production checks, while the test-quality and path-based rules keep their own scope.
+#[test]
+fn external_test_helpers_keep_test_quality_and_redacted_jwt_findings() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    let root = project.path();
+    baseline_with_lib(
+        root,
+        "#[cfg(all(test, feature = \"demo\"))] mod panel { mod fake; }\n",
+    );
+    fs::create_dir_all(root.join("src/panel/fake")).unwrap();
+    let child = "src/panel/fake/mod.rs";
+    fs::write(
+        root.join(child),
+        r#"
+struct Server;
+impl Server {
+    async fn load(value: Option<u8>) {
+        value.unwrap_or_else(|| panic!("missing"));
+        value.unwrap();
+    }
+}
+#[test]
+fn exercise() {
+    let input = Some(1).unwrap();
+    assert!("eyJfixture.placeholder.invalid".contains('.'));
+}
+"#,
+    )
+    .unwrap();
+    let quality = "test-quality.unwrap-in-test";
+    let jwt = "sensitive-data.jwt-token";
+    for selection in [
+        quality.to_owned(),
+        format!("{quality}, {jwt}, waste.unwrap-expect, error-handling.production-panic"),
+    ] {
+        write_config(root, &format!("rules:\n  select: [{selection}]\n"));
+        let report = run_project_analysis(root, default_test_options()).unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(
+            report.findings.len(),
+            if selection == quality { 1 } else { 2 }
+        );
+        assert!(report.findings.iter().all(|row| row.file_path == child));
+        assert!(report.findings.iter().any(|row| row.rule_id == quality));
+        if selection != quality {
+            let marker = report
+                .findings
+                .iter()
+                .find(|row| row.rule_id == jwt)
+                .unwrap();
+            assert_eq!(marker.metadata["preview"], "[redacted:jwt]");
+        }
+    }
 }

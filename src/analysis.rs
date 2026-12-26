@@ -1,12 +1,11 @@
 //! Project analysis reads selected files, runs rule families, and assembles report evidence.
 //!
 //! A developer can scan a directory or name individual files.
-//! External test-module ownership is proved only from the selected, parsed directory scan.
+//! A partial scan can also read unselected module owners to decide which helpers are test-only.
 
 use super::*;
 use crate::analysis_workers::{analyse_discovered_sources_with_artifacts, AnalysisArtifacts};
 use crate::inline_suppressions::apply_all_suppressions;
-use crate::module_ownership::possible_module_owners;
 
 /// Turn each requested input path that does not exist into a `missing-path` diagnostic for the report.
 ///
@@ -620,7 +619,10 @@ fn analyse_in_project(
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
     );
-    discovery.module_owners = possible_module_owners(project_files, &coverage.analysed_rust_files);
+    discovery.module_context = project_files
+        .into_iter()
+        .filter(|file| !coverage.analysed_rust_files.contains(&file.display_path))
+        .collect();
     let inputs = collect_report_inputs(
         project_root,
         options,
@@ -977,11 +979,11 @@ fn project_coverage(
     }
 }
 
-/// Find every Rust source a whole-project scan would discover, regardless of the paths and diff this run requested.
+/// Find Rust sources and Cargo manifests a whole-project scan would discover, independent of the selected paths and diff.
 ///
 /// `project_root` is where discovery starts and `config` supplies its settings.
 /// `options` is cloned with its paths replaced by `.` and its diff cleared, so every other discovery option still applies.
-/// Returns the Rust files in path order, empty when the project has none.
+/// Returns files in path order. Only Rust sources count toward project coverage.
 fn discover_project_rust_universe(
     project_root: &Path,
     options: &AnalysisOptions,
@@ -991,7 +993,7 @@ fn discover_project_rust_universe(
     project_options.paths = vec![PathBuf::from(".")];
     project_options.diff = None;
     let mut files = discover_sources(project_root, &project_options, config).files;
-    files.retain(|file| file.is_rust);
+    files.retain(|file| file.is_rust || file.absolute_path.ends_with("Cargo.toml"));
     files
 }
 
@@ -1196,7 +1198,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
-                module_owners: Vec::new(),
+                module_context: Vec::new(),
                 complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),

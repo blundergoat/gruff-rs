@@ -8,7 +8,9 @@
 use super::*;
 use crate::analysis::{AnalysisCapabilities, ANALYSIS_STACK_BYTES};
 use crate::inline_suppressions::{file_scopes, LintScope, ParsedLintScopes};
-use crate::module_ownership::{module_declarations, test_only_files, ModuleDeclaration};
+use crate::module_ownership::{
+    module_declarations, test_only_files, ModuleDeclaration, ModuleLayout,
+};
 use crate::project::{project_index_part, read_and_parse_source, ProjectIndexPart};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -335,20 +337,15 @@ pub(crate) fn analyse_discovered_sources_with_artifacts(
 ) -> AnalysisArtifacts {
     let files = &discovery.files;
     let capabilities = AnalysisCapabilities::from_config(config);
+    let layout = ModuleLayout::read(discovery, &coverage, config, capabilities.parse_rust);
     let (facts, outcomes, (project_findings, diagnostics)) = run_two_phases(
         files.len(),
         analysis_worker_count(files.len()),
-        |index| read_file_facts(&files[index], config, capabilities),
+        |index| read_file_facts(&files[index], config, capabilities, layout.as_ref()),
         |facts: &mut Vec<FileFacts>| {
             diagnostics.extend(facts.iter().filter_map(|fact| fact.read_diagnostic.clone()));
-            mark_unparsed_rust_files(files, facts, &mut coverage);
-            let external_tests =
-                source_proven_external_test_modules(discovery, facts, &coverage, config);
-            let parts: Vec<ProjectIndexPart> = facts
-                .iter_mut()
-                .filter_map(|fact| fact.index_part.take())
-                .map(|part| part.marked_test_only(&external_tests))
-                .collect();
+            let (external_tests, parts) =
+                prepare_project_index(discovery, facts, &mut coverage, config, layout.as_ref());
             (external_tests, move || {
                 // Skip building project-wide graphs when the caller selected only single-file rules.
                 let findings = if capabilities.project_context {
@@ -410,13 +407,14 @@ impl AnalysisArtifacts {
 /// Read and parse one file, and gather what the rest of the scan needs from it before any rule runs.
 ///
 /// `file` is the source to read, `config` supplies the deep-scan budget, and `capabilities` says whether Rust is parsed and
-/// whether a project rule needs the file's share of the project index.
+/// whether a project rule needs the file's share of the project index. The optional `layout` identifies Cargo roots.
 /// Returns the parsed source, which stays on this thread, and the file's facts; a file that cannot be read has no parsed
 /// source and only its read diagnostic.
 fn read_file_facts(
     file: &SourceFile,
     config: &Config,
     capabilities: AnalysisCapabilities,
+    layout: Option<&ModuleLayout>,
 ) -> (Option<ParsedSource>, FileFacts) {
     let parsed =
         match read_and_parse_source(file, capabilities.parse_rust, &config.deep_scan_budget) {
@@ -438,7 +436,8 @@ fn read_file_facts(
         module_declarations: parsed
             .rust_ast
             .as_ref()
-            .map(|ast| module_declarations(&parsed.file, ast))
+            .zip(layout)
+            .map(|(ast, layout)| module_declarations(&parsed.file, ast, layout))
             .unwrap_or_default(),
         index_part: capabilities
             .project_context
@@ -520,17 +519,62 @@ fn mark_unparsed_rust_files(
         .any(|path| !parsed_rust_paths.contains(path.as_str()));
 }
 
+/// Give project and file rules the same test gates before they run in parallel.
+/// Compare the workers' `facts` with `discovery` to record parse gaps in `coverage`. Resolve the
+/// gates using the Cargo `layout` and the read budget in `config`.
+/// Returns the test-only paths for file rules and the index parts marked for project rules.
+fn prepare_project_index(
+    discovery: &DiscoveryResult,
+    facts: &mut [FileFacts],
+    coverage: &mut ProjectCoverage,
+    config: &Config,
+    layout: Option<&ModuleLayout>,
+) -> (BTreeSet<String>, Vec<ProjectIndexPart>) {
+    mark_unparsed_rust_files(&discovery.files, facts, coverage);
+    let tests = source_proven_external_test_modules(discovery, facts, coverage, config, layout);
+    let parts = facts
+        .iter_mut()
+        .filter_map(|fact| fact.index_part.take())
+        .map(|part| part.marked_test_only(&tests))
+        .collect();
+    (tests, parts)
+}
+
 /// Read the module declarations of the unselected `owners` within the scan budget in `config`.
 ///
+/// The `layout` identifies the `selected` paths that could inherit a test gate from an owner.
 /// Returns None when one cannot be read or parsed, because it could load a selected file in production.
 fn unselected_owner_declarations(
     owners: &[SourceFile],
     config: &Config,
+    layout: &ModuleLayout,
+    selected: &BTreeSet<String>,
 ) -> Option<Vec<ModuleDeclaration>> {
     let mut declarations = Vec::new();
-    for file in owners {
-        let owner = read_and_parse_source(file, true, &config.deep_scan_budget).ok()?;
-        declarations.extend(module_declarations(file, owner.rust_ast.as_ref()?));
+    let folders: BTreeSet<_> = selected
+        .iter()
+        .filter(|path| layout.can_inherit(path))
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .collect();
+    if folders.is_empty() {
+        return Some(declarations);
+    }
+    for file in owners.iter().filter(|file| file.is_rust) {
+        let text = crate::module_ownership::read_context_source(file, &config.deep_scan_budget)?;
+        // A distant file can still load the helper through #[path] or include!. Skip parsing unrelated sources.
+        let path = Path::new(&file.display_path);
+        let ordinary_owner = path.parent().is_some_and(|dir| folders.contains(dir))
+            && (path.ends_with("mod.rs")
+                || layout.is_root(&file.display_path)
+                || folders.contains(path.with_extension("").as_path()));
+        if !ordinary_owner
+            && !text.contains("include")
+            && !(text.contains("mod") && text.contains("path"))
+        {
+            continue;
+        }
+        let owner = crate::project::parse_source_file(file, text, true, &config.deep_scan_budget);
+        declarations.extend(module_declarations(file, owner.rust_ast.as_ref()?, layout));
     }
     Some(declarations)
 }
@@ -539,26 +583,34 @@ fn unselected_owner_declarations(
 /// Keep production warnings when the owner of a module cannot be proved.
 ///
 /// `discovery` holds the selected sources and their possible owners. `facts` corresponds to the selected sources in order and gives up its declarations.
-/// `coverage` lists the project's own files, and `config` limits the read budget.
+/// `coverage` lists the project's own files, `layout` identifies Cargo targets and `config` limits the read budget.
 /// Returns the display paths of project files that no production module loads.
 fn source_proven_external_test_modules(
     discovery: &DiscoveryResult,
     facts: &mut [FileFacts],
     coverage: &ProjectCoverage,
     config: &Config,
+    layout: Option<&ModuleLayout>,
 ) -> BTreeSet<String> {
+    let Some(layout) = layout else {
+        return BTreeSet::new();
+    };
     if coverage.parse_incomplete {
         return BTreeSet::new();
     }
-    let Some(mut declarations) = unselected_owner_declarations(&discovery.module_owners, config)
-    else {
+    let Some(mut declarations) = unselected_owner_declarations(
+        &discovery.module_context,
+        config,
+        layout,
+        &coverage.analysed_rust_files,
+    ) else {
         return BTreeSet::new();
     };
     // A second parent can compile the same file in production, so selected and unselected parents are judged together.
     for fact in facts.iter_mut() {
         declarations.append(&mut fact.module_declarations);
     }
-    let mut test_only = test_only_files(&declarations);
+    let mut test_only = test_only_files(&declarations, layout);
     // Nobody looked for the owners of a file outside the project's own sources, such as an ignored one that the user named.
     test_only.retain(|path| coverage.discoverable_rust_files.contains(path));
     test_only

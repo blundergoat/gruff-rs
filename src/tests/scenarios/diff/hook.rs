@@ -598,6 +598,40 @@ pub(crate) fn hook_diff_base_export_handles_more_names_than_a_command_line_holds
     }
 }
 
+/// A helper that starts shipping must not lose its new warnings to an invented production finding in the Git base.
+#[test]
+fn hook_base_accounts_for_unchanged_owners_of_a_named_helper() {
+    let _guard = analysis_lock();
+    let repo = tempdir().expect("tempdir");
+    let root = repo.path();
+    init_git_repo(root);
+    fs::create_dir_all(root.join("src/panel")).unwrap();
+    fs::write(root.join("src/lib.rs"), "mod panel;\nmod live;\n").unwrap();
+    fs::write(root.join("src/panel.rs"), "#[cfg(test)] mod fake;\n").unwrap();
+    let child = "src/panel/fake.rs";
+    fs::write(root.join(child), "fn stop() { panic!(\"missing\"); }\n").unwrap();
+    let options = AnalysisOptions {
+        diff: Some(DiffSelection::PriorFiles {
+            mode: "HEAD".into(),
+            files: BTreeSet::from([child.into()]),
+        }),
+        ..default_test_options()
+    };
+    write_config(
+        root,
+        "rules:\n  select: [error-handling.production-panic]\n",
+    );
+    let config = load_config(root, &options).unwrap();
+    for (other, expected) in [("", 0), ("#[path = \"panel/fake.rs\"] mod shared;", 1)] {
+        fs::write(root.join("src/live.rs"), other).unwrap();
+        git(root, &["add", "-A"]);
+        let tree = crate::changed_region::git_output(root, &["write-tree".into()]).unwrap();
+        let prior = crate::hook::diff_base_stable_identities(root, &options, &config, tree.trim())
+            .expect("base identities");
+        assert_eq!(prior.values().sum::<usize>(), expected, "{other}");
+    }
+}
+
 /// A reviewed occurrence cannot hide a second occurrence introduced by the edit.
 #[test]
 pub(crate) fn hook_diff_new_only_keeps_a_newly_added_duplicate_line_finding() {

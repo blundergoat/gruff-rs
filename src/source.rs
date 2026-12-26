@@ -1,7 +1,7 @@
 //! Source records connect discovered files with parsed Rust and the scan report.
 //!
 //! A project scan records which files were selected before rules run.
-//! A file scanned alone keeps production warnings when no parent module was selected.
+//! A file scanned alone can inherit a test gate from an unselected parent.
 
 use super::*;
 
@@ -41,9 +41,9 @@ pub(crate) struct ParsedSource {
 }
 
 impl ParsedSource {
-    /// Pass the selected parent module's test-only ownership into rules for this source file.
+    /// Pass the resolved test-only ownership into rules for this source file.
     ///
-    /// `external_test_module` says whether a selected parent module owns this file as test-only code; it is copied into the unit unchanged.
+    /// `external_test_module` says whether the file is compiled only for tests.
     ///
     /// Returns a `SourceUnit` borrowing this record's file, source text, optional AST and lazily filled line-start cache.
     pub(crate) fn as_source_unit(&self, external_test_module: bool) -> SourceUnit<'_> {

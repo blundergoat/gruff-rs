@@ -999,11 +999,11 @@ fn run_summary(args: SummaryArgs, writer: OutputWriter) -> ExitCode {
         include_ignored: args.include_ignored,
         diff: None,
         history_file: None,
-        baseline: None,
+        baseline: args.baseline,
         generate_baseline: None,
         migrate_baseline: None,
         force_baseline_overwrite: false,
-        no_baseline: false,
+        no_baseline: args.no_baseline,
         execution: ExecutionSelectors::default(),
         display: DisplaySelectors::default(),
     };

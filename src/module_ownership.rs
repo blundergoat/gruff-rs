@@ -20,66 +20,186 @@ pub(crate) struct ModuleDeclaration {
     is_test_only: bool,
 }
 
-/// Pick the files that a partial scan must also read to learn whether a selected file is test-only.
-///
-/// `project_files` are the project's Rust files and `selected` holds the display paths being scanned.
-/// Returns the unselected files that could declare a selected one as a module, and nothing for a whole-project scan.
-pub(crate) fn possible_module_owners(
-    project_files: Vec<SourceFile>,
-    selected: &BTreeSet<String>,
-) -> Vec<SourceFile> {
-    let (children, mut others): (Vec<SourceFile>, Vec<SourceFile>) = project_files
-        .into_iter()
-        .partition(|file| selected.contains(&file.display_path));
-    if others.is_empty() {
-        return others;
-    }
-    let mut owners = BTreeSet::new();
-    let mut directories = BTreeSet::new();
-    for file in &children {
-        // Any Rust sibling can load tests.rs through a path attribute, even when its module has another name.
-        if file.absolute_path.ends_with("tests.rs") {
-            directories.extend(file.absolute_path.parent());
+/// Cargo entry points and paths where both default module files exist. Neither can inherit a test exemption.
+pub(crate) struct ModuleLayout {
+    roots: BTreeSet<String>,
+    ambiguous: BTreeSet<String>,
+}
+
+impl ModuleLayout {
+    /// Resolve target paths from `discovery` and Rust source `coverage`, without running Cargo.
+    /// Returns None for a text-only scan (`parse_rust` is false), no Rust files or a manifest that
+    /// cannot be read within the budget in `config` or parsed as TOML.
+    pub(crate) fn read(
+        discovery: &DiscoveryResult,
+        coverage: &ProjectCoverage,
+        config: &Config,
+        parse_rust: bool,
+    ) -> Option<Self> {
+        if !parse_rust || coverage.analysed_rust_files.is_empty() {
+            return None;
         }
-        // An owner sits beside its modules or beside their folder, and a test-only owner covers the modules below it.
-        for folder in file.absolute_path.ancestors().skip(1) {
-            owners.extend(["lib.rs", "main.rs", "mod.rs"].map(|name| folder.join(name)));
-            owners.insert(folder.with_extension("rs"));
+        let sources = &coverage.discoverable_rust_files;
+        let mut roots = BTreeSet::new();
+        let mut disabled = BTreeSet::new();
+        for file in discovery.module_context.iter().filter(|file| !file.is_rust) {
+            let text = read_context_source(file, &config.deep_scan_budget)?;
+            let manifest = toml::from_str::<toml::Value>(&text).ok()?;
+            let directory = file
+                .display_path
+                .rsplit_once('/')
+                .map_or("", |(dir, _)| dir);
+            collect_targets(&manifest, directory, &mut roots, &mut disabled);
+        }
+        let mut ambiguous = BTreeSet::new();
+        for source in sources {
+            if is_automatic_target(source, &disabled) {
+                roots.insert(source.clone());
+            }
+            if let Some(stem) = source.strip_suffix(".rs") {
+                let other = format!("{stem}/mod.rs");
+                if sources.contains(&other) {
+                    ambiguous.insert(source.clone());
+                    ambiguous.insert(other);
+                }
+            }
+        }
+        Some(Self { roots, ambiguous })
+    }
+
+    /// Returns true when the file at `path` loads its child modules from its own directory as a crate root.
+    pub(crate) fn is_root(&self, path: &str) -> bool {
+        self.roots.contains(path) || matches!(path, "lib.rs" | "main.rs")
+    }
+
+    /// Returns true when a parent declaration could prove that `path` is test-only.
+    pub(crate) fn can_inherit(&self, path: &str) -> bool {
+        !self.is_root(path) && !self.ambiguous.contains(path)
+    }
+}
+
+/// Read a context `file` admitted by discovery. A partial read cannot rule out another production owner.
+/// Returns the text, or None for a failed read, invalid source or a file over the configured `budget`.
+pub(crate) fn read_context_source(file: &SourceFile, budget: &DeepScanBudget) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    let limit = if budget.enabled {
+        budget.max_bytes.saturating_add(1)
+    } else {
+        usize::MAX
+    };
+    fs::File::open(&file.absolute_path)
+        .ok()?
+        .take(limit as u64)
+        .read_to_string(&mut text)
+        .ok()?;
+    if budget.enabled && (text.len() > budget.max_bytes || text.lines().count() > budget.max_lines)
+    {
+        return None;
+    }
+    (!text.contains('\0')).then_some(text)
+}
+
+/// Resolve explicit target `roots` in `manifest` relative to the package `directory`, even in a workspace.
+/// Record folders with automatic discovery turned off in `disabled`. Returns unit.
+fn collect_targets(
+    manifest: &toml::Value,
+    directory: &str,
+    roots: &mut BTreeSet<String>,
+    disabled: &mut BTreeSet<String>,
+) {
+    let package = manifest.get("package");
+    let mut add = |value: &toml::Value| {
+        if let Some(path) = value.as_str() {
+            roots.insert(join_path(directory, path));
+        }
+    };
+    if let Some(build) = package.and_then(|table| table.get("build")) {
+        add(build);
+    }
+    for kind in ["lib", "bin", "example", "test", "bench"] {
+        let Some(target) = manifest.get(kind) else {
+            continue;
+        };
+        for table in target
+            .as_array()
+            .map_or(std::slice::from_ref(target), Vec::as_slice)
+        {
+            if let Some(path) = table.get("path") {
+                add(path);
+            }
         }
     }
-    others.retain(|file| {
-        let directory = file.absolute_path.parent();
-        owners.contains(&file.absolute_path)
-            || directory.is_some_and(|directory| directories.contains(directory))
-    });
-    others
+    for (key, folder) in [
+        ("autobins", "src/bin"),
+        ("autoexamples", "examples"),
+        ("autotests", "tests"),
+        ("autobenches", "benches"),
+    ] {
+        if package
+            .and_then(|table| table.get(key))
+            .and_then(toml::Value::as_bool)
+            == Some(false)
+        {
+            disabled.insert(join_path(directory, folder));
+        }
+    }
+}
+
+/// Returns true for a conventional Cargo target at `path`, except in folders listed in `disabled`.
+fn is_automatic_target(path: &str, disabled: &BTreeSet<String>) -> bool {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if matches!(name, "lib.rs" | "main.rs") && Path::new(folder).ends_with("src") {
+        return true;
+    }
+    if name == "build.rs" && !folder.split('/').any(|part| part == "src") {
+        return true;
+    }
+    let target_folder = |dir: &str| {
+        let path = Path::new(dir);
+        !disabled.contains(dir)
+            && (path.ends_with("src/bin")
+                || (!dir.split('/').any(|part| part == "src")
+                    && ["examples", "tests", "benches"]
+                        .iter()
+                        .any(|name| path.ends_with(name))))
+    };
+    target_folder(folder)
+        || (name == "main.rs"
+            && folder
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| target_folder(parent)))
 }
 
 /// List the files that the out-of-line modules of one parsed file can load.
 ///
-/// `file` holds the declarations and `ast` is its syntax tree.
+/// `file` holds the declarations, `ast` is its syntax tree and `layout` identifies Cargo roots.
 /// Returns one entry per candidate file, so `mod client;` yields both `client.rs` and `client/mod.rs`.
-pub(crate) fn module_declarations(file: &SourceFile, ast: &syn::File) -> Vec<ModuleDeclaration> {
+pub(crate) fn module_declarations(
+    file: &SourceFile,
+    ast: &syn::File,
+    layout: &ModuleLayout,
+) -> Vec<ModuleDeclaration> {
     let path = normalize_report_path(&file.display_path);
     let (directory, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-    // `mod x;` in client.rs loads client/x.rs, while the same line in lib.rs, main.rs or mod.rs loads x.rs beside it.
-    let child_directory = match name {
-        "lib.rs" | "main.rs" | "mod.rs" => directory.to_string(),
-        _ => join_path(directory, name.trim_end_matches(".rs")),
+    // Crate roots, including named binaries, load children beside the root file.
+    let child_directory = if name == "mod.rs" || layout.is_root(&path) {
+        directory.to_string()
+    } else {
+        join_path(directory, name.trim_end_matches(".rs"))
     };
     let is_test_only = has_cfg_test_attr(&ast.attrs);
     let mut loaded = Vec::new();
     if is_test_only {
         loaded.push((path.clone(), true));
     }
-    collect_loaded_files(
-        &ast.items,
-        directory,
-        &child_directory,
-        is_test_only,
-        MAX_WRAPPED_LEVELS,
-        &mut loaded,
-    );
+    let scope = ModuleScope {
+        source: directory,
+        attributes: directory,
+        children: &child_directory,
+        test_only: is_test_only,
+    };
+    collect_loaded_files(&ast.items, scope, MAX_WRAPPED_LEVELS, &mut loaded);
     loaded
         .into_iter()
         .map(|(child, is_test_only)| ModuleDeclaration {
@@ -93,8 +213,12 @@ pub(crate) fn module_declarations(file: &SourceFile, ast: &syn::File) -> Vec<Mod
 /// Find the files that no production build compiles.
 ///
 /// `declarations` must cover every file that could own a module, or a missing production owner would go unnoticed.
+/// The `layout` rules out independent targets and ambiguous module paths.
 /// Returns the display paths proved test-only; a file without a declaration is never included.
-pub(crate) fn test_only_files(declarations: &[ModuleDeclaration]) -> BTreeSet<String> {
+pub(crate) fn test_only_files(
+    declarations: &[ModuleDeclaration],
+    layout: &ModuleLayout,
+) -> BTreeSet<String> {
     // The files that each file loads in production, and how many such loads of a file are not proved to be test-only yet.
     let mut loads: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut unproved: BTreeMap<&str, usize> = BTreeMap::new();
@@ -110,7 +234,7 @@ pub(crate) fn test_only_files(declarations: &[ModuleDeclaration]) -> BTreeSet<St
             proved.push(child);
         }
     }
-    let is_free = |child: &str, count: usize| count == 0 && !is_built_by_cargo(child);
+    let is_free = |child: &str, count: usize| count == 0 && layout.can_inherit(child);
     proved.extend(
         unproved
             .iter()
@@ -134,75 +258,78 @@ pub(crate) fn test_only_files(declarations: &[ModuleDeclaration]) -> BTreeSet<St
     test_only
 }
 
-/// Report whether Cargo builds the file at display path `path` by itself, even when a test module loads it too.
-///
-/// Returns true for the usual places of a library, a program, an example and a build script, and false for a place that only a manifest names.
-fn is_built_by_cargo(path: &str) -> bool {
-    let parts: Vec<&str> = path.rsplit('/').collect();
-    let is_outside_src = !parts.contains(&"src");
-    match parts.as_slice() {
-        ["lib.rs" | "main.rs", "src", ..]
-        | [_, "bin", "src", ..]
-        | ["main.rs", _, "bin", "src", ..] => true,
-        ["build.rs", ..] | [_, "examples", ..] | ["main.rs", _, "examples", ..] => is_outside_src,
-        _ => false,
-    }
+/// Paths for one module scope. Inline modules change the base of a path attribute, while
+/// include! always starts beside the source file.
+#[derive(Clone, Copy)]
+struct ModuleScope<'a> {
+    source: &'a str,
+    attributes: &'a str,
+    children: &'a str,
+    test_only: bool,
 }
 
-/// Append each file the modules in `items` can load to `loaded`, with whether that load happens only in tests.
-///
-/// `directory` is where a `#[path]` attribute starts and `child_directory` is where a plain `mod name;` looks.
-/// `is_test_only` says whether an enclosing inline module is already test code, and `levels` how many macro calls deeper to look.
-/// Returns unit.
+/// Append the files that `items` in this `scope` can load to `loaded`, with their test gates.
+/// `levels` bounds the work spent opening macros. Returns unit.
 fn collect_loaded_files(
     items: &[Item],
-    directory: &str,
-    child_directory: &str,
-    is_test_only: bool,
+    scope: ModuleScope<'_>,
     levels: usize,
     loaded: &mut Vec<(String, bool)>,
 ) {
     for item in items {
-        let module = match item {
-            Item::Mod(module) => module,
-            Item::Macro(call) if levels > 0 => {
-                collect_loaded_files(
-                    &wrapped_items(call.mac.tokens.clone(), levels - 1),
-                    directory,
-                    child_directory,
-                    is_test_only || has_cfg_test_attr(&call.attrs),
-                    levels - 1,
-                    loaded,
-                );
-                continue;
+        match item {
+            Item::Mod(module) => collect_module(module, scope, levels, loaded),
+            Item::Macro(call) => {
+                let test_only = scope.test_only || has_cfg_test_attr(&call.attrs);
+                if call.mac.path.is_ident("include") {
+                    if let Ok(path) = call.mac.parse_body::<syn::LitStr>() {
+                        loaded.push((join_path(scope.source, &path.value()), test_only));
+                    }
+                } else if levels > 0 {
+                    collect_loaded_files(
+                        &wrapped_items(call.mac.tokens.clone(), levels - 1),
+                        ModuleScope { test_only, ..scope },
+                        levels - 1,
+                        loaded,
+                    );
+                }
             }
-            _ => continue,
+            _ => {}
+        }
+    }
+}
+
+/// Record the paths of `module` in `loaded`, relative to its enclosing `scope`.
+/// Nested items inherit the remaining macro `levels` and the enclosing test gate. Returns unit.
+fn collect_module(
+    module: &syn::ItemMod,
+    scope: ModuleScope<'_>,
+    levels: usize,
+    loaded: &mut Vec<(String, bool)>,
+) {
+    let test_only = scope.test_only || has_cfg_test_attr(&module.attrs);
+    let name = module.ident.to_string();
+    let name = name.trim_start_matches("r#");
+    if let Some((_, nested)) = &module.content {
+        let directory = join_path(scope.children, name);
+        let nested_scope = ModuleScope {
+            source: scope.source,
+            attributes: &directory,
+            children: &directory,
+            test_only,
         };
-        let is_test_only = is_test_only || has_cfg_test_attr(&module.attrs);
-        let name = module.ident.to_string();
-        let name = name.trim_start_matches("r#");
-        if let Some((_, nested)) = &module.content {
-            let nested_directory = join_path(child_directory, name);
-            collect_loaded_files(
-                nested,
-                &nested_directory,
-                &nested_directory,
-                is_test_only,
-                levels,
-                loaded,
-            );
-            continue;
-        }
-        let overrides = module
-            .attrs
-            .iter()
-            .flat_map(|attr| path_overrides(&attr.meta));
-        loaded.extend(overrides.map(|path| (join_path(directory, &path), is_test_only)));
-        // A conditional path leaves the default location in use whenever its condition is false.
-        if !module.attrs.iter().any(|attr| attr.path().is_ident("path")) {
-            let defaults = [format!("{name}.rs"), format!("{name}/mod.rs")];
-            loaded.extend(defaults.map(|path| (join_path(child_directory, &path), is_test_only)));
-        }
+        collect_loaded_files(nested, nested_scope, levels, loaded);
+        return;
+    }
+    let overrides = module
+        .attrs
+        .iter()
+        .flat_map(|attr| path_overrides(&attr.meta));
+    loaded.extend(overrides.map(|path| (join_path(scope.attributes, &path), test_only)));
+    // A conditional override leaves the default location in use when its condition is false.
+    if !module.attrs.iter().any(|attr| attr.path().is_ident("path")) {
+        let defaults = [format!("{name}.rs"), format!("{name}/mod.rs")];
+        loaded.extend(defaults.map(|path| (join_path(scope.children, &path), test_only)));
     }
 }
 

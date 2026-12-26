@@ -58,7 +58,7 @@ pub(crate) fn analyse_error_handling_block(
 
 /// Reports an `error-handling.production-panic` warning when the body text of a function outside test code matches a `panic!` invocation.
 ///
-/// Test functions, blocks in test context and files on test-infrastructure paths are skipped.
+/// Skip test functions, test-only modules and test directories. An ungated `mod tests;` can ship.
 /// `file` and `block` locate the function, and `searchable_body` is the body text, comments included.
 /// A `panic!` named in a comment or quoted into a `quote!` stream for generated code is not a call.
 /// A `PANIC:` or `INVARIANT:` substring anywhere in the body, found by `has_nearby_invariant_comment`, suppresses the finding.
@@ -72,7 +72,7 @@ pub(crate) fn analyse_panic_block(
     searchable_body: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if block.is_test || block.test_context || path_is_test_infrastructure(&file.display_path) {
+    if block.is_test_context() || path_is_test_directory(&file.display_path) {
         return;
     }
     let code = mask_quote_token_streams(&strip_rust_comments_after_string_mask(searchable_body));
@@ -113,8 +113,7 @@ pub(crate) fn analyse_placeholder_block(
     searchable_body: &str,
     findings: &mut Vec<Finding>,
 ) {
-    // `blocks.rs` returns before this rule for a test fn or `#[cfg(test)]` code, so the one guard
-    // `analyse_panic_block` opens with that is missing here is the test-infrastructure path.
+    // The placeholder rule also exempts files named tests.rs, even without a test gate.
     if path_is_test_infrastructure(&file.display_path) {
         return;
     }

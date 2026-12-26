@@ -120,6 +120,8 @@ In the JSON analysis report, `paths.extensions.rs.paths.scanned` lists the proje
 
 `report --format <fmt>` accepts `html` and `json`.
 
+Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see reviewed findings, run `gruff-rs summary --no-baseline .`. To use another file, run `gruff-rs summary --baseline reviews.json .`.
+
 ## Exit Codes
 
 | Code | Meaning |

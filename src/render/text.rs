@@ -21,6 +21,7 @@ pub(super) fn render_text(report: &AnalysisReport, duration_ms: Option<u128>) ->
     render_text_suppressions(&mut output, report);
     render_text_applied_baseline(&mut output, report);
     render_output_volume_hint(&mut output, report);
+    terminal::failure_footer(&mut output, report);
     output
 }
 
@@ -249,7 +250,8 @@ fn render_text_findings(output: &mut String, report: &AnalysisReport) {
         return;
     }
     output.push_str("\nFindings:\n");
-    for finding in &report.findings {
+    let (shown, omitted) = terminal::examples(&report.findings);
+    for finding in shown {
         output.push_str(&format!(
             "- [{}] {}:{} {} - {}\n",
             severity_label(finding.severity),
@@ -258,6 +260,12 @@ fn render_text_findings(output: &mut String, report: &AnalysisReport) {
             finding.rule_id,
             finding.message
         ));
+    }
+    for (rule, count) in omitted {
+        let _ = writeln!(
+            output,
+            "Omitted: {rule} · {count} more. Full list: analyse --format json"
+        );
     }
 }
 
