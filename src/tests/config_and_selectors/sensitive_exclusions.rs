@@ -6,7 +6,6 @@
 use super::*;
 
 use crate::init::render_default_config;
-use std::collections::BTreeMap;
 
 /// Rendered corpus case `aws`, kept byte-identical to the family fixture.
 const CORPUS_AWS_PATH: &str = "src/aws_config.rs";
@@ -273,8 +272,7 @@ pub(crate) fn built_in_lockfile_skip_removes_only_entropy_and_publishes_its_row(
 /// Seed no lockfile globs into `paths.ignore`, because ignoring the file would silence every other rule there too.
 #[test]
 pub(crate) fn init_seeds_no_lockfile_ignore_globs() {
-    let registry = rules::builtin_registry();
-    let seeded = render_default_config(&registry, &[], &BTreeMap::new());
+    let seeded = render_default_config();
 
     for name in [
         LOCKFILE_PATH_NAME,

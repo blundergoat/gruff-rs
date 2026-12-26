@@ -265,7 +265,7 @@ pub(crate) enum Commands {
     CheckIgnore(CheckIgnoreArgs),
     /// Dump the shell completion script.
     Completion(CompletionArgs),
-    /// Write a default `.gruff-rs.yaml` config derived from the built-in rule registry.
+    /// Write a compact `.gruff-rs.yaml` that inherits rule defaults.
     Init(InitArgs),
     /// Rewrite a 0.5 config for the current schema, writing the result to a different file.
     MigrateConfig(MigrateConfigArgs),

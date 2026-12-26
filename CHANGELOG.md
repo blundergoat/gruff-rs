@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
 - Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
 - `summary` accepts `--baseline PATH` and `--no-baseline`. It continues to use the project baseline by default.
 

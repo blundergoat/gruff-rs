@@ -6,9 +6,11 @@ releases, but the surrounding edges may evolve.
 
 ## Refresh your config after upgrading
 
-After upgrading `gruff-rs`, save a copy of `.gruff-rs.yaml` and run `gruff-rs init --force` from the project root. The command keeps `paths.ignore`, `failOn`, `deepScanBudget` and the scalar `minimumSeverity`, and rewrites everything else to the shipped defaults: every `rules` entry, `exclude`, `custom_rules`, `sensitiveExclusions`, `allowlists` and `gate`. Review the config diff and reapply any of those you still need before committing it.
+Save a copy of `.gruff-rs.yaml` before running `gruff-rs init --force`. Review the diff and the list of removed settings. The command keeps your ignored paths and settings that differ from the installed defaults. It removes matching values, including any you pinned deliberately. Add those pins back if you want to keep them across future upgrades.
 
-To keep a config as written and only drop what a release retired, run `gruff-rs migrate-config --config <old> --output <new>` instead.
+Older starters can still pin a previous default. To adopt a changed default, delete the old override and run `gruff-rs analyse .` to review the effect. If the rule has no other settings, delete its whole entry.
+
+For legacy YAML, run `gruff-rs migrate-config --config .gruff-rs.yaml --output gruff-rs.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
 ## What is stable across `0.8.x`
 

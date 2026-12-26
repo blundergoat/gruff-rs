@@ -92,7 +92,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `hook [paths...]` | Emit `gruff.hook.v2` JSON for coding-agent hooks. |
 | `check-ignore <paths...>` | Report whether gruff would ignore each path and why, without running analysis. |
-| `init` | Generate a starter `.gruff-rs.yaml`. |
+| `init` | Write a compact [`.gruff-rs.yaml`](docs/configuration.md) that inherits rule defaults. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
 | `list` | Print the command table. |
 | `list-rules` | Print rule metadata as text or JSON, optionally filtered by selector. |

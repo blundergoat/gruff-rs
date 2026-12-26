@@ -1,6 +1,6 @@
 ---
 category: config
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-26
 ---
 
 ## Footgun: Stripping `paths.ignore` Defaults From `.gruff-rs.yaml`
@@ -11,20 +11,11 @@ last_reviewed: 2026-12-21
 
 When this was first recorded the dogfood scan covered only `src/`, so the regression was invisible there. The dogfood scan now analyses the repository root (`scripts/preflight-checks.sh` search: `bin/gruff-rs analyse . --format text --no-baseline`), so a trimmed list pulls these directories straight into it. The dashboard and every other `gruff-rs analyse .` run are affected the same way: they descend into agent-skill markdown, CI YAML, calibration fixture configs, and analyzer fixture sources, producing dozens of advisory and error findings that are pure noise.
 
-Two-part fix, both must stay in sync:
-1. `.gruff-rs.yaml` `paths.ignore` must contain the agent/CI/fixture set this repo cares about (`.agents/**`, `.antigravitycli/**`, `.claude/**`, `.codex/**`, `.github/**`, `.goat-flow/**`, `fixtures/**`, `tests/fixtures/**`) on top of `target/**`, `node_modules/**`, and the lockfile globs.
-2. `src/init.rs` (search: `DEFAULT_IGNORE_PATTERNS`) is the generator that `gruff-rs init` emits into new repos. The five universally-applicable agent/CI dirs (`.agents/**`, `.claude/**`, `.codex/**`, `.github/**`, `.goat-flow/**`) belong in that constant so freshly-initialised projects do not inherit the same trap.
+Keep the repository's own ignores separate from the starter seed. Review any change to `.gruff-rs.yaml` (search: `paths:`) against the committed list. Removing local entries expands the scan and needs explicit approval.
 
-When modifying `paths.ignore` in `.gruff-rs.yaml` or `DEFAULT_IGNORE_PATTERNS` in `src/init.rs`, do not remove the agent / CI / fixture entries. Always diff against the committed version and treat removal as a destructive change that needs explicit user approval. Add new ignores; do not silently prune.
+For a new project, `src/init.rs` (search: `DEFAULT_IGNORE_PATTERNS`) seeds the agent directories, `target/**` and `node_modules/**`. It leaves `.github/**` available for workflow checks. The test in `src/tests/config_and_selectors/init_command.rs` (search: `default_config_round_trips_through_load_config`) verifies that boundary.
 
-Regression coverage:
-- `src/tests/config_and_selectors/init_command.rs` (search: `default_config_round_trips_through_load_config`) now asserts the five agent/CI ignore prefixes (`.agents/`, `.claude/`, `.codex/`, `.github/`, `.goat-flow/`) appear in the rendered default.
-- `src/tests/config_and_selectors/init_command.rs` (search: `init_preserves_existing_ignore_entries_on_regenerate`) writes a fake existing config with a custom `paths.ignore` entry and asserts the regenerated body retains it (and deduplicates entries that overlap with defaults).
-- `src/tests/config_and_selectors/init_command.rs` (search: `read_existing_ignore_patterns_returns_empty_for_missing_or_malformed`) pins the graceful-degrade behaviour so `--force` can still repair a broken file.
-
-The runtime defense lives in `src/init.rs` (search: `fn read_existing_ignore_patterns`). On every `gruff-rs init` invocation, the renderer reads the existing file's `paths.ignore` and unions it with `DEFAULT_IGNORE_PATTERNS` before writing - `--force` no longer wipes user customizations of the ignore list. Missing / malformed YAML / missing `paths.ignore` all degrade silently to an empty list with a stderr warning, so the regenerate path still works against a corrupted config.
-
-**Scope caveat:** `--force` preserves four sections today: `paths.ignore` (`src/init.rs` search: `fn read_existing_ignore_patterns`), the `failOn` thresholds (`src/init.rs` search: `fn read_existing_fail_on`), the scalar `minimumSeverity` display floor (`src/init.rs` search: `fn read_existing_display_floor`), and `deepScanBudget` (`src/init.rs` search: `fn read_existing_deep_scan_budget`). Everything else is lost. `allowlists:` and `rules:` thresholds return to their defaults, and `sensitiveExclusions:` returns as a commented example. The renderer emits no `exclude:`, `custom_rules:` or `gate:` block, so those are dropped entirely. The preservation helpers share a `read_existing_yaml` reader (search: `fn read_existing_yaml`) so error-handling stays uniform. Extending preservation to a new section means adding a sibling `read_existing_<section>` plus a new parameter on `render_default_config` (search: `pub(crate) fn render_default_config`) — do not silently broaden the scope without an explicit ask.
+For an existing file, `src/init.rs` (search: `pub(crate) fn render_config`) preserves the project's ignores without adding the starter entries. It keeps local overrides and reviewed suppressions, then reloads the generated YAML before writing. The tests in `src/tests/config_and_selectors/init_command.rs` (search: `init_preserves_non_default_settings_without_adding_ignores` and `init_force_refuses_malformed_yaml_and_invalid_gates`) cover custom paths and refusal without overwriting the input.
 
 ## Footgun: Default-Allowlist Constants Duplicate Between config.rs And init.rs
 

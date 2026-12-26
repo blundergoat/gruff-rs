@@ -401,7 +401,7 @@ pub(crate) struct InitArgs {
     /// Where to write the generated config. Defaults to .gruff-rs.yaml in the current directory.
     #[arg(long, default_value = ".gruff-rs.yaml")]
     pub(crate) output: PathBuf,
-    /// Overwrite the output file if it already exists.
+    /// Keep local overrides and list settings removed because they match current defaults.
     #[arg(long)]
     pub(crate) force: bool,
     /// Print the generated config to stdout instead of writing to a file.
