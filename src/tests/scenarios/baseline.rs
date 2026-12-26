@@ -553,6 +553,7 @@ pub(crate) fn migration_carries_reviews_forward_and_leaves_its_input_byte_identi
             baseline_test_finding("naming.short", "src/lib.rs", 400, Some("unreviewed")),
         ],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect("migration succeeds");
     let migrated: Value =
@@ -584,8 +585,14 @@ pub(crate) fn migration_refuses_to_write_over_its_own_input() {
     let input_path = dir.path().join("legacy.json");
     let original = write_legacy_input(&input_path);
 
-    let error = migrate_baseline(&input_path, &input_path, &[], &declaration_position_by_line)
-        .expect_err("an in-place migration is refused");
+    let error = migrate_baseline(
+        &input_path,
+        &input_path,
+        &[],
+        &declaration_position_by_line,
+        &|_| Ok(()),
+    )
+    .expect_err("an in-place migration is refused");
 
     assert!(error.contains("different file"), "error was {error}");
     assert_eq!(fs::read(&input_path).expect("input read"), original);
@@ -908,16 +915,13 @@ pub(crate) fn migration_refuses_an_ambiguous_input() {
     .expect("ambiguous baseline serializes");
     fs::write(&input_path, &ambiguous).expect("ambiguous baseline write");
 
+    let reviewed = baseline_test_finding("naming.short", "src/lib.rs", 12, Some("process"));
     let error = migrate_baseline(
         &input_path,
         &output_path,
-        &[baseline_test_finding(
-            "naming.short",
-            "src/lib.rs",
-            12,
-            Some("process"),
-        )],
+        &[reviewed],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect_err("an ambiguous 0.5 input is refused");
 
@@ -943,16 +947,13 @@ pub(crate) fn migration_refuses_a_hard_linked_output() {
     let original = write_legacy_input(&input_path);
     fs::hard_link(&input_path, &output_path).expect("hard link");
 
+    let reviewed = baseline_test_finding("naming.short", "src/lib.rs", 12, Some("process"));
     let error = migrate_baseline(
         &input_path,
         &output_path,
-        &[baseline_test_finding(
-            "naming.short",
-            "src/lib.rs",
-            12,
-            Some("process"),
-        )],
+        &[reviewed],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect_err("a hard-linked output is refused");
 
