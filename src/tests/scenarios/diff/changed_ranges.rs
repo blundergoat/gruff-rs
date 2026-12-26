@@ -338,6 +338,37 @@ pub(crate) fn staged_diff_refuses_a_staged_file_with_unstaged_edits() {
     );
 }
 
+/// A file resolved by hand stays conflicted until `git add`, even when its text equals one side of the merge.
+/// An unstaged diff checks that file whole, and a staged diff refuses it by name.
+#[test]
+fn conflicted_file_is_checked_whole_or_refused_by_name() {
+    let dir = tempdir().expect("tempdir");
+    let lib = dir.path().join("src/lib.rs");
+    stage_lib_change(dir.path());
+    super::hook::git(dir.path(), &["commit", "-m", "ours"]);
+    super::hook::git(dir.path(), &["checkout", "-b", "theirs", "HEAD~1"]);
+    fs::write(&lib, "pub fn value() -> i32 { 3 }\n").expect("theirs write");
+    super::hook::git(dir.path(), &["commit", "-am", "theirs"]);
+    let merge = ["merge", "@{-1}"].map(String::from);
+    crate::changed_region::git_output(dir.path(), &merge).expect_err("the merge conflicts");
+
+    for resolved in [
+        "pub fn value() -> i32 { 3 }\n",
+        "pub fn value() -> i32 { 5 }\n",
+    ] {
+        fs::write(&lib, resolved).expect("resolved write");
+        let unstaged = crate::changed_region::git_diff_patch(dir.path(), "unstaged", &[])
+            .expect("unstaged diff");
+        assert!(unstaged.whole_files.contains("src/lib.rs"), "{unstaged:?}");
+        let error = crate::changed_region::git_diff_patch(dir.path(), "staged", &[])
+            .expect_err("staged diff refuses the conflict");
+        assert!(
+            error.contains("while merge conflicts remain in src/lib.rs;"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn partial_staged_rename_checks_destination_within_scope() {
     let dir = tempdir().expect("tempdir");

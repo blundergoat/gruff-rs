@@ -808,7 +808,7 @@ fn apply_changed_region_to_inputs(
     project_root: &Path,
     options: &AnalysisOptions,
     config: &Config,
-    inputs: ReportInputs,
+    mut inputs: ReportInputs,
     diff_filter: Option<&ResolvedDiffFilter>,
     analysed_paths: &BTreeSet<String>,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
@@ -816,6 +816,11 @@ fn apply_changed_region_to_inputs(
     let Some(diff_filter) = diff_filter.filter(|filter| !filter.files_only) else {
         return inputs;
     };
+    if let Some(machine_diff) = &mut inputs.machine_diff {
+        // The filter below drops these when the patch also edits other lines, so set them aside for the hook first.
+        machine_diff.introduced_findings =
+            introduced_file_findings(&inputs.findings, &diff_filter.patch);
+    }
     let discovery = inputs.discovery.clone();
     let baseline_report = inputs.baseline_report.clone();
     let all_findings = inputs.all_findings.clone();
@@ -847,6 +852,15 @@ fn apply_changed_region_to_inputs(
     }
 }
 
+/// Returns the whole-file `findings` on files that `patch` adds, renames or copies, in their original order.
+fn introduced_file_findings(findings: &[Finding], patch: &DiffPatchLineMap) -> Vec<Finding> {
+    let is_introduced = |row: &&Finding| {
+        let path = normalize_report_path(&row.file_path);
+        row.scope == FindingScope::File && patch.introduced_files.contains(&path)
+    };
+    findings.iter().filter(is_introduced).cloned().collect()
+}
+
 /// Describe the diff that narrowed this run for the report's machine context.
 ///
 /// `options` supplies the requested diff selection and `diff_filter` the resolved filter whose patch lists the changed files.
@@ -869,6 +883,7 @@ fn machine_diff_context(
     Some(MachineDiffContext {
         mode,
         changed_files: filter.patch.changed_files().into_iter().collect(),
+        introduced_findings: Vec::new(),
     })
 }
 

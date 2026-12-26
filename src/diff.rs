@@ -13,6 +13,8 @@ mod binary;
 pub(crate) struct DiffPatchLineMap {
     pub(crate) lines_by_file: BTreeMap<String, BTreeSet<usize>>,
     pub(crate) whole_files: BTreeSet<String>,
+    /// Paths the patch adds a file at, or renames or copies one to, even when it also edits that file.
+    pub(crate) introduced_files: BTreeSet<String>,
     pub(crate) saw_hunk: bool,
     pub(crate) saw_malformed_hunk: bool,
     pub(crate) saw_incomplete_section: bool,
@@ -75,6 +77,7 @@ pub(crate) struct DiffPatchState {
     section_has_new_mode: bool,
     section_binary: bool,
     section_new_file: bool,
+    section_without_source: bool,
     after_hunk: bool,
 }
 
@@ -281,6 +284,11 @@ mod git_section {
         if state.section_deleted {
             return None;
         }
+        if let Some(dest) = &rename_or_copy_dest {
+            line_map.introduced_files.insert(dest.clone());
+        } else if state.section_new_file {
+            line_map.introduced_files.extend(header_dest.clone());
+        }
         if state.section_saw_plus_plus_plus {
             return state
                 .current_file
@@ -362,7 +370,8 @@ mod git_section {
         state.section_saw_plus_plus_plus = false;
         state.section_saw_hunk = false;
         state.section_awaiting_plus = true;
-        if !is_dev_null_diff_path(path) {
+        state.section_without_source = is_dev_null_diff_path(path);
+        if !state.section_without_source {
             match parse_diff_path(path, state.section_no_prefix) {
                 Some(src) => {
                     line_map.all_git_paths.insert(src);
@@ -395,6 +404,9 @@ mod git_section {
         } else if let Some(dest) = parse_diff_path(path, state.section_no_prefix) {
             state.current_file = Some(dest.clone());
             state.section_deleted = false;
+            if state.section_without_source {
+                line_map.introduced_files.insert(dest.clone());
+            }
             line_map.all_git_paths.insert(dest);
         } else {
             state.current_file = None;
@@ -458,30 +470,17 @@ fn handle_git_section_metadata(
     if handle_git_mode_metadata(line, state, line_map) {
         return true;
     }
-    if similarity_needs_content_diff(line) {
+    if binary::similarity_needs_content_diff(line) {
         state.pending_content = Some(PendingContent::Edit);
         return true;
     }
     if let Some(rest) = line.strip_prefix("index ") {
         state.pending_content = binary::index_needs_content_diff(rest, state.pending_content)
             .then_some(PendingContent::Edit);
-        state.section_blob_id = parse_git_index_new_blob(rest);
+        state.section_blob_id = binary::parse_git_index_new_blob(rest);
         return true;
     }
     false
-}
-
-/// Returns true if the Git metadata `line` reports dissimilarity or a similarity below 100%.
-/// An unreadable similarity percentage also requires a hunk or binary marker before the section can be accepted.
-fn similarity_needs_content_diff(line: &str) -> bool {
-    if line.starts_with("dissimilarity index ") {
-        return true;
-    }
-    let Some(rest) = line.strip_prefix("similarity index ") else {
-        return false;
-    };
-    let pct_text = rest.trim().trim_end_matches('%');
-    pct_text.parse::<u32>().map_or(true, |value| value < 100)
 }
 
 /// Pair `rename from` with `rename to` and `copy from` with `copy to` within the current Git section.
@@ -588,19 +587,6 @@ fn is_mnemonic_prefix_git_header(old: &str, new: &str) -> bool {
     old.get(1) == Some(&b'/')
         && new.get(1) == Some(&b'/')
         && is_mnemonic_prefix_pair(old[0], new[0])
-}
-
-/// Extract the new-side blob hex prefix from a Git `index <old>..<new>[ <mode>]` line.
-///
-/// `rest` is the text immediately after `"index "`.
-/// Returns the lowercase hex prefix when it is at least 4 hex digits and not all zeroes, otherwise None.
-fn parse_git_index_new_blob(rest: &str) -> Option<String> {
-    let range = rest.split_whitespace().next()?;
-    let (_, new_hash) = range.split_once("..")?;
-    let valid_hex = new_hash.len() >= 4
-        && new_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && new_hash.bytes().any(|byte| byte != b'0');
-    valid_hex.then(|| new_hash.to_ascii_lowercase())
 }
 
 /// Normalise one path from `rename from`, `rename to`, `copy from`, or `copy to` without stripping `a/` or `b/` prefixes.

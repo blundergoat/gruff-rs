@@ -19,6 +19,7 @@
 - `docs.commented-out-code` also reports a disabled call or macro, such as `// dbg!(&value);`.
 - The documentation rules also check the methods that a trait declares, and name them with their trait, such as `Store::get`. This can add many findings, so update your baseline if you use one.
 - `concurrency.blocking-call-in-async` also reports calls through an import, such as `fs::read(...)` after `use std::fs;`, and more blocking calls, such as `std::fs::remove_file` and `TcpStream::connect`. A `Command` reports only when the function waits for it, as with `.output()` or `.status()`. Closures and nested functions no longer count, unless a method such as `map` calls them on the spot. The rule no longer takes `async_std::fs::read` for the standard library.
+- `hook --diff -` now reports whole-file findings, such as `size.file-length`, for files that the patch adds, renames or copies, so `--fail-on` can stop on them. For files that the patch only edits, they stay hidden.
 
 ### Fixed
 
@@ -41,6 +42,8 @@
 - Documentation rules know a parameter such as `r#type` by the name `type`.
 - `test-quality.ignored-without-reason` accepts a comment beside `#[ignore]`, and `test-quality.trivial-assertion` ignores `assert!(false)` after an expected panic.
 - A config file, `Cargo.toml`, `Cargo.lock`, `.gitignore`, `.ignore` or default baseline that is a pipe or a link to a device no longer makes gruff-rs hang or run out of memory. Scans treat such a file as missing, and `init --force` and `--generate-baseline` do not overwrite it.
+- While merge conflicts remain, the error from `--diff staged` now says so and names the files. It used to mention only unstaged edits.
+- `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them. Adding or removing one no longer looks like growth.
 
 ## v0.8.0 - 2026-12-24
 

@@ -109,6 +109,14 @@ git diff | ./.cargo-tools/bin/gruff-rs hook src --diff - --format json --fail-on
 
 Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref), `--since` and `--diff-base`.
 
+While merge conflicts remain, `--diff unstaged` checks each conflicted file in
+full. `--diff staged` exits with code 2 and names the files, because Git has no
+single staged version of them. Both apply to `analyse` and `hook`.
+
+With `hook --diff -`, whole-file findings such as `size.file-length` appear for
+files that the patch adds, renames or copies. They stay hidden for files that it
+only edits, because a patch cannot show whether such a finding is new.
+
 ## Report size crossings
 
 Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
@@ -123,7 +131,9 @@ This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
 single commit. The hook reports an already oversized function once when
 its length moves from below 1.5 times the `size.function-length` limit
 to that boundary or above. Both measurements must use the same limit
-and uniquely match the same declaration in the changed scope.
+and match the same declaration in the changed scope. Functions that share a
+name in one file are matched in order, but only if both versions have the same
+number of them. Otherwise the hook reports no crossing for that name.
 Growth within a band adds no finding. First violations follow the usual rules.
 
 Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,

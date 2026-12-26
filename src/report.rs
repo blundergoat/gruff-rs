@@ -165,6 +165,9 @@ pub(crate) struct Finding {
     /// The subject the ratified identity hashed, carrying the declaration ordinal a consumer needs to recompute it.
     /// `None` for a sensitive finding, which is never named, and for a finding built outside the analysis pipeline.
     pub(crate) baseline_subject: Option<String>,
+    /// A long function's place among the functions of its name in the file, short ones included, and how many there are.
+    /// `None` for any other finding, and for two functions of one name on the same line.
+    pub(crate) namesake_place: Option<(usize, usize)>,
     /// What an applied baseline made of this finding, and `None` when no baseline was applied.
     pub(crate) baseline_status: Option<String>,
 }
@@ -173,7 +176,7 @@ impl Serialize for Finding {
     /// Serialize this finding as an 18-field struct with camelCase keys, writing `file_path` under both `file` and `filePath`.
     ///
     /// `serializer` is the serde backend that receives the fields.
-    /// `baseline_identity`, `baseline_subject` and `baseline_status` are never written.
+    /// `baseline_identity`, `baseline_subject`, `namesake_place` and `baseline_status` are never written.
     /// Returns the serializer's success value, or the first error from starting the struct, writing a field or closing it with `end`.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -264,6 +267,7 @@ impl Finding {
             // The run names a finding once the parsed declarations are known, which is after construction.
             baseline_identity: None,
             baseline_subject: None,
+            namesake_place: None,
             // No baseline has been applied yet; whichever one runs stamps this when it classifies the finding.
             baseline_status: None,
         }

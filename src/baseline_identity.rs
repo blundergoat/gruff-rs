@@ -379,3 +379,21 @@ pub(crate) fn same_named_lines_from_blocks(
 pub(crate) fn declaration_position_by_line(finding: &Finding) -> usize {
     finding.line.unwrap_or(1).max(1)
 }
+
+/// Report whether `after` shows the function in `before`, its lower-band match in the prior version, growing into the upper band.
+///
+/// Functions that share a name pair up in file order, so the pair counts only when both versions hold as many of them.
+/// Returns true only for a named function with a measured increase under the same limit.
+pub(crate) fn is_size_growth(before: &Finding, after: &Finding) -> bool {
+    let (old, new) = (&before.metadata, &after.metadata);
+    after.rule_id == "size.function-length"
+        && after.symbol.is_some()
+        && after.namesake_place.is_some()
+        && after.namesake_place == before.namesake_place
+        && new["limitBand"] == "upper"
+        && old["unit"] == "lines"
+        && new["unit"] == "lines"
+        && old["threshold"].as_u64().is_some()
+        && old["threshold"] == new["threshold"]
+        && matches!((old["measured"].as_u64(), new["measured"].as_u64()), (Some(was), Some(is)) if was < is)
+}

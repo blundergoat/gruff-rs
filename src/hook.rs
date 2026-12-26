@@ -559,16 +559,6 @@ fn pin_hook_commit(
     Ok(())
 }
 
-/// Compare the native line counts and limits in `before` and `after`.
-/// Returns true only for a measured increase with comparable limits.
-fn grew_under_same_limit(before: &Value, after: &Value) -> bool {
-    before["unit"] == "lines"
-        && after["unit"] == "lines"
-        && before["threshold"].as_u64().is_some()
-        && before["threshold"] == after["threshold"]
-        && matches!((before["measured"].as_u64(), after["measured"].as_u64()), (Some(old), Some(new)) if old < new)
-}
-
 /// A missing base file is a new file, but a skipped scan cannot prove whether a function crossed the limit.
 /// Check `report` for incomplete measurements. Returns unit on success or an error identifying the affected `side`.
 fn require_size_measurements(report: &AnalysisReport, side: &str) -> Result<(), String> {
@@ -586,6 +576,7 @@ fn require_size_measurements(report: &AnalysisReport, side: &str) -> Result<(), 
 }
 
 /// Keep new findings and functions that grew from the lower band into the upper band.
+/// Functions that share a name pair up in file order, so a pair counts only when both versions hold as many of them.
 ///
 /// Compare `report` against `mode` under `project_root` using the same `options` and `config`.
 /// Returns unit on success or an error if either scan cannot supply reliable measurements.
@@ -606,21 +597,16 @@ pub(crate) fn apply_size_comparison(
         .findings
         .iter()
         .filter(|row| row.rule_id == "size.function-length" && row.metadata["limitBand"] == "lower")
-        .filter_map(|row| Some((row.baseline_identity.as_deref()?, &row.metadata)))
+        .filter_map(|row| Some((row.baseline_identity.as_deref()?, row)))
         .collect();
     let crossings = report
         .findings
         .iter()
         .filter_map(|row| {
             let key = row.baseline_identity.as_deref()?;
-            let before = lower_sizes.get(key)?;
-            let after = &row.metadata;
             (prior_counts.get(key) == Some(&1)
                 && current_counts.get(key) == Some(&1)
-                && row.rule_id == "size.function-length"
-                && row.symbol.is_some()
-                && after["limitBand"] == "upper"
-                && grew_under_same_limit(before, after))
+                && crate::baseline_identity::is_size_growth(lower_sizes.get(key)?, row))
             .then(|| key.to_owned())
         })
         .collect();
@@ -1234,6 +1220,7 @@ fn hook_diagnostics(diagnostics: Vec<RunDiagnostic>) -> Vec<Value> {
 ///
 /// `report` is changed in place: dropped findings are added to `report.suppressed_count`, and empty finding sets shed `patch-filter` diagnostics.
 /// Scope filtering runs only when `changed_region_active` is true and `new_only_active` is false.
+/// Whole-file findings stay on a file that the patch adds, renames or copies, because that path had none of them before.
 /// Returns unit.
 pub(crate) fn apply_hook_changed_region_filter(
     report: &mut AnalysisReport,
@@ -1246,8 +1233,17 @@ pub(crate) fn apply_hook_changed_region_filter(
             .findings
             .retain(|finding| !matches!(finding.scope, FindingScope::File | FindingScope::Project));
         let removed = before.saturating_sub(report.findings.len());
-        if removed > 0 {
-            report.suppressed_count = Some(report.suppressed_count.unwrap_or(0) + removed);
+        let introduced = report
+            .machine_context
+            .diff
+            .as_mut()
+            .map(|diff| std::mem::take(&mut diff.introduced_findings))
+            .unwrap_or_default();
+        if removed > 0 || !introduced.is_empty() {
+            // Either this step or the changed-region filter counted each introduced finding as suppressed.
+            let dropped = report.suppressed_count.unwrap_or(0) + removed;
+            report.suppressed_count = Some(dropped.saturating_sub(introduced.len()));
+            report.findings.extend(introduced);
         }
     }
     // Keep quiet hook runs free of stale `patch-filter` notices after hook filtering removes all findings.

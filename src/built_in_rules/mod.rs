@@ -326,6 +326,37 @@ fn analyse_rust_rules(
     }
 }
 
+/// Give each long function its place among the functions of that name in the file, and how many there are.
+///
+/// `blocks` holds every function the size rule measures, short ones included, and `findings` receives the places.
+/// Two functions of one name on the same line cannot be told apart, so they get none.
+/// Returns unit.
+fn place_among_namesakes<'a>(
+    blocks: impl Iterator<Item = &'a FunctionBlock>,
+    findings: &mut [Finding],
+) {
+    let mut lines_by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for block in blocks {
+        lines_by_name
+            .entry(&block.name)
+            .or_default()
+            .push(block.declaration_line);
+    }
+    for finding in findings
+        .iter_mut()
+        .filter(|finding| finding.rule_id == "size.function-length")
+    {
+        let (Some(symbol), Some(line)) = (finding.symbol.as_deref(), finding.line) else {
+            continue;
+        };
+        let lines = lines_by_name.get(symbol).map_or(&[][..], Vec::as_slice);
+        if lines.iter().filter(|start| **start == line).count() == 1 {
+            let earlier = lines.iter().filter(|start| **start < line).count();
+            finding.namesake_place = Some((earlier + 1, lines.len()));
+        }
+    }
+}
+
 /// Run the Rust rule families that read function blocks, such as the block rules, closure docs, network security and line rules.
 ///
 /// `blocks` holds the file's function blocks, or `None` when no family needs them, in which case nothing runs.
@@ -359,6 +390,10 @@ fn analyse_block_dependent_rust_rules(
         analyse_measure_only_blocks(unit.file, &trait_defaults, config, families, findings);
         let const_closures = unit_blocks(unit, ast, rust_const_closure_blocks);
         analyse_measure_only_blocks(unit.file, &const_closures, config, families, findings);
+        place_among_namesakes(
+            blocks.iter().chain(&trait_defaults).chain(&const_closures),
+            findings,
+        );
     }
     if families.network_block_security {
         analyse_ssrf_candidate(unit.file, blocks, findings);

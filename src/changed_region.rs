@@ -429,14 +429,23 @@ fn files_without_hunks(
     let is_conflict =
         |line: &str| line.starts_with("diff --cc ") || line.starts_with("* Unmerged path ");
     if patch.lines().any(is_conflict) {
-        let mut command = vec!["diff", "--relative", "--no-ext-diff"];
-        command.extend(["--name-only", "--diff-filter=U", "-z"]);
-        files.extend(git_file_names(project_root, &command, paths)?);
+        files.extend(conflicted_files(project_root, paths)?);
     }
     if matches!(comparison, GitComparison::WorkingTree(_)) {
         let command = ["ls-files", "--others", "--exclude-standard", "-z"];
         files.extend(git_file_names(project_root, &command, paths)?);
     }
+    Ok(files)
+}
+
+/// List the files under `paths` that have an unresolved merge conflict. Editing one does not resolve it; only `git add` or `git rm` does.
+/// Returns their report paths in order, or the error from running Git in `project_root`.
+fn conflicted_files(project_root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut command = vec!["diff", "--relative", "--no-ext-diff"];
+    command.extend(["--name-only", "--diff-filter=U", "-z"]);
+    let mut files = git_file_names(project_root, &command, paths)?;
+    files.sort();
+    files.dedup();
     Ok(files)
 }
 
@@ -464,6 +473,9 @@ fn name_linked_files_as_typed(
     for ((name, _), target) in linked.iter().zip(&targets) {
         if patch.whole_files.contains(target) {
             patch.whole_files.insert(name.clone());
+        }
+        if patch.introduced_files.contains(target) {
+            patch.introduced_files.insert(name.clone());
         }
         if let Some(lines) = patch.lines_by_file.get(target).cloned() {
             patch.lines_by_file.insert(name.clone(), lines);
@@ -543,18 +555,26 @@ pub(crate) fn linked_operands(project_root: &Path, paths: &[PathBuf]) -> Vec<(St
         .collect()
 }
 
-/// Refuse a staged diff when a file staged against the same optional `base` also differs on disk.
+/// Refuse a staged diff when a merge conflict remains, or when a file staged against the same optional `base` also differs on disk.
+/// The index holds two or three versions of a conflicted file, so there is no staged version to check.
 /// An unstaged edit to a file that is not staged blocks nothing.
 ///
 /// `project_root` is the repository Git runs in, and `paths` scopes both name lists to the requested operands.
-/// Returns `Ok(())` when no staged file has unstaged edits.
-/// An `Err` carries Git's failure, or names each staged file that also has unstaged edits.
+/// Returns `Ok(())` when no staged file has a merge conflict or unstaged edits.
+/// An `Err` carries Git's failure, or names each conflicted file, or each staged file that also has unstaged edits.
 /// Returns unit on success.
 fn refuse_unstaged_edits(
     project_root: &Path,
     paths: &[PathBuf],
     base: Option<&str>,
 ) -> Result<(), String> {
+    let conflicted = conflicted_files(project_root, paths)?;
+    if !conflicted.is_empty() {
+        return Err(format!(
+            "staged changes cannot be checked while merge conflicts remain in {}; resolve and stage them, or use --diff unstaged",
+            conflicted.join(", ")
+        ));
+    }
     // Without `--cached`, `git diff` lists the files whose working-tree copy differs from the index; `-z` keeps unusual names unquoted.
     let mut arguments = vec![
         "diff",
@@ -986,6 +1006,10 @@ pub(crate) mod nested_patch_root {
         }
         patch.lines_by_file = rebased_lines;
         patch.whole_files = rebased_whole;
+        patch.introduced_files = std::mem::take(&mut patch.introduced_files)
+            .iter()
+            .filter_map(|rel| map_relative_to_project(chosen_base, project_root, rel))
+            .collect();
     }
 
     /// Map one relative path `rel` rooted at `chosen_base` onto a normalised path relative to `project_root`.
