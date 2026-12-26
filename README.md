@@ -76,6 +76,13 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 # Gate on warning and error findings.
 ./.cargo-tools/bin/gruff-rs analyse . --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | ./.cargo-tools/bin/gruff-rs analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+# --diff-git-unsafe lets gruff-rs run Git here, so use it only in a repository you trust.
+./.cargo-tools/bin/gruff-rs hook --diff-git-unsafe --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 ./.cargo-tools/bin/gruff-rs analyse . --format sarif --fail-on none > gruff-rs.sarif
 
