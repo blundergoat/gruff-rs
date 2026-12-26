@@ -682,31 +682,29 @@ fn collect_report_inputs(
     let lint_scopes = &scan.lint_scopes_by_file;
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
     // This keeps explicit exclusions ahead of baseline states and out of newly generated baselines (`baseline.v3.json`).
-    let (mut findings, summaries, suppressed_findings) =
+    let (findings, summaries, suppressed_findings) =
         apply_all_suppressions(scan.findings, config, project_root, lint_scopes);
     let all_findings = findings.clone();
-    let excluded_identities = baseline::excluded_baseline_identities(&suppressed_findings);
-    let (baseline_report, per_rule_deltas, all_findings_summary) = resolve_run_baseline(
-        project_root,
-        options,
-        &mut findings,
-        &scan.function_blocks_by_file,
-        &excluded_identities,
-        &mut diagnostics,
-        whole_project,
-    )?;
-    let inputs = ReportInputs {
+    let mut inputs = ReportInputs {
         discovery,
         diagnostics,
-        findings,
-        baseline_report,
-        suppressions: report_suppressions(summaries, suppressed_findings),
-        per_rule_deltas,
-        suppressed_count: None,
-        all_findings_summary: Some(all_findings_summary),
         all_findings,
+        findings,
+        baseline_report: None,
+        suppressions: report_suppressions(summaries, suppressed_findings),
+        per_rule_deltas: None,
+        suppressed_count: None,
+        all_findings_summary: None,
         machine_diff: machine_diff_context(options, diff_filter),
     };
+    resolve_run_baseline(
+        project_root,
+        options,
+        config,
+        &mut inputs,
+        &scan.function_blocks_by_file,
+        whole_project,
+    )?;
     Ok(apply_changed_region_to_inputs(
         project_root,
         options,
@@ -888,50 +886,52 @@ fn changed_scope_all_summary(
     )
 }
 
-/// What meeting the baseline produced: the report section, per-rule movement, and the pre-baseline summary.
-///
-/// The summary is taken before suppression drops the unchanged findings, so a gate scoped to everything can
-/// still count the debt the user has already accepted.
-type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
-
-/// Meet the baseline for this run and turn every collision it found into a diagnostic the user reads.
-///
-/// Eligible findings with a usable symbol are named by rule, file, symbol and declaration ordinal.
-/// Findings of one rule on one function share an identity; a same-named function gets another ordinal, so one review cannot cover both.
-///
-/// `project_root` and `options` locate the baseline; applying it can drop entries from `findings` and sets `baseline_status` on the rest.
-/// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
-/// `diagnostics` gains one `baseline-collision` entry per collision.
-/// Set `whole_project` for a full scan. Missing findings count as resolved only when diagnostics also confirm that the source checks completed.
-/// A failure in `diagnostics` stops a generated baseline from being written, so the existing file keeps its reviews.
-///
-/// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
-/// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
+/// Apply or save reviews for `inputs`, preserving the pre-baseline summary for gates.
+/// `project_root`, `options` and `config` identify the destination and which rules were active.
+/// `function_blocks_by_file` supplies declaration positions. Only a complete `whole_project` scan can resolve reviews.
+/// Returns unit on success or an error if the baseline cannot be checked, applied or saved.
 fn resolve_run_baseline(
     project_root: &Path,
     options: &AnalysisOptions,
-    findings: &mut Vec<Finding>,
+    config: &Config,
+    inputs: &mut ReportInputs,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
-    excluded_identities: &BTreeMap<String, usize>,
-    diagnostics: &mut Vec<RunDiagnostic>,
     whole_project: bool,
-) -> Result<RunBaseline, String> {
-    // An invalid scan, such as one with a file that does not parse, would replace accepted reviews with partial findings.
+) -> Result<(), String> {
+    let findings = &mut inputs.findings;
+    let diagnostics = &mut inputs.diagnostics;
     if options.generate_baseline.is_some() && diagnostics.iter().any(RunDiagnostic::is_failure) {
-        return Ok((None, None, summarize(findings)));
+        inputs.all_findings_summary = Some(summarize(findings));
+        return Ok(());
     }
+    let check = |document: &BaselineData| {
+        baseline::check_save(
+            project_root,
+            options,
+            config,
+            &inputs.discovery,
+            diagnostics,
+            document,
+        )
+    };
+    let excluded_identities =
+        baseline::excluded_baseline_identities(&inputs.suppressions.suppressed_findings);
     let position = declaration_position_from_blocks(function_blocks_by_file);
     let (resolution, summary) = resolve_baseline(
         project_root,
         options,
         findings,
         &position,
-        excluded_identities,
+        &excluded_identities,
         whole_project && ProjectCoverage::sources_complete(diagnostics),
+        &check,
     )?;
     let (report, deltas, collisions) = baseline::split_baseline_resolution(resolution);
     diagnostics.extend(baseline::collision_diagnostics(&collisions));
-    Ok((report, deltas, summary))
+    inputs.baseline_report = report;
+    inputs.per_rule_deltas = deltas;
+    inputs.all_findings_summary = Some(summary);
+    Ok(())
 }
 
 /// Collect the display path of every analysed source file, Rust or not.

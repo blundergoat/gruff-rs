@@ -4,6 +4,9 @@
 
 ### Changed
 
+- `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
+- A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
+- A bare `--generate-baseline` now writes `gruff-baseline.json` at the project root. To keep saving in the current directory, type `--generate-baseline gruff-baseline.json`.
 - `docs.commented-out-code` reports each unbroken block of disabled code once instead of once per line. A comment that shows code to explain something, such as `// This expands to:`, no longer reports.
 - `concurrency.lock-across-await` no longer reports a lock taken with `.lock().await`, `.read().await` or `.write().await`, because an async-aware lock is made to be held across an await.
 - `dependency.duplicate-locked-version` no longer reports packages that are duplicated only by other duplicated packages, such as the `windows-*` crates below `windows-targets`.

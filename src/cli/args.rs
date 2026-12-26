@@ -73,18 +73,18 @@ pub(crate) struct AnalyseArgs {
     /// Apply a baseline file, defaulting to gruff-baseline.json when no path is provided.
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
     pub(crate) baseline: Option<PathBuf>,
-    /// Write current findings to a baseline file, defaulting to gruff-baseline.json.
+    /// Save reviewed findings to gruff-baseline.json at the project root. A typed path starts in the current directory.
     #[arg(
         long,
         num_args = 0..=1,
-        default_missing_value = DEFAULT_BASELINE,
+        value_name = "PATH",
         conflicts_with_all = ["diff", "diff_base", "diff_patch", "since", "changed_ranges"]
     )]
-    pub(crate) generate_baseline: Option<PathBuf>,
+    pub(crate) generate_baseline: Option<Option<PathBuf>>,
     /// 0.5 baseline whose reviewed findings are carried into --generate-baseline; the original is left untouched.
     #[arg(long, value_name = "PATH", requires = "generate_baseline")]
     pub(crate) migrate_baseline: Option<PathBuf>,
-    /// Overwrite a 0.5 baseline at the default path; without it a generate that would destroy the retreat path is refused.
+    /// Allow dropping unchecked reviews or replacing another tool's or legacy baseline. Changed-line saves remain blocked.
     #[arg(long)]
     pub(crate) force: bool,
     /// Do not apply the default gruff-baseline.json file even when it exists.

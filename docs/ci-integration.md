@@ -86,8 +86,12 @@ Use `--fail-on none` when the job should only publish reports.
 Generate an adoption baseline after reviewing current findings:
 
 ```sh
-./.cargo-tools/bin/gruff-rs analyse src --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse src --generate-baseline
 ```
+
+Refresh the baseline with the same paths and settings used to create it. A file filter, a rule selection, a different config or a deep scan limit can leave old reviews unchecked. If a refresh would lose any of them, it exits `2` without changing the file. Use `--force` only after reviewing what will be discarded. Keep changed-line checks separate from baseline generation.
+
+A successful save exits `0` when it accepts every finding. Check the receipt for sensitive findings and symbols containing `#`. They remain subject to the gate. Use `--baseline gruff-rs-baseline.json` to load a file saved with `--generate-baseline gruff-rs-baseline.json` when several Gruff tools share a folder.
 
 Future scans auto-apply `gruff-baseline.json` when present. Use
 `--no-baseline` to audit the full unsuppressed result.

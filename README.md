@@ -80,7 +80,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 ./.cargo-tools/bin/gruff-rs analyse . --format sarif --fail-on none > gruff-rs.sarif
 
 # Generate a fresh-start baseline.
-./.cargo-tools/bin/gruff-rs analyse . --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse . --generate-baseline
 ```
 
 ## Commands
@@ -100,7 +100,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Output Formats
 
@@ -291,12 +291,16 @@ Custom rules are intentionally regex-only; AST patterns, plugins, scripts, exter
 Baselines suppress reviewed findings by a line-free identity and a reviewed count. The identity hashes the tool language, rule ID, project-relative path, and the finding's subject; neither the fingerprint nor the line number enters it, so adding code above a reviewed finding doesn't bring it back. An occurrence beyond the reviewed count reports as new:
 
 ```bash
-./.cargo-tools/bin/gruff-rs analyse src --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse src --generate-baseline
 ./.cargo-tools/bin/gruff-rs analyse src --baseline --fail-on warning
 ./.cargo-tools/bin/gruff-rs analyse src --no-baseline --fail-on none
 ```
 
-Save a baseline from a full run. `--generate-baseline` exits with code `2` with any changed-line option, and leaves the existing file unchanged when the scan fails or another Gruff tool wrote it. Pass `--force` to replace another tool's file.
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-rs-baseline.json` and load with `--baseline gruff-rs-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 

@@ -35,10 +35,11 @@ pub(crate) struct AnalysisOptions {
     pub(crate) diff: Option<DiffSelection>,
     pub(crate) history_file: Option<PathBuf>,
     pub(crate) baseline: Option<PathBuf>,
+    /// An empty path requests the project default until command setup resolves it.
     pub(crate) generate_baseline: Option<PathBuf>,
     /// 0.5 baseline whose reviews are carried into `generate_baseline`, leaving the original untouched.
     pub(crate) migrate_baseline: Option<PathBuf>,
-    /// Overwrite a 0.5 baseline at the shared default path instead of refusing, which is what --force means.
+    /// Allow replacing unchecked reviews and overwriting a legacy or foreign default.
     pub(crate) force_baseline_overwrite: bool,
     pub(crate) no_baseline: bool,
     /// What runs: the rules and pillars the user narrowed execution to, so the score moves with them.

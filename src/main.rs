@@ -225,6 +225,7 @@ fn run_analyse_command(args: AnalyseArgs, writer: OutputWriter) -> ExitCode {
     let fail_on_new = args.fail_on_new;
     let min_confidence = args.min_confidence;
     let deep_scan_budget = args.deep_scan_budget.clone();
+    let typed_destination = args.generate_baseline.clone().flatten();
     let requested_options =
         options_from_analyse(args, cli_fail_on.unwrap_or(FailThreshold::Advisory));
     let (project_root, mut options, config) = match analyse_setup(
@@ -252,7 +253,12 @@ fn run_analyse_command(args: AnalyseArgs, writer: OutputWriter) -> ExitCode {
         }
     };
     let started = Instant::now();
-    match run_analysis_in_project(&project_root, &options, &config) {
+    let result = run_analysis_in_project(&project_root, &options, &config);
+    // Receipts use the caller's spelling so the reload command works from the same directory.
+    if typed_destination.is_some() {
+        options.generate_baseline = typed_destination;
+    }
+    match result {
         Ok(mut report) => emit_analyse_report(
             &mut report,
             &options,
@@ -369,6 +375,47 @@ fn emit_failed_run_report(
     ExitCode::from(2)
 }
 
+/// Show the reviewed occurrence count and identify unsaved findings without repeating their messages.
+/// `report` keeps the full structured findings. `options` supplies the original CLI spelling of the destination.
+/// Returns the text receipt only for an ordinary successful save.
+fn save_receipt(report: &AnalysisReport, options: &AnalysisOptions) -> Option<String> {
+    let baseline = report.baseline.as_ref()?;
+    if !matches!(options.format, OutputFormat::Text) || baseline.source != "generated" {
+        return None;
+    }
+    let path = options.generate_baseline.as_ref()?.display();
+    let remaining: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.baseline_identity.is_none())
+        .collect();
+    let accepted = report.findings.len() - remaining.len();
+    let sensitive = baseline.sensitive_counted;
+    let separator = remaining.len() - sensitive;
+    let mut message = format!("Baseline saved to {path} ({accepted} accepted, {sensitive} sensitive, {separator} with #).\n");
+    if baseline.path != DEFAULT_BASELINE {
+        let path = path.to_string();
+        let argument = if path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
+        {
+            path
+        } else {
+            format!("'{}'", path.replace('\'', "'\\''"))
+        };
+        message.push_str(&format!("Load this file with --baseline {argument}.\n"));
+    }
+    for finding in remaining {
+        message.push_str(&format!(
+            "{} {} {}\n",
+            render::severity_label(finding.severity),
+            finding.rule_id,
+            finding.file_path
+        ));
+    }
+    Some(message)
+}
+
 /// Score the run, decide its exit code, then narrow what the report shows and render it.
 ///
 /// The order matters: the score and the exit code are decided by what actually ran, and only then does the
@@ -396,8 +443,10 @@ fn emit_analyse_report(
         min_confidence,
     );
     report.machine_context.exit_code = outcome.numeric_code();
-    apply_display_selectors(report, &options.display, config.display_floor);
-    let rendered = render_report_with_scope(report, scope, options.format, duration_ms);
+    let rendered = save_receipt(report, options).unwrap_or_else(|| {
+        apply_display_selectors(report, &options.display, config.display_floor);
+        render_report_with_scope(report, scope, options.format, duration_ms)
+    });
     writer.emit(outcome, &rendered);
     outcome.exit_code()
 }
@@ -414,6 +463,14 @@ fn analyse_run_config(
 ) -> Result<Config, String> {
     if fail_on_new {
         apply_fail_on_new(&mut config);
+    }
+    if options.generate_baseline.is_some()
+        && config
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.scope == GateScope::New)
+    {
+        return Err("gate.scope: new and --fail-on-new require an applied baseline. Run --generate-baseline separately.".to_string());
     }
     options.display = options.display.validated(&config)?;
     config.with_execution_selectors(&options.execution)
@@ -509,7 +566,7 @@ fn options_from_analyse(args: AnalyseArgs, fail_on: FailThreshold) -> AnalysisOp
         diff,
         history_file: args.history_file,
         baseline: args.baseline,
-        generate_baseline: args.generate_baseline,
+        generate_baseline: args.generate_baseline.map(Option::unwrap_or_default),
         migrate_baseline: args.migrate_baseline,
         force_baseline_overwrite: args.force,
         no_baseline: args.no_baseline,

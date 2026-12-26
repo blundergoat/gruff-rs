@@ -85,3 +85,71 @@ fn another_tools_baseline_needs_force() {
     assert!(forced.status.success(), "{forced:?}");
     assert_ne!(baseline(root), foreign);
 }
+
+/// An omitted value uses the project root. Even that same name typed explicitly belongs to the caller.
+#[test]
+fn generation_names_the_saved_file_and_honours_its_origin() {
+    let project = tempdir().expect("project");
+    let root = project.path();
+    let src = root.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::write(src.join("lib.rs"), "pub fn probe() {}\n").unwrap();
+    let saved = analyse(&src, ". --fail-on advisory --generate-baseline");
+    assert!(saved.status.success(), "{saved:?}");
+    let message = String::from_utf8_lossy(&saved.stdout);
+    assert!(
+        message.starts_with("Baseline saved to gruff-baseline.json ("),
+        "{message}"
+    );
+    assert!(message.contains("accepted, 0 sensitive, 0 with #)"));
+    assert!(!message.contains("--baseline "));
+    assert!(!src.join("gruff-baseline.json").exists());
+    assert!(!baseline(root).is_empty());
+    assert!(analyse(&src, ". --fail-on advisory").status.success());
+
+    let typed = analyse(&src, ". --generate-baseline gruff-baseline.json");
+    assert!(typed.status.success(), "{typed:?}");
+    assert!(!baseline(&src).is_empty());
+    assert!(String::from_utf8_lossy(&typed.stdout).contains("--baseline gruff-baseline.json"));
+    assert!(
+        analyse(&src, ". --baseline gruff-baseline.json --fail-on advisory")
+            .status
+            .success()
+    );
+}
+
+/// A narrower save must preserve the bytes until the user chooses to retire omitted reviews.
+#[test]
+fn narrower_generation_requires_force_only_when_reviews_are_lost() {
+    let project = tempdir().expect("project");
+    let root = project.path();
+    for file in ["one.rs", "two.rs"] {
+        fs::write(root.join(file), "pub fn probe() { panic!(\"probe\"); }\n").unwrap();
+    }
+    assert!(analyse(root, ". --generate-baseline").status.success());
+    let original = baseline(root);
+    fs::write(
+        root.join("legacy.json"),
+        r#"{"schemaVersion":"gruff.baseline.v1","entries":[]}"#,
+    )
+    .unwrap();
+    let migrated = analyse(
+        root,
+        "one.rs --generate-baseline --migrate-baseline legacy.json",
+    );
+    assert_eq!(migrated.status.code(), Some(2), "{migrated:?}");
+    assert!(String::from_utf8_lossy(&migrated.stderr).contains("--force"));
+    assert_eq!(original, baseline(root));
+    let invalid = analyse(root, "one.rs --generate-baseline --force --fail-on-new");
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(original, baseline(root));
+    let refused = analyse(root, "one.rs --generate-baseline");
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("unchecked"));
+    assert_eq!(original, baseline(root));
+    assert!(analyse(root, "one.rs --force --generate-baseline")
+        .status
+        .success());
+    assert!(analyse(root, "one.rs --generate-baseline").status.success());
+}
