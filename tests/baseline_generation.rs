@@ -52,7 +52,59 @@ fn changed_line_runs_cannot_replace_a_baseline() {
     }
 }
 
-/// A reviewed file that stops parsing makes the scan invalid, so its accepted findings must stay in the baseline.
+/// A looser threshold cannot prove a review resolved when the comparison skipped deep analysis.
+#[test]
+fn a_bounded_project_comparison_preserves_a_review_hidden_by_an_override() {
+    let project = tempdir().expect("project");
+    let root = project.path();
+    let config =
+        "schemaVersion: gruff-rs.config.v1\nrules:\n  complexity.cognitive:\n    threshold: 5\n    severity: warning\n";
+    fs::write(root.join(".gruff-rs.yaml"), config).unwrap();
+    fs::write(
+        root.join("loose.yaml"),
+        config.replace("threshold: 5", "threshold: 200"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("lib.rs"),
+        include_str!("fixtures/rules/complexity_naming_positive.rs"),
+    )
+    .unwrap();
+    let save = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gruff-rs"))
+            .current_dir(root)
+            .args([
+                "analyse",
+                ".",
+                "--include-rule",
+                "complexity.cognitive",
+                "--generate-baseline",
+                "--fail-on",
+                "none",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let saved = save(&[]);
+    assert!(saved.status.success(), "{saved:?}");
+    assert!(
+        String::from_utf8_lossy(&saved.stdout).contains("1 accepted"),
+        "{saved:?}"
+    );
+    let reviewed = baseline(root);
+    fs::write(
+        root.join(".gruff-rs.yaml"),
+        format!("{config}deepScanBudget:\n  enabled: true\n  maxLines: 1\n  maxBytes: 99\n"),
+    )
+    .unwrap();
+    let refused = save(&["--config", "loose.yaml"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--force"));
+    assert_eq!(baseline(root), reviewed);
+}
+
+/// Invalid syntax in a reviewed file prevents the entire baseline replacement.
 #[test]
 fn an_invalid_scan_leaves_the_baseline_unchanged() {
     let project = tempdir().expect("project");
@@ -95,6 +147,20 @@ fn generation_names_the_saved_file_and_honours_its_origin() {
     fs::create_dir(&src).unwrap();
     fs::create_dir(root.join(".git")).unwrap();
     fs::write(src.join("lib.rs"), "pub fn probe() {}\n").unwrap();
+    fs::write(src.join("settings.yaml"), "workers: 2\n").unwrap();
+    for args in [
+        "--generate-baseline settings.yaml",
+        "settings.yaml --generate-baseline",
+    ] {
+        let saved = analyse(&src, &format!("--force --fail-on none {args}"));
+        assert!(saved.status.success(), "{saved:?}");
+        assert_eq!(
+            fs::read_to_string(src.join("settings.yaml")).unwrap(),
+            "workers: 2\n"
+        );
+        assert!(!src.join("gruff-baseline.json").exists());
+        assert!(!baseline(root).is_empty());
+    }
     let saved = analyse(&src, ". --fail-on advisory --generate-baseline");
     assert!(saved.status.success(), "{saved:?}");
     let message = String::from_utf8_lossy(&saved.stdout);

@@ -77,6 +77,7 @@ pub(crate) struct AnalyseArgs {
     #[arg(
         long,
         num_args = 0..=1,
+        require_equals = true,
         value_name = "PATH",
         conflicts_with_all = ["diff", "diff_base", "diff_patch", "since", "changed_ranges"]
     )]
@@ -429,7 +430,9 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let cli = <Self as clap::Parser>::try_parse_from(itr)?;
+        let cli = <Self as clap::Parser>::try_parse_from(bind_baseline_destinations(
+            itr.into_iter().map(Into::into),
+        ))?;
         if let Commands::Hook(args) = &cli.command {
             // A Git ref can supply the comparison base for explicit ranges. A patch on stdin would supply a second set of changed lines.
             if args.changed_ranges.is_some() && args.diff.as_deref() == Some("-") {
@@ -464,4 +467,36 @@ impl Cli {
         }
         Ok(cli)
     }
+}
+
+/// Join each separate baseline destination in `args` to its flag. Clap then leaves scan inputs positional
+/// and uses the project-root default when the flag has no value. Returns the normalized CLI tokens.
+fn bind_baseline_destinations(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = args.peekable();
+    let mut normalized = Vec::new();
+    while let Some(mut arg) = args.next() {
+        if arg == "--" {
+            normalized.push(arg);
+            normalized.extend(args);
+            break;
+        }
+        if arg == "--generate-baseline" {
+            if let Some(name) = args.next_if(|next| {
+                let path = Path::new(next);
+                let json = path
+                    .extension()
+                    .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"json"));
+                !next.as_encoded_bytes().starts_with(b"-")
+                    && !path.is_dir()
+                    && (json || !crate::discovery::is_scannable_source(path))
+            }) {
+                arg.push("=");
+                arg.push(name);
+            }
+        }
+        normalized.push(arg);
+    }
+    normalized
 }

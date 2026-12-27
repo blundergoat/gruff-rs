@@ -14,10 +14,28 @@ const MAX_WRAPPED_LEVELS: usize = 8;
 pub(crate) struct ModuleDeclaration {
     /// Display path of the file that holds the declaration.
     parent: String,
-    /// Display path of a file the declaration can load. The file may not exist.
-    child: String,
+    /// How the source names the child; a computed include has no proven path.
+    target: ModuleTarget,
+    /// Child path when the parent itself was loaded with a path attribute.
+    beside_owner: Option<String>,
     /// True when the declaration itself compiles only for tests.
     is_test_only: bool,
+}
+
+enum ModuleTarget {
+    Ordinary(String),
+    PathAttribute(String),
+    ComputedInclude,
+}
+
+impl ModuleTarget {
+    /// Returns the display path when the source names it literally.
+    fn path(&self) -> Option<&str> {
+        match self {
+            Self::Ordinary(path) | Self::PathAttribute(path) => Some(path),
+            Self::ComputedInclude => None,
+        }
+    }
 }
 
 /// Cargo entry points and paths where both default module files exist. Neither can inherit a test exemption.
@@ -184,30 +202,97 @@ pub(crate) fn module_declarations(
     let (directory, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
     // Crate roots, including named binaries, load children beside the root file.
     let child_directory = if name == "mod.rs" || layout.is_root(&path) {
-        directory.to_string()
+        directory
     } else {
-        join_path(directory, name.trim_end_matches(".rs"))
+        path.strip_suffix(".rs").unwrap_or(&path)
     };
-    let is_test_only = has_cfg_test_attr(&ast.attrs);
-    let mut loaded = Vec::new();
-    if is_test_only {
-        loaded.push((path.clone(), true));
-    }
     let scope = ModuleScope {
         source: directory,
         attributes: directory,
-        children: &child_directory,
-        test_only: is_test_only,
+        children: child_directory,
+        test_only: has_cfg_test_attr(&ast.attrs),
     };
-    collect_loaded_files(&ast.items, scope, MAX_WRAPPED_LEVELS, &mut loaded);
-    loaded
+    let beside_scope = ModuleScope {
+        children: directory,
+        ..scope
+    };
+    let mut beside = (child_directory != directory)
+        .then(|| loaded_targets(&ast.items, beside_scope))
         .into_iter()
-        .map(|(child, is_test_only)| ModuleDeclaration {
+        .flatten();
+    let mut declarations: Vec<_> = loaded_targets(&ast.items, scope)
+        .into_iter()
+        .map(|(target, is_test_only)| ModuleDeclaration {
             parent: path.clone(),
-            child,
+            beside_owner: beside.next().and_then(|(other, _)| {
+                other
+                    .path()
+                    .filter(|child| Some(*child) != target.path())
+                    .map(str::to_owned)
+            }),
+            target,
             is_test_only,
         })
-        .collect()
+        .collect();
+    if scope.test_only {
+        declarations.push(ModuleDeclaration {
+            parent: path.clone(),
+            target: ModuleTarget::Ordinary(path),
+            beside_owner: None,
+            is_test_only: true,
+        });
+    }
+    declarations
+}
+
+/// Returns the module targets and their test gates in source order for the given `items` and `scope`.
+fn loaded_targets(items: &[Item], scope: ModuleScope<'_>) -> Vec<(ModuleTarget, bool)> {
+    let mut targets = Vec::new();
+    collect_loaded_files(items, scope, MAX_WRAPPED_LEVELS, &mut targets);
+    targets
+}
+
+/// Files that can be loaded beside a path attribute or under the ordinary module directory.
+struct OwnerPaths<'a> {
+    by_path: BTreeSet<&'a str>,
+    ordinary: BTreeSet<&'a str>,
+}
+
+impl<'a> OwnerPaths<'a> {
+    /// Returns the possible ways the `declarations` can load each parent file.
+    fn from_declarations(declarations: &'a [ModuleDeclaration]) -> Self {
+        let mut by_path = BTreeSet::new();
+        let mut ordinary = BTreeSet::new();
+        for declaration in declarations {
+            let owners = match &declaration.target {
+                ModuleTarget::PathAttribute(_) => &mut by_path,
+                ModuleTarget::Ordinary(path) if path != &declaration.parent => &mut ordinary,
+                _ => continue,
+            };
+            owners.extend(declaration.target.path());
+            owners.extend(declaration.beside_owner.as_deref());
+        }
+        Self { by_path, ordinary }
+    }
+
+    /// Returns each child that the `declaration` can load, including ordinary children of a root in `layout`.
+    fn children(
+        &self,
+        declaration: &'a ModuleDeclaration,
+        layout: &ModuleLayout,
+    ) -> [Option<&'a str>; 2] {
+        let parent = declaration.parent.as_str();
+        let primary = declaration.target.path();
+        if let Some(beside) = declaration
+            .beside_owner
+            .as_deref()
+            .filter(|_| self.by_path.contains(parent))
+        {
+            let ordinary = self.ordinary.contains(parent) || layout.is_root(parent);
+            return [primary.filter(|_| ordinary), Some(beside)];
+        }
+        [primary, None]
+    }
 }
 
 /// Find the files that no production build compiles.
@@ -223,17 +308,40 @@ pub(crate) fn test_only_files(
     let mut loads: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut unproved: BTreeMap<&str, usize> = BTreeMap::new();
     let mut proved: Vec<&str> = Vec::new();
+    let owners = OwnerPaths::from_declarations(declarations);
     for declaration in declarations {
-        let (parent, child) = (declaration.parent.as_str(), declaration.child.as_str());
-        let count = unproved.entry(child).or_default();
-        if !declaration.is_test_only {
-            *count += 1;
-            loads.entry(parent).or_default().push(child);
-        } else if parent == child {
-            // A gate inside the file holds whoever loads it.
-            proved.push(child);
+        let parent = declaration.parent.as_str();
+        for child in owners.children(declaration, layout).into_iter().flatten() {
+            let count = unproved.entry(child).or_default();
+            if !declaration.is_test_only {
+                *count += 1;
+                loads.entry(parent).or_default().push(child);
+            } else if parent == child {
+                // A gate inside the file holds whoever loads it.
+                proved.push(child);
+            }
         }
     }
+    let file_gates: BTreeSet<_> = proved.iter().map(|path| (*path).to_owned()).collect();
+    let test_only = inherit_test_gates(layout, loads, unproved, proved);
+    if declarations.iter().any(|declaration| {
+        matches!(declaration.target, ModuleTarget::ComputedInclude)
+            && !declaration.is_test_only
+            && !test_only.contains(&declaration.parent)
+    }) {
+        return file_gates;
+    }
+    test_only
+}
+
+/// Returns all files reachable only through test gates in the module `layout`.
+/// Starting from `proved`, each parent frees its `loads` until their count of `unproved` owners reaches zero.
+fn inherit_test_gates<'a>(
+    layout: &ModuleLayout,
+    mut loads: BTreeMap<&'a str, Vec<&'a str>>,
+    mut unproved: BTreeMap<&'a str, usize>,
+    mut proved: Vec<&'a str>,
+) -> BTreeSet<String> {
     let is_free = |child: &str, count: usize| count == 0 && layout.can_inherit(child);
     proved.extend(
         unproved
@@ -274,7 +382,7 @@ fn collect_loaded_files(
     items: &[Item],
     scope: ModuleScope<'_>,
     levels: usize,
-    loaded: &mut Vec<(String, bool)>,
+    loaded: &mut Vec<(ModuleTarget, bool)>,
 ) {
     for item in items {
         match item {
@@ -282,9 +390,7 @@ fn collect_loaded_files(
             Item::Macro(call) => {
                 let test_only = scope.test_only || has_cfg_test_attr(&call.attrs);
                 if call.mac.path.is_ident("include") {
-                    if let Ok(path) = call.mac.parse_body::<syn::LitStr>() {
-                        loaded.push((join_path(scope.source, &path.value()), test_only));
-                    }
+                    record_include(&call.mac, scope.source, test_only, loaded);
                 } else if levels > 0 {
                     collect_loaded_files(
                         &wrapped_items(call.mac.tokens.clone(), levels - 1),
@@ -294,9 +400,77 @@ fn collect_loaded_files(
                     );
                 }
             }
-            _ => {}
+            _ => {
+                use syn::visit::Visit;
+                let mut nested = BlockModules {
+                    scope,
+                    levels,
+                    loaded,
+                };
+                nested.visit_item(item);
+            }
         }
     }
+}
+
+/// Blocks can declare a module or include a source file without making it a top-level item.
+struct BlockModules<'a, 'b> {
+    scope: ModuleScope<'a>,
+    levels: usize,
+    loaded: &'b mut Vec<(ModuleTarget, bool)>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for BlockModules<'_, '_> {
+    /// Record a block-local module using the containing source's directories. Returns unit.
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        collect_module(module, self.scope, self.levels, self.loaded);
+    }
+
+    /// Walk the function body under its own conditional compilation gate. Returns unit.
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        let previous = self.scope.test_only;
+        self.scope.test_only |= has_cfg_test_attr(&function.attrs);
+        self.visit_block(&function.block);
+        self.scope.test_only = previous;
+    }
+
+    /// Associated items inherit the compilation gate of the enclosing impl `item`. Returns unit.
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let previous = self.scope.test_only;
+        self.scope.test_only |= has_cfg_test_attr(&item.attrs);
+        syn::visit::visit_item_impl(self, item);
+        self.scope.test_only = previous;
+    }
+
+    /// The method may be test-only even when its impl is compiled in production. Returns unit.
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        let previous = self.scope.test_only;
+        self.scope.test_only |= has_cfg_test_attr(&method.attrs);
+        self.visit_block(&method.block);
+        self.scope.test_only = previous;
+    }
+
+    /// Record an include macro call inside an expression or statement. Returns unit.
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        if call.path.is_ident("include") {
+            record_include(call, self.scope.source, self.scope.test_only, self.loaded);
+        }
+    }
+}
+
+/// Append an include call to the loaded targets, resolving literals against the source directory and retaining its test_only gate. Returns unit.
+fn record_include(
+    call: &syn::Macro,
+    directory: &str,
+    test_only: bool,
+    loaded: &mut Vec<(ModuleTarget, bool)>,
+) {
+    let target = call
+        .parse_body::<syn::LitStr>()
+        .map_or(ModuleTarget::ComputedInclude, |path| {
+            ModuleTarget::Ordinary(join_path(directory, &path.value()))
+        });
+    loaded.push((target, test_only));
 }
 
 /// Record the paths of `module` in `loaded`, relative to its enclosing `scope`.
@@ -305,7 +479,7 @@ fn collect_module(
     module: &syn::ItemMod,
     scope: ModuleScope<'_>,
     levels: usize,
-    loaded: &mut Vec<(String, bool)>,
+    loaded: &mut Vec<(ModuleTarget, bool)>,
 ) {
     let test_only = scope.test_only || has_cfg_test_attr(&module.attrs);
     let name = module.ident.to_string();
@@ -325,11 +499,21 @@ fn collect_module(
         .attrs
         .iter()
         .flat_map(|attr| path_overrides(&attr.meta));
-    loaded.extend(overrides.map(|path| (join_path(scope.attributes, &path), test_only)));
+    loaded.extend(overrides.map(|path| {
+        (
+            ModuleTarget::PathAttribute(join_path(scope.attributes, &path)),
+            test_only,
+        )
+    }));
     // A conditional override leaves the default location in use when its condition is false.
     if !module.attrs.iter().any(|attr| attr.path().is_ident("path")) {
         let defaults = [format!("{name}.rs"), format!("{name}/mod.rs")];
-        loaded.extend(defaults.map(|path| (join_path(scope.children, &path), test_only)));
+        loaded.extend(defaults.map(|path| {
+            (
+                ModuleTarget::Ordinary(join_path(scope.children, &path)),
+                test_only,
+            )
+        }));
     }
 }
 

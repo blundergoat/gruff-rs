@@ -93,6 +93,12 @@ fn checked_too_early(mut words: std::vec::IntoIter<u32>, mut name: Option<u32>) 
 }
 
 fn checked_across_threads(owner: &std::sync::Weak<u32>, slot: &Mutex<Option<u32>>) {
+    if lookup().is_some() {
+        lookup().unwrap(); // reported
+    }
+    if owner.lookup().is_some() {
+        owner.lookup().unwrap(); // reported
+    }
     if owner.upgrade().is_some() {
         owner.upgrade().unwrap(); // reported
     }
@@ -710,6 +716,27 @@ async fn on_a_thread_pool(pool: &Pool, path: &Path) {
 }
 async fn called_on_the_spot(paths: &[PathBuf]) { // reported
     paths.iter().for_each(|path| drop(fs::remove_file(path)));
+}
+async fn leaves_an_iterator_lazy(paths: &[PathBuf]) {
+    let _pending = paths.iter().map(|path| fs::read(path));
+}
+async fn consumes_an_iterator(paths: &[PathBuf]) { // reported
+    let _contents: Vec<_> = paths.iter().map(|path| fs::read(path)).collect();
+}
+async fn maps_an_option(path: Option<PathBuf>) { // reported
+    let _contents = path.map(|path| fs::read(path));
+}
+async fn collects_a_named_iterator(paths: &[PathBuf]) { // reported
+    let pending = paths.iter().map(|path| fs::read(path));
+    let _contents: Vec<_> = pending.collect();
+}
+async fn drops_the_named_iterator(paths: &[PathBuf]) {
+    let pending = paths.iter().map(|path| fs::read(path));
+    let pending = paths.iter();
+    let _contents: Vec<_> = pending.collect();
+}
+async fn maps_a_borrowed_option(path: Option<PathBuf>) { // reported
+    let _contents = path.as_ref().map(|path| fs::read(path));
 }
 async fn handed_over_by_name(path: PathBuf) {
     fn load(path: &Path) -> Option<File> {

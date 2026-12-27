@@ -563,10 +563,9 @@ fn unselected_owner_declarations(
         let text = crate::module_ownership::read_context_source(file, &config.deep_scan_budget)?;
         // A distant file can still load the helper through #[path] or include!. Skip parsing unrelated sources.
         let path = Path::new(&file.display_path);
-        let ordinary_owner = path.parent().is_some_and(|dir| folders.contains(dir))
-            && (path.ends_with("mod.rs")
-                || layout.is_root(&file.display_path)
-                || folders.contains(path.with_extension("").as_path()));
+        // A file loaded via #[path] resolves its own mod declarations beside itself.
+        let ordinary_owner =
+            text.contains("mod") && path.parent().is_some_and(|dir| folders.contains(dir));
         if !ordinary_owner
             && !text.contains("include")
             && !(text.contains("mod") && text.contains("path"))

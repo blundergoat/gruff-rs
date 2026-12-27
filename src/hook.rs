@@ -4,7 +4,7 @@
 //! The result reports findings and diagnostics with the exit status that tells the caller whether to continue.
 
 use super::*;
-use crate::changed_region::{git_base_tree_paths, git_output, git_output_bytes_with_stdin};
+use crate::changed_region::{git_base_tree_paths, git_cat_file_batch, git_output};
 use crate::cli::HookArgs;
 
 pub(crate) const HOOK_CONTRACT_VERSION: &str = "gruff.hook.v2";
@@ -688,48 +688,40 @@ fn export_git_base_tree(
     // Ask Git for NUL-separated paths so a file such as `café.rs` reaches the comparison by its real name.
     // Git's display quoting can otherwise turn it into a name the path validator rejects.
     let listed = git_base_tree_paths(project_root, base_ref, options)?;
-    let base_paths = listed.iter().map(String::as_str).collect::<Vec<_>>();
-    let blobs = git_cat_file_batch(project_root, base_ref, &base_paths)?;
-    let mut parser = CatFileBatchParser::new(&blobs);
     let linked = crate::changed_region::linked_operands(project_root, &options.paths);
+    let base_paths: Vec<_> = listed
+        .iter()
+        .filter(|path| !linked.iter().any(|(name, _)| name == *path))
+        .map(String::as_str)
+        .collect();
+    let blobs = git_cat_file_batch(project_root, base_ref, &base_paths, false)?;
+    let mut parser = CatFileBatchParser::new(&blobs);
     for path in base_paths {
         let safe = safe_git_tree_path(path)?;
         let content = parser.next_blob(path)?;
         write_base_tree_blob(output_root, &safe, content)?;
-        // The live scan reports a linked file under the name the caller typed, so its earlier version needs that name too.
-        for (name, _) in linked.iter().filter(|(_, target)| *target == safe) {
-            write_base_tree_blob(output_root, Path::new(name), content)?;
+    }
+    parser.finish()?;
+    for (name, target) in linked {
+        if !project_root.join(&name).is_file() {
+            continue;
+        }
+        let bytes = git_cat_file_batch(project_root, base_ref, &[&name], true)?;
+        let alias = safe_git_tree_path(&name)?;
+        if bytes == format!("{base_ref}:./{name} missing\0").as_bytes() {
+            // An untracked convenience link can name existing source. A newly tracked link has no previous findings.
+            let previous = output_root.join(target);
+            if previous.is_file() && !crate::changed_region::git_tracks_file(project_root, &name)? {
+                let content = fs::read(previous).map_err(|error| error.to_string())?;
+                write_base_tree_blob(output_root, &alias, &content)?;
+            }
+        } else {
+            let mut historical = CatFileBatchParser::new(&bytes);
+            write_base_tree_blob(output_root, &alias, historical.next_blob(&name)?)?;
+            historical.finish()?;
         }
     }
-    parser.finish()
-}
-
-/// Read the content of every listed base-tree path in one `git cat-file --batch -Z` call.
-///
-/// `project_root` is the repository git runs in, and each of `base_paths` is queried at `base_ref` as a NUL-terminated `ref:./path` query.
-/// The `./` keeps each path relative to the current folder, so a nested member crate resolves its own files.
-/// Returns the raw batch output, one header and content per query in order, or Err when the git command fails.
-fn git_cat_file_batch(
-    project_root: &Path,
-    base_ref: &str,
-    base_paths: &[&str],
-) -> Result<Vec<u8>, String> {
-    let mut queries = Vec::new();
-    for path in base_paths {
-        queries.extend_from_slice(base_ref.as_bytes());
-        queries.extend_from_slice(b":./");
-        queries.extend_from_slice(path.as_bytes());
-        queries.push(0);
-    }
-    git_output_bytes_with_stdin(
-        project_root,
-        &[
-            "cat-file".to_string(),
-            "--batch".to_string(),
-            "-Z".to_string(),
-        ],
-        &queries,
-    )
+    Ok(())
 }
 
 /// Write one base-tree blob to its place under the export root, creating parent directories as needed.

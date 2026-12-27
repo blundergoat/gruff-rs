@@ -248,9 +248,17 @@ pub(crate) fn render_config(path: &Path) -> Result<(String, Vec<String>), String
     if let Some(root) = settings.as_object_mut() {
         root.entry("schemaVersion").or_insert(json!(SCHEMA_VERSION));
     }
-    apply_config_value(path, &settings, &mut Config::default())?;
+    let mut config = Config::default();
+    apply_config_value(path, &settings, &mut config)?;
+    let mut defaults = config_defaults();
+    // A positive selection enables the selected rules unless a local toggle explicitly disables one.
+    for rule in &config.selectors.positive {
+        if let Some(fields) = defaults["rules"].get_mut(rule) {
+            fields["enabled"] = json!(true);
+        }
+    }
     let mut removed = Vec::new();
-    remove_defaults(&mut settings, &config_defaults(), "", &mut removed);
+    remove_defaults(&mut settings, &defaults, "", &mut removed);
     // A missing ignore list means no project exclusions, including on upgrade.
     if settings.get("paths").is_none() {
         settings["paths"] = json!({"ignore":[]});

@@ -42,14 +42,10 @@ const CALLS_ON_THE_SPOT: &[&str] = &[
     "all",
     "and_then",
     "any",
-    "filter",
-    "filter_map",
     "find",
     "find_map",
-    "flat_map",
     "fold",
     "for_each",
-    "map",
     "map_err",
     "map_or",
     "map_or_else",
@@ -59,6 +55,34 @@ const CALLS_ON_THE_SPOT: &[&str] = &[
     "try_for_each",
     "unwrap_or_else",
 ];
+
+/// These callbacks can belong to a lazy iterator. Processing the adapter alone does not call them.
+const LAZY_CALLBACKS: &[&str] = &["filter", "filter_map", "flat_map", "map"];
+const ITERATOR_CONSUMERS: &[&str] = &[
+    "all",
+    "any",
+    "collect",
+    "count",
+    "find",
+    "find_map",
+    "fold",
+    "for_each",
+    "last",
+    "next",
+    "nth",
+    "sum",
+    "try_for_each",
+];
+
+#[derive(Default, PartialEq)]
+enum LocalValue {
+    #[default]
+    Other,
+    Command,
+    OptionOrResult,
+    /// The first blocking API in an immutable iterator's deferred callbacks.
+    IteratorCall(usize),
+}
 
 /// Runs the lock rule on one parsed async function. The blocking-call rule reads a whole file at once instead.
 ///
@@ -132,8 +156,8 @@ pub(crate) fn analyse_async_blocking_calls(
 struct BlockingCallFinder {
     /// The full path behind each imported name, or `None` when it does not come from the standard library.
     imports: ScopedNames<Option<String>>,
-    /// Variables of the current function, and whether each holds a command or the process that it started.
-    variables: ScopedNames<bool>,
+    /// Known commands, eager containers and deferred iterator callbacks in the current scope.
+    variables: ScopedNames<LocalValue>,
     /// Where the body of the async function that is being read starts.
     function: Option<usize>,
     /// True inside a closure or a nested function.
@@ -173,6 +197,15 @@ impl BlockingCallFinder {
             self.function = Some(body.span().byte_range().start);
         }
         self.visit_signature(signature);
+        for argument in &signature.inputs {
+            if let syn::FnArg::Typed(argument) = argument {
+                if option_or_result_type(&argument.ty) {
+                    if let Some(name) = binding_name(&argument.pat) {
+                        self.variables.define(name, LocalValue::OptionOrResult);
+                    }
+                }
+            }
+        }
         self.visit_block(body);
         self.function = outer_function;
         self.variables = outer_variables;
@@ -245,10 +278,9 @@ impl BlockingCallFinder {
                 matches!(call.func.as_ref(), syn::Expr::Path(function)
                     if self.full_path(&function.path) == COMMAND_CONSTRUCTOR)
             }
-            syn::Expr::Path(variable) => variable
-                .path
-                .get_ident()
-                .is_some_and(|name| self.variables.get(&name.to_string()) == Some(&true)),
+            syn::Expr::Path(variable) => variable.path.get_ident().is_some_and(|name| {
+                self.variables.get(&name.to_string()) == Some(&LocalValue::Command)
+            }),
             _ => false,
         }
     }
@@ -305,16 +337,31 @@ impl<'ast> Visit<'ast> for BlockingCallFinder {
         self.runs_elsewhere = was_elsewhere;
     }
 
-    /// Learns whether the variable that `local` declares holds a command. Its value still sees the names from before. Returns unit.
+    /// Read the initializer of `local` before shadowing its names, retaining deferred calls only for immutable iterators. Returns unit.
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        let value = local.init.as_ref();
-        let is_command = value.is_some_and(|value| self.is_command(&value.expr));
-        if let Some(value) = value {
-            self.visit_local_init(value);
+        let expr = local.init.as_ref().map(|init| init.expr.as_ref());
+        let pattern = match &local.pat {
+            syn::Pat::Type(typed) => typed.pat.as_ref(),
+            pat => pat,
+        };
+        let meaning = if expr.is_some_and(|expr| self.is_command(expr)) {
+            Some(LocalValue::Command)
+        } else if matches!(&local.pat, syn::Pat::Type(typed) if option_or_result_type(&typed.ty))
+            || expr.is_some_and(|expr| self.is_eager_container(expr))
+        {
+            Some(LocalValue::OptionOrResult)
+        } else if matches!(pattern, syn::Pat::Ident(name) if name.mutability.is_none()) {
+            expr.and_then(|expr| self.deferred_adapter_call(expr))
+                .map(LocalValue::IteratorCall)
+        } else {
+            None
+        };
+        if let Some(init) = &local.init {
+            self.visit_local_init(init);
         }
         self.visit_pat(&local.pat);
-        if let Some(name) = binding_name(&local.pat).filter(|_| is_command) {
-            self.variables.define(name, true);
+        if let (Some(name), Some(meaning)) = (binding_name(&local.pat), meaning) {
+            self.variables.define(name, meaning);
         }
     }
 
@@ -342,6 +389,7 @@ impl<'ast> Visit<'ast> for BlockingCallFinder {
 
     /// Reads what `repeat` runs over, then its body, where its variables hold. Returns unit.
     fn visit_expr_for_loop(&mut self, repeat: &'ast syn::ExprForLoop) {
+        self.consumed_adapters(&repeat.expr);
         self.visit_expr(&repeat.expr);
         self.in_scope(|this| {
             this.visit_pat(&repeat.pat);
@@ -357,7 +405,8 @@ impl<'ast> Visit<'ast> for BlockingCallFinder {
     /// Notes the variable that `pattern` declares, which hides an import and an earlier command of its name. Returns unit.
     fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
         syn::visit::visit_pat_ident(self, pattern);
-        self.variables.define(pattern.ident.to_string(), false);
+        self.variables
+            .define(pattern.ident.to_string(), LocalValue::Other);
     }
 
     /// Records the function that `call` names, then reads its arguments. Returns unit.
@@ -378,17 +427,16 @@ impl<'ast> Visit<'ast> for BlockingCallFinder {
         if waits && self.is_command(&call.receiver) {
             self.record(COMMAND_CONSTRUCTOR);
         }
-        if !CALLS_ON_THE_SPOT.contains(&method.as_str()) {
+        if ITERATOR_CONSUMERS.contains(&method.as_str()) {
+            self.consumed_adapters(&call.receiver);
+        }
+        let eager =
+            LAZY_CALLBACKS.contains(&method.as_str()) && self.is_eager_container(&call.receiver);
+        if !eager && !CALLS_ON_THE_SPOT.contains(&method.as_str()) {
             return syn::visit::visit_expr_method_call(self, call);
         }
         self.visit_expr(&call.receiver);
-        for argument in &call.args {
-            match argument {
-                syn::Expr::Closure(closure) => self.read_closure(closure, self.runs_elsewhere),
-                syn::Expr::Path(function) => self.record_function(&function.path),
-                other => self.visit_expr(other),
-            }
-        }
+        self.immediate_arguments(call);
     }
 
     /// Looks inside `mac` when its arguments are ordinary expressions, as in `println!`. Returns unit.
@@ -400,6 +448,92 @@ impl<'ast> Visit<'ast> for BlockingCallFinder {
             }
             self.macros -= 1;
         }
+    }
+}
+
+impl BlockingCallFinder {
+    /// Returns whether expr names an Option or Result binding or visibly constructs one.
+    fn is_eager_container(&self, expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::Path(path) => path.path.get_ident().is_some_and(|name| {
+                self.variables.get(&name.to_string()) == Some(&LocalValue::OptionOrResult)
+            }),
+            syn::Expr::Call(call) => {
+                matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.segments.last().is_some_and(|segment| matches!(segment.ident.to_string().as_str(), "Some" | "Ok" | "Err")))
+            }
+            syn::Expr::MethodCall(call)
+                if call.args.is_empty() && (call.method == "as_ref" || call.method == "as_mut") =>
+            {
+                self.is_eager_container(&call.receiver)
+            }
+            _ => false,
+        }
+    }
+
+    /// Walk the callback arguments of a call known to run immediately. Returns unit.
+    fn immediate_arguments(&mut self, call: &syn::ExprMethodCall) {
+        for argument in &call.args {
+            match argument {
+                syn::Expr::Closure(closure) => self.read_closure(closure, self.runs_elsewhere),
+                syn::Expr::Path(function) => self.record_function(&function.path),
+                other => self.visit_expr(other),
+            }
+        }
+    }
+
+    /// Read lazy callbacks only when expr is the receiver of a consumer or the iterable of a for loop. Returns unit.
+    fn consumed_adapters(&mut self, mut expr: &syn::Expr) {
+        while let syn::Expr::MethodCall(adapter) = expr {
+            let method = adapter.method.to_string();
+            if LAZY_CALLBACKS.contains(&method.as_str()) {
+                self.immediate_arguments(adapter);
+            } else if ![
+                "enumerate",
+                "take",
+                "skip",
+                "rev",
+                "fuse",
+                "peekable",
+                "copied",
+                "cloned",
+            ]
+            .contains(&method.as_str())
+            {
+                return;
+            }
+            expr = &adapter.receiver;
+        }
+        if let syn::Expr::Path(path) = expr {
+            let binding = path
+                .path
+                .get_ident()
+                .and_then(|name| self.variables.get(&name.to_string()));
+            if let Some(LocalValue::IteratorCall(index)) = binding {
+                self.record(BLOCKING_CALLS[*index]);
+            }
+        }
+    }
+
+    /// Resolve the lazy callbacks in `expr` in their declaration scope without reporting until the iterator is consumed.
+    /// Returns the blocking API's index, if the initializer contains one.
+    fn deferred_adapter_call(&mut self, expr: &syn::Expr) -> Option<usize> {
+        let function = self.function?;
+        let saved = std::mem::take(&mut self.found);
+        self.consumed_adapters(expr);
+        let deferred = self.found.get(&function).copied();
+        self.found = saved;
+        deferred
+    }
+}
+
+/// Returns whether the declared kind is explicitly Option or Result, including a reference to one.
+fn option_or_result_type(kind: &syn::Type) -> bool {
+    match kind {
+        syn::Type::Reference(reference) => option_or_result_type(&reference.elem),
+        syn::Type::Path(path) => path.path.segments.last().is_some_and(|segment| {
+            matches!(segment.ident.to_string().as_str(), "Option" | "Result")
+        }),
+        _ => false,
     }
 }
 

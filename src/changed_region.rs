@@ -257,6 +257,43 @@ pub(crate) fn git_base_tree_paths(
     Ok(paths)
 }
 
+/// Query the index at `project_root`. Returns whether it contains the exact Git-relative `name`, or a Git error.
+pub(crate) fn git_tracks_file(project_root: &Path, name: &str) -> Result<bool, String> {
+    let args = git_args_with_paths(&["ls-files", "-z"], &[PathBuf::from(name)]);
+    Ok(git_output(project_root, &args)?
+        .split('\0')
+        .any(|tracked| tracked == name))
+}
+
+/// Read the content of every listed base-tree path in one `git cat-file --batch -Z` call.
+///
+/// `project_root` is the repository git runs in, and each of `base_paths` is queried at `base_ref` as a NUL-terminated `ref:./path` query.
+/// The `./` keeps each path relative to the current folder, so a nested member crate resolves its own files.
+/// When `follow_links` is true, Git resolves links inside the historical tree. Returns the batch output or a Git error.
+pub(crate) fn git_cat_file_batch(
+    project_root: &Path,
+    base_ref: &str,
+    base_paths: &[&str],
+    follow_links: bool,
+) -> Result<Vec<u8>, String> {
+    let mut queries = Vec::new();
+    for path in base_paths {
+        queries.extend_from_slice(base_ref.as_bytes());
+        queries.extend_from_slice(b":./");
+        queries.extend_from_slice(path.as_bytes());
+        queries.push(0);
+    }
+    let mut args = vec![
+        "cat-file".to_string(),
+        "--batch".to_string(),
+        "-Z".to_string(),
+    ];
+    if follow_links {
+        args.push("--follow-symlinks".to_string());
+    }
+    git_output_bytes_with_stdin(project_root, &args, &queries)
+}
+
 /// Windows allows 32,767 characters for a whole command. This limit on file names leaves room for Git's own arguments.
 const MAX_GIT_FILE_ARGUMENT_BYTES: usize = 24_000;
 

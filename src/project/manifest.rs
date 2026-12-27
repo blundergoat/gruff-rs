@@ -40,8 +40,19 @@ pub(crate) fn read_repository_owner(project_root: &Path) -> Option<String> {
     let address = [&manifest, workspace]
         .iter()
         .find_map(|table| table.get("package")?.get("repository")?.as_str())?;
-    let (_, path) = address.split_once("://github.com/")?;
-    path.split('/').next().map(str::to_string)
+    let (scheme, location) = address.split_once("://")?;
+    if !matches!(scheme, "https" | "http" | "git" | "ssh") {
+        return None;
+    }
+    let (host, path) = location.split_once('/')?;
+    let (owner, repository) = path.trim_end_matches('/').split_once('/')?;
+    (host
+        .trim_start_matches("git@")
+        .eq_ignore_ascii_case("github.com")
+        && !owner.is_empty()
+        && !repository.is_empty()
+        && !repository.contains('/'))
+    .then(|| owner.to_owned())
 }
 
 /// Read the text of the project's `Cargo.toml`, reporting a failed read as a run diagnostic.

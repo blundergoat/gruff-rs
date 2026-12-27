@@ -31,6 +31,12 @@ pub(crate) fn check_save(
     if !destination.exists() {
         return Ok(());
     }
+    if !destination.is_file() {
+        return Err(format!(
+            "Cannot inspect baseline {}: not a regular file.",
+            path.display()
+        ));
+    }
     let redact = |error: String| {
         error.replace(
             &destination.display().to_string(),
@@ -82,15 +88,21 @@ impl Coverage<'_> {
         }
         let overridden = options.config.is_some() || options.no_config;
         let normal = load_config(self.root, options)?;
-        let usual = if overridden {
+        let (usual, comparison_diagnostics) = if overridden {
             self.normal_counts(options)?
         } else {
-            BTreeMap::new()
+            (BTreeMap::new(), Vec::new())
         };
         let mut unchecked = 0;
         for (entry, left) in decreases {
             let loss = entry.count - left;
-            if self.unchecked(&entry, &normal, overridden, destination) {
+            if self.unchecked(
+                &entry,
+                &normal,
+                overridden,
+                destination,
+                &comparison_diagnostics,
+            ) {
                 unchecked += loss;
             } else if let Some(count) = usual.get(&entry.identity) {
                 // Protect the part of this decrease still reported under project settings and omitted from the replacement.
@@ -102,6 +114,7 @@ impl Coverage<'_> {
 
     /// Check whether the rule and file in `entry` were covered given the loaded `normal` config before selectors.
     /// An `overridden` config cannot retire a file by ignoring it. An external `destination` can contain parent reviews.
+    /// The ordinary scan's `comparison` diagnostics may also identify a skipped rule or file.
     /// Returns true for reviews the current run could not check.
     fn unchecked(
         &self,
@@ -109,6 +122,7 @@ impl Coverage<'_> {
         normal: &Config,
         overridden: bool,
         destination: &Path,
+        comparison: &[RunDiagnostic],
     ) -> bool {
         let (Some(path), Some(rule)) = (
             entry.path.as_deref().filter(|s| !s.is_empty()),
@@ -126,24 +140,25 @@ impl Coverage<'_> {
             }
         }
         let active = self.config.is_rule_enabled(rule);
-        if !overridden
-            && ((!active && !normal.is_rule_enabled(rule))
-                || self
-                    .ignored
-                    .iter()
-                    .any(|dir| Path::new(path).starts_with(dir)))
-        {
+        if !overridden && self.retired_by_project(path, rule, active, normal) {
             return false;
         }
-        !active || (!project_rule && self.incomplete(path))
+        !active
+            || (!project_rule && !self.scanned.contains(path))
+            || self
+                .diagnostics
+                .iter()
+                .chain(comparison)
+                .any(|d| skipped_review(d, path, rule))
     }
 
-    /// Returns whether `path` was omitted or hit the deep scan budget.
-    fn incomplete(&self, path: &str) -> bool {
-        !self.scanned.contains(path)
-            || self.diagnostics.iter().any(|d| {
-                d.diagnostic_type == "bounded-deep-scan" && d.file_path.as_deref() == Some(path)
-            })
+    /// Returns whether the project ignores `path` or disables `rule` in both the `active` scan and its `normal` settings.
+    fn retired_by_project(&self, path: &str, rule: &str, active: bool, normal: &Config) -> bool {
+        (!active && !normal.is_rule_enabled(rule))
+            || self
+                .ignored
+                .iter()
+                .any(|dir| Path::new(path).starts_with(dir))
     }
 
     /// Returns whether an external `destination` may hold a review for `path` in a parent project up to the repository root.
@@ -168,8 +183,11 @@ impl Coverage<'_> {
     }
 
     /// Rescan the same targets in `options` without temporary settings or writes.
-    /// Returns ordinary review counts to catch a relaxed threshold or an error if comparison failed.
-    fn normal_counts(&self, options: &AnalysisOptions) -> Result<BTreeMap<String, usize>, String> {
+    /// Returns ordinary review counts and coverage diagnostics, or an error if comparison failed.
+    fn normal_counts(
+        &self,
+        options: &AnalysisOptions,
+    ) -> Result<(BTreeMap<String, usize>, Vec<RunDiagnostic>), String> {
         let plain = AnalysisOptions {
             config: None,
             no_config: false,
@@ -187,7 +205,16 @@ impl Coverage<'_> {
         if report.diagnostics.iter().any(RunDiagnostic::is_failure) {
             return Err("Cannot compare baseline reviews with the project settings.".to_string());
         }
-        Ok(counts(&report.findings))
+        Ok((counts(&report.findings), report.diagnostics))
+    }
+}
+
+/// Returns whether `diagnostic` reports skipped coverage for the saved `rule` at `path`.
+fn skipped_review(diagnostic: &RunDiagnostic, path: &str, rule: &str) -> bool {
+    match diagnostic.diagnostic_type.as_str() {
+        "bounded-deep-scan" => diagnostic.file_path.as_deref() == Some(path),
+        "partial-context-rule-suppressed" => rule == "dead-code.unused-private-item-candidate",
+        _ => false,
     }
 }
 

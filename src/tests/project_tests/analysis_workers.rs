@@ -405,6 +405,18 @@ fn external_module_ownership_agrees_across_scan_scopes() {
         ("#[cfg(test)] #[path = \"panel/fake.rs\"] mod other;", 0),
         ("#[path = \"panel/fake.rs\"] mod other;", 1),
         ("mod nested { include!(\"panel/fake.rs\"); }", 1),
+        (
+            "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/panel/fake.rs\"));",
+            1,
+        ),
+        ("fn load() { #[path = \"panel/fake.rs\"] mod other; }", 1),
+        (
+            "#[cfg(test)] fn load() { include!(concat!(\"panel/\", \"fake.rs\")); }",
+            0,
+        ),
+        ("#[cfg(test)] impl Reader { fn load() { include!(concat!(\"panel/\", \"fake.rs\")); } }", 0),
+        ("impl Reader { #[cfg(test)] fn load() { include!(concat!(\"panel/\", \"fake.rs\")); } }", 0),
+        ("impl Reader { fn load() { include!(concat!(\"panel/\", \"fake.rs\")); } }", 1),
         ("#[cfg_attr(unix, path = \"panel/fake.rs\")] mod other;", 1),
     ] {
         fs::write(root.join("src/live.rs"), other).unwrap();
@@ -427,6 +439,40 @@ fn external_module_ownership_agrees_across_scan_scopes() {
                 }
             }
         }
+    }
+}
+
+/// A path-loaded parent resolves its ordinary child beside its own file in both a full scan and a scan of the child alone.
+#[test]
+fn path_loaded_parent_keeps_its_sibling_in_production() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    let root = project.path();
+    baseline_with_lib(
+        root,
+        "#[path=\"live.rs\"] mod live;\n#[cfg(test)] #[path=\"shared.rs\"] mod tests;\n",
+    );
+    fs::write(root.join("src/live.rs"), "mod shared;\n").unwrap();
+    fs::write(
+        root.join("src/shared.rs"),
+        "pub fn read(v: Option<u8>) { v.unwrap(); }\n",
+    )
+    .unwrap();
+    write_config(root, "rules:\n  select: [waste.unwrap-expect]\n");
+    for scope in [".", "src/shared.rs"] {
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from(scope)],
+            ..default_test_options()
+        };
+        let report = run_project_analysis(root, options).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.file_path == "src/shared.rs"
+                    && finding.rule_id == "waste.unwrap-expect"),
+            "{scope}"
+        );
     }
 }
 

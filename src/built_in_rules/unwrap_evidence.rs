@@ -360,7 +360,9 @@ impl UnwrapEvidence<'_> {
     ) -> Vec<Checked> {
         match (&*binary.left, integer(&binary.right)) {
             (syn::Expr::MethodCall(call), Some(bound))
-                if call.method == "len" && leaves_element(bound) =>
+                if call.method == "len"
+                    && leaves_element(bound)
+                    && is_bound_value(&call.receiver) =>
             {
                 vec![Checked::NotEmpty(self.subject(&call.receiver))]
             }
@@ -373,6 +375,9 @@ impl UnwrapEvidence<'_> {
     /// A prefix test proves the matching `strip_prefix`, and a key test proves the matching `get`.
     /// Returns `None` when the method tests something else, or a value that asking again could change, such as `words.next()` or `owner.upgrade()`.
     fn call_fact(&self, call: &syn::ExprMethodCall, outcome: bool) -> Option<Checked> {
+        if !is_bound_value(&call.receiver) {
+            return None;
+        }
         let value = self.subject(&call.receiver);
         let mut called = value
             .split('.')
@@ -392,6 +397,9 @@ impl UnwrapEvidence<'_> {
             _ => return None,
         };
         let parentheses = call.paren_token.span;
+        if !call.args.iter().all(is_bound_value) {
+            return None;
+        }
         let inside = parentheses.open().byte_range().end..parentheses.close().byte_range().start;
         let argument = self.text(inside);
         // A formatter adds a comma when the argument stands on a line of its own.
@@ -857,6 +865,31 @@ pub(crate) fn macro_arguments(mac: &syn::Macro) -> Vec<syn::Expr> {
     mac.parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
         .map(|arguments| arguments.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// Returns whether asking for expr again reads a bound value or a known projection of it.
+/// A fresh call to a function or an unknown method can produce a different value each time.
+fn is_bound_value(expr: &syn::Expr) -> bool {
+    match bare(expr) {
+        syn::Expr::Path(_) | syn::Expr::Lit(_) => true,
+        syn::Expr::Field(field) => is_bound_value(&field.base),
+        syn::Expr::Index(index) => is_bound_value(&index.expr) && is_bound_value(&index.index),
+        syn::Expr::MethodCall(call) => {
+            [
+                "get",
+                "first",
+                "last",
+                "peek",
+                "strip_prefix",
+                "strip_suffix",
+            ]
+            .iter()
+            .any(|method| call.method == method)
+                && is_bound_value(&call.receiver)
+                && call.args.iter().all(is_bound_value)
+        }
+        _ => false,
+    }
 }
 
 /// Find the value that `expr` reads, so `(&self.path).as_ref()` and `self.path` name the same one.

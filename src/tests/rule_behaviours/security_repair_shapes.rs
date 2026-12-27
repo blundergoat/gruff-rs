@@ -508,6 +508,7 @@ pub(crate) fn unpinned_action_allows_the_projects_own_owner() {
     let _guard = analysis_lock();
     for (manifest, third_party) in [
         ("[package]\nname = \"tool\"\nrepository = \"https://github.com/acme/tool\"\n", 1),
+        ("[package]\nname = \"tool\"\nrepository = \"https://example.org/https://github.com/acme/tool\"\n", 2),
         ("[package]\nname = \"tool\"\nrepository.workspace = true\n[workspace.package]\nrepository = \"https://github.com/acme/tool\"\n", 1),
         ("[package]\nname = \"tool\"\nrepository = \"https://gitlab.com/acme/tool\"\n", 2),
         ("[package]\nname = \"tool\"\n", 2),
