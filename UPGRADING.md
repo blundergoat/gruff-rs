@@ -1,7 +1,7 @@
 # Upgrading
 
-`gruff-rs` follows SemVer with one explicit caveat: the `0.8.x` line is
-"mostly stable", which means the surface listed below is locked across `0.8.x`
+`gruff-rs` follows SemVer with one explicit caveat: the `0.9.x` line is
+"mostly stable", which means the surface listed below is locked across `0.9.x`
 releases, but the surrounding edges may evolve.
 
 ## Refresh your config after upgrading
@@ -12,9 +12,9 @@ Older starters can still pin a previous default. To adopt a changed default, del
 
 For legacy YAML, run `gruff-rs migrate-config --config .gruff-rs.yaml --output gruff-rs.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
-## What is stable across `0.8.x`
+## What is stable across `0.9.x`
 
-These will not change in a `0.8.x` release without a bump to `0.9.0`:
+These will not change in a `0.9.x` release without a bump to `0.10.0`:
 
 - **Rule ids.** `security.process-command`, `dead-code.unused-private-function`,
   `complexity.cognitive`, etc. Baselines key on these.
@@ -38,6 +38,16 @@ These will not change in a `0.8.x` release without a bump to `0.9.0`:
   closed.
 - **Exit codes.** `0` clean, `1` finding at the `--fail-on` threshold, `2`
   fatal diagnostic (parse error, missing path, etc).
+
+## What changes in `0.9.0`
+
+Your config and `gruff.baseline.v3` baseline from `0.8.0` still load, and JSON schema names stay the same.
+
+1. **Trait methods need documentation.** The documentation rules also check the methods that a trait declares, which can add many findings. If you use a baseline, review them and save it again.
+2. **A bare `--generate-baseline` saves at the project root.** To keep saving in the current directory, type `--generate-baseline gruff-baseline.json`.
+3. **A narrower scan can't replace a baseline.** `analyse --generate-baseline` exits with code `2` if it would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+
+Install `0.9.0` with `cargo install gruff-rs --locked --version 0.9.0 --root ./.cargo-tools`.
 
 ## What changes in `0.8.0`
 
@@ -158,9 +168,9 @@ at a time, so a project using more than one of them moves once. This port's reco
 
 Each entry above is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
-## What may change in `0.8.x` with deprecation
+## What may change in `0.9.x` with deprecation
 
-These can evolve inside `0.8.x` provided users get at least one minor release
+These can evolve inside `0.9.x` provided users get at least one minor release
 of warning before the change lands:
 
 - **New rules.** Default-on additions ship as new ids. Add `rules.ignore`
@@ -176,7 +186,7 @@ of warning before the change lands:
 
 ## What may change without warning
 
-- **Pre-`0.8.x` behaviour.** Each earlier line had its own "mostly stable" tier.
+- **Pre-`0.9.x` behaviour.** Each earlier line had its own "mostly stable" tier.
   `0.2.0` collected the `0.1.x` breaking changes (analyse-default flip from
   `error` to `advisory`, required config `schemaVersion`, analysis JSON schema
   bump from `gruff.analysis.v1` to `gruff.analysis.v2`, `gruff.summary.v1` to
@@ -186,7 +196,7 @@ of warning before the change lands:
   turned eight security rules on by default; `0.8.0` carries the breaks listed
   under [What changes in `0.8.0`](#what-changes-in-080). Anything that existed
   only inside an earlier line and is not named under "What is stable across
-  `0.8.x`" is not covered.
+  `0.9.x`" is not covered.
 - **Internal Rust API.** `gruff-rs` is a binary crate; its library symbols are
   `pub(crate)` and intentionally not part of the public surface. Treat
   `gruff-rs` as a CLI, not a library dependency.
@@ -420,6 +430,6 @@ All 15 removals land in `0.6.0` because accepted precision measurements put each
 
 ## Reporting compatibility regressions
 
-If a `0.8.x` upgrade silently changes a rule id, fingerprint input, exit code,
+If a `0.9.x` upgrade silently changes a rule id, fingerprint input, exit code,
 or JSON/SARIF field declared stable above, open an issue. Those are the
-load-bearing contracts and breaking them inside `0.8.x` is a bug.
+load-bearing contracts and breaking them inside `0.9.x` is a bug.

@@ -242,7 +242,7 @@ rules:
   # Flags unsafe blocks whose nearby SAFETY: rationale is too short or vague.
   docs.weak-safety-rationale:
     enabled: true
-  # Flags panic! calls in non-test functions without a local invariant comment.
+  # Flags panic! calls in non-test functions without a local invariant comment or a description of the panic in the rustdoc.
   error-handling.production-panic:
     enabled: true
   # Flags todo! and unimplemented! placeholders in non-test functions.
@@ -271,7 +271,7 @@ rules:
   # and conventional typed `cx` context parameters.
   naming.short-variable:
     enabled: true
-  # Flags Regex::new calls inside loop bodies.
+  # Flags Regex::new calls inside loop bodies whose pattern is a literal or a constant.
   performance.regex-in-loop:
     enabled: true
   # Flags workflow-level scoped writes and permissions: write-all grants.
