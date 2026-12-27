@@ -616,6 +616,24 @@ pub(crate) const TEST_QUALITY_RULES: &[RuleDefinition] = &[
             related: &[],
         )
     },
+    RuleDefinition {
+        default_enabled: false,
+        ..rule_definition!(
+            "test-quality.discarded-check",
+            "Discarded pattern check",
+            Pillar::TestQuality,
+            RuleKind::Rust,
+            Severity::Warning,
+            Confidence::Medium,
+            None,
+            "Flags standalone matches! calls in tests when their pattern result appears to be discarded.",
+            false_positives: &[FalsePositiveShape {
+                shape: "A bare matches! may resolve to an assertion macro from a glob import or an enclosing source file.",
+                mitigation: "Inspect the macro binding before adding an assertion. Explicit competing imports and visible local definitions suppress the candidate.",
+            }],
+            related: &[],
+        )
+    },
     rule_definition!(
         "test-quality.ignored-without-reason",
         "Ignored test without reason",

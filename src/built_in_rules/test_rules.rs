@@ -5,6 +5,9 @@
 
 use super::*;
 
+#[path = "discarded_checks.rs"]
+pub(crate) mod discarded_checks;
+
 static TEST_ASSERTION_REGEX: OnceLock<Regex> = OnceLock::new();
 static UNWRAP_IN_TEST_REGEX: OnceLock<Regex> = OnceLock::new();
 static ASSERTION_MACRO_START_REGEX: OnceLock<Regex> = OnceLock::new();

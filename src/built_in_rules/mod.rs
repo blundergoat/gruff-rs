@@ -508,6 +508,9 @@ fn analyse_rust_ast_rules(
     families: EnabledBuiltinFamilies,
     findings: &mut Vec<Finding>,
 ) {
+    if config.is_rule_enabled(discarded_checks::ID) {
+        discarded_checks::analyse(unit.file, ast, findings);
+    }
     if families.duplicate_tests {
         analyse_duplicate_tests(unit, ast, findings);
     }
