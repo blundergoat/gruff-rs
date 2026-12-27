@@ -656,6 +656,31 @@ mod parts {
     );
 }
 
+/// Each iterator below stands inside the callback of the one around it. Reading every callback again at each level would take minutes.
+#[test]
+fn nested_iterators_are_read_quickly() {
+    for (before, after, expected) in [
+        ("let pending = (0..1).map(|_| {", "});", 0),
+        ("let total = (0..1).map(|_| {", "}).count();", 1),
+        ("let pending = (0..1).map(|_| async {", "});", 1),
+        ("let pending = (0..1).map(async |_| {", "});", 1),
+        ("let pending = (0..1).map({", "check });", 1),
+    ] {
+        let source = format!(
+            "async fn run() {{ {}std::thread::sleep(LIMIT);{} }}\n",
+            before.repeat(26),
+            after.repeat(26)
+        );
+        let started = std::time::Instant::now();
+        let reported = flagged(
+            "concurrency.blocking-call-in-async",
+            &[("src/nested.rs", source.as_str())],
+        );
+        assert_eq!(reported.len(), expected, "{before}");
+        assert!(started.elapsed().as_secs() < 20, "{before}");
+    }
+}
+
 #[test]
 fn a_blocking_call_reports_however_the_async_function_writes_it() {
     assert_marked_lines_report(

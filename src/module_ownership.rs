@@ -9,6 +9,9 @@ use super::*;
 /// How many macro calls and brackets deep to look for modules, because each one has its whole content parsed again.
 const MAX_WRAPPED_LEVELS: usize = 8;
 
+/// How many places the files of an inline module can have, because each conditional `path` attribute around them multiplies the number.
+const MAX_MODULE_PLACES: usize = 16;
+
 /// One `mod name;` declaration paired with a file it can load.
 /// A file that opens with `#![cfg(test)]` is listed as its own child, because the gate stands in the file itself.
 pub(crate) struct ModuleDeclaration {
@@ -206,12 +209,7 @@ pub(crate) fn module_declarations(
     } else {
         path.strip_suffix(".rs").unwrap_or(&path)
     };
-    let scope = ModuleScope {
-        source: directory,
-        attributes: directory,
-        children: child_directory,
-        test_only: has_cfg_test_attr(&ast.attrs),
-    };
+    let scope = ModuleScope::of_file(directory, child_directory, has_cfg_test_attr(&ast.attrs));
     let beside_scope = ModuleScope {
         children: directory,
         ..scope
@@ -374,6 +372,22 @@ struct ModuleScope<'a> {
     attributes: &'a str,
     children: &'a str,
     test_only: bool,
+    /// How many scopes like this one the conditional path attributes around it lead to.
+    places: usize,
+}
+
+impl<'a> ModuleScope<'a> {
+    /// Returns the scope of a whole file in `directory`, whose ordinary modules are in `children`.
+    /// Everything in it is gated when the file is `test_only`.
+    fn of_file(directory: &'a str, children: &'a str, test_only: bool) -> Self {
+        Self {
+            source: directory,
+            attributes: directory,
+            children,
+            test_only,
+            places: 1,
+        }
+    }
 }
 
 /// Append the files that `items` in this `scope` can load to `loaded`, with their test gates.
@@ -484,29 +498,28 @@ fn collect_module(
     let test_only = scope.test_only || has_cfg_test_attr(&module.attrs);
     let name = module.ident.to_string();
     let name = name.trim_start_matches("r#");
-    if let Some((_, nested)) = &module.content {
-        let directory = join_path(scope.children, name);
-        let nested_scope = ModuleScope {
-            source: scope.source,
-            attributes: &directory,
-            children: &directory,
-            test_only,
-        };
-        collect_loaded_files(nested, nested_scope, levels, loaded);
-        return;
-    }
-    let overrides = module
+    let mut overrides: Vec<String> = module
         .attrs
         .iter()
-        .flat_map(|attr| path_overrides(&attr.meta));
-    loaded.extend(overrides.map(|path| {
-        (
-            ModuleTarget::PathAttribute(join_path(scope.attributes, &path)),
-            test_only,
-        )
-    }));
+        .flat_map(|attr| path_overrides(&attr.meta))
+        .map(|path| join_path(scope.attributes, &path))
+        .collect();
     // A conditional override leaves the default location in use when its condition is false.
-    if !module.attrs.iter().any(|attr| attr.path().is_ident("path")) {
+    let has_default = !module.attrs.iter().any(|attr| attr.path().is_ident("path"));
+    if let Some((_, nested)) = &module.content {
+        // The path of an inline module names the folder of its files.
+        if has_default || overrides.is_empty() {
+            overrides.push(join_path(scope.children, name));
+        }
+        let scope = ModuleScope { test_only, ..scope };
+        return collect_inline_module(nested, &overrides, scope, levels, loaded);
+    }
+    loaded.extend(
+        overrides
+            .into_iter()
+            .map(|path| (ModuleTarget::PathAttribute(path), test_only)),
+    );
+    if has_default {
         let defaults = [format!("{name}.rs"), format!("{name}/mod.rs")];
         loaded.extend(defaults.map(|path| {
             (
@@ -514,6 +527,32 @@ fn collect_module(
                 test_only,
             )
         }));
+    }
+}
+
+/// Record in `loaded` what the `items` of an inline module load from each of the `directories` that can hold its files.
+/// The enclosing `scope` already has the module's own test gate, and `levels` bounds the work on macros. Returns unit.
+fn collect_inline_module(
+    items: &[Item],
+    directories: &[String],
+    scope: ModuleScope<'_>,
+    levels: usize,
+    loaded: &mut Vec<(ModuleTarget, bool)>,
+) {
+    let places = scope.places.saturating_mul(directories.len());
+    if places > MAX_MODULE_PLACES {
+        // Any file could be the one that it loads, as for an include with a computed path.
+        loaded.push((ModuleTarget::ComputedInclude, scope.test_only));
+        return;
+    }
+    for directory in directories {
+        let nested_scope = ModuleScope {
+            attributes: directory,
+            children: directory,
+            places,
+            ..scope
+        };
+        collect_loaded_files(items, nested_scope, levels, loaded);
     }
 }
 

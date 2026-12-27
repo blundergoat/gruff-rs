@@ -399,6 +399,10 @@ fn external_module_ownership_agrees_across_scan_scopes() {
         "pub fn load(v: Option<u8>) { v.unwrap(); }\npub fn stop() { panic!(\"missing\"); }\n";
     fs::write(root.join(child), helper).unwrap();
     fs::write(root.join("src/panel.rs"), "#[cfg(test)] pub mod fake;\n").unwrap();
+    let too_many_places = format!(
+        "{}mod a {{ mod b; }}",
+        "#[cfg_attr(x, path = \"y\")] ".repeat(40)
+    );
 
     for (other, expected) in [
         ("", 0),
@@ -418,6 +422,15 @@ fn external_module_ownership_agrees_across_scan_scopes() {
         ("impl Reader { #[cfg(test)] fn load() { include!(concat!(\"panel/\", \"fake.rs\")); } }", 0),
         ("impl Reader { fn load() { include!(concat!(\"panel/\", \"fake.rs\")); } }", 1),
         ("#[cfg_attr(unix, path = \"panel/fake.rs\")] mod other;", 1),
+        // The path of an inline module is the folder that holds its files.
+        ("#[path = \"panel\"] mod shown { mod fake; }", 1),
+        ("#[cfg_attr(unix, path = \"panel\")] mod shown { mod fake; }", 1),
+        ("#[path = \"panel\"] mod shown { #[path = \"fake.rs\"] mod other; }", 1),
+        ("mod outer { #[path = \"../../panel\"] mod shown { mod fake; } }", 1),
+        ("#[path = \"..\"] mod outer { #[path = \"src/panel\"] mod shown { mod fake; } }", 1),
+        ("#[cfg(test)] #[path = \"panel\"] mod shown { mod fake; }", 0),
+        ("#[path = \"elsewhere\"] mod shown { mod fake; }", 0),
+        (too_many_places.as_str(), 1),
     ] {
         fs::write(root.join("src/live.rs"), other).unwrap();
         for rule in ["waste.unwrap-expect", "error-handling.production-panic"] {

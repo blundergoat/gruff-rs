@@ -166,6 +166,9 @@ struct BlockingCallFinder {
     macros: usize,
     /// For each async function, by the start of its body, the first of the `BLOCKING_CALLS` that it uses.
     found: BTreeMap<usize, usize>,
+    /// The first blocking call in each closure read so far, by where the closure starts and whether its body leaves the executor.
+    /// An iterator's callback is read as written and again when the iterator runs, which would double the work at every nested level.
+    closures: BTreeMap<(usize, bool), Option<usize>>,
 }
 
 impl BlockingCallFinder {
@@ -219,11 +222,35 @@ impl BlockingCallFinder {
         self.variables.end_scope(variables);
     }
 
-    /// Read `closure`, whose parameters hold until it ends, and whose body leaves the executor if `runs_elsewhere`. Returns unit.
+    /// Read `closure`, whose parameters hold until it ends, and whose body leaves the executor if `runs_elsewhere`.
+    ///
+    /// The second time, only record what the first one found. Returns unit.
     fn read_closure(&mut self, closure: &syn::ExprClosure, runs_elsewhere: bool) {
+        let key = (closure.span().byte_range().start, runs_elsewhere);
+        if let Some(known) = self.closures.get(&key).copied() {
+            if let (Some(function), Some(index)) = (self.function, known) {
+                self.keep_first(function, index);
+            }
+            return;
+        }
+        let outer = std::mem::take(&mut self.found);
         let was_elsewhere = std::mem::replace(&mut self.runs_elsewhere, runs_elsewhere);
         self.in_scope(|this| syn::visit::visit_expr_closure(this, closure));
         self.runs_elsewhere = was_elsewhere;
+        let inside = std::mem::replace(&mut self.found, outer);
+        let first = self
+            .function
+            .and_then(|function| inside.get(&function).copied());
+        self.closures.insert(key, first);
+        for (function, index) in inside {
+            self.keep_first(function, index);
+        }
+    }
+
+    /// Remember the blocking call at `index` for `function`, unless an earlier one in the list is known. Returns unit.
+    fn keep_first(&mut self, function: usize, index: usize) {
+        let first = self.found.entry(function).or_insert(index);
+        *first = index.min(*first);
     }
 
     /// Write `path` in full, so that `fs::read` becomes `std::fs::read` after `use std::fs;`.
@@ -261,8 +288,7 @@ impl BlockingCallFinder {
             return;
         };
         if let Some(index) = BLOCKING_CALLS.iter().position(|known| *known == call) {
-            let first = self.found.entry(function).or_insert(index);
-            *first = index.min(*first);
+            self.keep_first(function, index);
         }
     }
 
@@ -470,15 +496,23 @@ impl BlockingCallFinder {
         }
     }
 
-    /// Walk the callback arguments of a call known to run immediately. Returns unit.
+    /// Walk the arguments of a call that runs its callbacks immediately. Returns unit.
     fn immediate_arguments(&mut self, call: &syn::ExprMethodCall) {
         for argument in &call.args {
-            match argument {
-                syn::Expr::Closure(closure) => self.read_closure(closure, self.runs_elsewhere),
-                syn::Expr::Path(function) => self.record_function(&function.path),
-                other => self.visit_expr(other),
+            if !self.read_callback(argument) {
+                self.visit_expr(argument);
             }
         }
+    }
+
+    /// Read `argument` as a function that runs where it is passed. Returns false for anything but a closure or the name of a function.
+    fn read_callback(&mut self, argument: &syn::Expr) -> bool {
+        match argument {
+            syn::Expr::Closure(closure) => self.read_closure(closure, self.runs_elsewhere),
+            syn::Expr::Path(function) => self.record_function(&function.path),
+            _ => return false,
+        }
+        true
     }
 
     /// Read lazy callbacks only when expr is the receiver of a consumer or the iterable of a for loop. Returns unit.
@@ -486,7 +520,10 @@ impl BlockingCallFinder {
         while let syn::Expr::MethodCall(adapter) = expr {
             let method = adapter.method.to_string();
             if LAZY_CALLBACKS.contains(&method.as_str()) {
-                self.immediate_arguments(adapter);
+                // Any other argument is worked out when the adapter is made, so the ordinary visit reads it.
+                for argument in &adapter.args {
+                    self.read_callback(argument);
+                }
             } else if ![
                 "enumerate",
                 "take",
