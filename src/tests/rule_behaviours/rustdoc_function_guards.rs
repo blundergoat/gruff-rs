@@ -919,13 +919,8 @@ pub(crate) fn every_callable_brings_bridge_functions_in_at_public_severity() {
     }
 }
 
-/// Analyse public functions returning a count, explicit and implicit unit, never, a `Result` with a success value and a unit `Result`.
-///
-/// `config` is the config the analysis runs under; each fixture function is documented without describing its return value.
-/// Returns the `docs.missing-return-doc` messages.
-fn messages_for_return_shapes(config: &str) -> Vec<String> {
-    documentation_rule_rows(
-        r#"//! Return shapes for the missing-return rule.
+/// These declarations have purpose and error descriptions but omit their successful outcomes.
+const RETURN_SHAPES: &str = r#"//! Return shapes for the missing-return rule.
 
 /// Counts `items`.
 pub fn count_items(items: &[u32]) -> usize { items.len() }
@@ -958,13 +953,18 @@ pub fn load_text(path: &str) -> Result<String, std::io::Error> {
 pub fn save_text(text: &str) -> Result<(), std::io::Error> {
     std::fs::write("out.txt", text)
 }
-"#,
-        config,
-    )
-    .into_iter()
-    .filter(|(rule, ..)| rule == "docs.missing-return-doc")
-    .map(|(.., message)| message)
-    .collect()
+"#;
+
+/// Analyse public functions returning a count, explicit and implicit unit, never, a `Result` with a success value and a unit `Result`.
+///
+/// `config` is the config the analysis runs under; each fixture function is documented without describing its return value.
+/// Returns the `docs.missing-return-doc` messages.
+fn messages_for_return_shapes(config: &str) -> Vec<String> {
+    documentation_rule_rows(RETURN_SHAPES, config)
+        .into_iter()
+        .filter(|(rule, ..)| rule == "docs.missing-return-doc")
+        .map(|(.., message)| message)
+        .collect()
 }
 
 const COUNT_ITEMS_RETURN: &str =

@@ -44,7 +44,10 @@ pub(crate) fn analyse_public_function_doc(
             BlockFindingExtras {
                 confidence: Confidence::High,
                 remediation: Some(
-                    "Add concise outer rustdoc above the function (`/// Description.` or `/** Description. */`). This rule wants content, not boilerplate - if your project policy is 'no comments', that policy is about avoiding comments that restate code, not about removing documentation. The description should answer 'what is this for, what does it return at the edge values, what must the caller satisfy'."
+                    "Add outer rustdoc (`///` or `/** ... */`) explaining what callers can rely on. \
+                     Name each input and say what it controls. Describe the result, what happens before returning unit, \
+                     or why the call never returns. For `Result`, distinguish `Ok` from the causes of `Err`. \
+                     Document applicable panics and safety requirements separately."
                         .to_string(),
                 ),
                 metadata: json!({}),
@@ -295,7 +298,8 @@ fn missing_param_doc_finding(
         BlockFindingExtras {
             confidence: Confidence::Medium,
             remediation: Some(
-                "Mention each parameter by name in the rustdoc - either in prose or in an `# Arguments` section. The mention should answer 'what does this value represent and what range/shape is the function expecting', not restate the type signature."
+                "Name each listed parameter in prose or a `# Arguments` section. \
+                 Explain what it controls and when a limit or empty input changes the outcome."
                     .to_string(),
             ),
             metadata: json!({ "undocumented": undocumented }),
@@ -909,19 +913,23 @@ fn missing_return_doc_finding(
     let (problem, remediation) = match kind {
         ReturnDocKind::Value => (
             format!("returns a value; its rustdoc does not describe what {described} represents."),
-            "Describe the return value in prose or in a `# Returns` section. Include meaningful empty or boundary cases.",
+            if block.returns_result {
+                "Explain what callers receive in `Ok` and when an empty value is meaningful. Use prose or a `# Returns` section."
+            } else {
+                "Explain what callers receive and when an empty or boundary value is meaningful. Use prose or a `# Returns` section."
+            },
         ),
         ReturnDocKind::Unit if block.returns_result => (
             "returns no value on success; its rustdoc does not describe the return.".to_string(),
-            "Describe what a successful unit return means in prose or in a `# Returns` section.",
+            "Say what has finished when the call returns `Ok(())`. Use prose or a `# Returns` section.",
         ),
         ReturnDocKind::Unit => (
             "returns no value; its rustdoc does not describe the return.".to_string(),
-            "State that the function returns no value in prose or in a `# Returns` section.",
+            "Say the function returns unit and explain what the call does. Use prose or a `# Returns` section.",
         ),
         ReturnDocKind::Never => (
             "never returns; its rustdoc does not say so.".to_string(),
-            "Say that the function never returns and describe how it transfers or ends control.",
+            "State that the call never returns and explain why, such as exiting the process or looping indefinitely.",
         ),
     };
     block_finding_with_extras(
