@@ -620,6 +620,14 @@ fn every_common_spelling_of_a_disabled_tls_check_reports() {
                 "src/archive.rs",
                 "fn faster(archive: &mut Archive) { archive.disable_verification(true); }\n",
             ),
+            (
+                "src/download.rs",
+                r#"fn client() {
+    let disable_verification = true;
+    reqwest::Client::builder().danger_accept_invalid_certs(disable_verification); // reported
+}
+"#,
+            ),
         ],
     );
 }

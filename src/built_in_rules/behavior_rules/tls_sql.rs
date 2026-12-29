@@ -38,8 +38,7 @@ pub(crate) fn analyse_tls_verification_disabled(
                 true_bindings.remove(&name);
             }
         }
-        let has_tls_name = is_about_tls || !line.contains("disable_verification");
-        if has_tls_name && disables_tls_checks(line, &true_bindings) {
+        if disables_tls_checks(line, &true_bindings, is_about_tls) {
             findings.push(tls_verification_disabled_finding(file, line_index + 1));
         }
     }
@@ -95,8 +94,9 @@ fn boolean_let_binding(line: &str) -> Option<(String, bool)> {
 /// Detect a call on this line that switches a TLS certificate or host name check off.
 ///
 /// `line` is one masked source line, and `true_bindings` holds the names the caller recorded as bound to `true`, including on this line.
+/// `is_about_tls` says whether the file mentions TLS, which only a call named `disable_verification` needs.
 /// Returns true for an accept-invalid call that gets `true` or one of those names, and for a host name check set to `false`.
-fn disables_tls_checks(line: &str, true_bindings: &BTreeSet<String>) -> bool {
+fn disables_tls_checks(line: &str, true_bindings: &BTreeSet<String>, is_about_tls: bool) -> bool {
     static ACCEPT_INVALID_REGEX: OnceLock<Regex> = OnceLock::new();
     static HOSTNAME_CHECK_OFF_REGEX: OnceLock<Regex> = OnceLock::new();
     let accept_invalid = static_regex(
@@ -105,6 +105,7 @@ fn disables_tls_checks(line: &str, true_bindings: &BTreeSet<String>) -> bool {
     );
     accept_invalid
         .captures_iter(line)
+        .filter(|call| is_about_tls || !call[0].starts_with(".disable_verification"))
         .any(|call| &call["arg"] == "true" || true_bindings.contains(&call["arg"]))
         || static_regex(
             &HOSTNAME_CHECK_OFF_REGEX,
