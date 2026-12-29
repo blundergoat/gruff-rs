@@ -468,8 +468,19 @@ fn after_the_check_itself(mut next: Option<u32>, limit: u32) {
     if next.is_some_and(|value| value > limit) {
         next.unwrap();
     }
+    if next.is_some_and(|next| next > limit) {
+        next.unwrap();
+    }
     if next.is_some_and(|_| { next = None; true }) {
         next.unwrap(); // reported
+    }
+}
+
+fn after_the_text_grows(mut text: String) {
+    if text.ends_with("a") && text.starts_with("b") {
+        text.strip_suffix("a").unwrap();
+        text.push_str("c");
+        text.strip_suffix("a").unwrap(); // reported
     }
 }
 

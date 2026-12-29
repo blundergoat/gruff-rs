@@ -45,7 +45,7 @@ const TAKES_OUT: &[&str] = &[
 
 /// Methods that change a key or an index in place, so an earlier lookup with it says nothing about the next one.
 ///
-/// What they add to a collection cannot make it empty, so a fact about their own receiver still holds.
+/// What they add to a collection cannot make it empty, so that fact about their own receiver still holds. A text can end differently afterwards.
 const CHANGES_KEY: &[&str] = &[
     "push",
     "push_str",
@@ -415,7 +415,12 @@ impl UnwrapEvidence<'_> {
         let argument = self.text(inside);
         let proved = match (call.method.to_string().as_str(), outcome) {
             // A closure that names the value itself can replace it, as in `value.is_some_and(|_| { value = None; true })`.
-            ("is_some_and" | "is_ok_and", true) if mentions(&argument, &value) => return None,
+            // In `value.is_some_and(|value| value > 3)` the name stands for the closure's own parameter.
+            ("is_some_and" | "is_ok_and", true)
+                if mentions(&argument, &value) && !has_parameter(&call.args, &value) =>
+            {
+                return None
+            }
             ("is_some" | "is_ok" | "is_some_and" | "is_ok_and", true)
             | ("is_none" | "is_err", false) => return Some(Checked::Present(value)),
             ("is_empty", false) => return Some(Checked::NotEmpty(value)),
@@ -494,11 +499,15 @@ impl UnwrapEvidence<'_> {
         self.forget_where(|value| mentions(value, changed));
     }
 
-    /// Drop every fact that looks something up with `key`, as in `map.get(&key)`, because the code just changed the key. Returns unit.
-    fn forget_lookups(&mut self, key: &str) {
+    /// Drop every fact that looks something up with `changed`, as in `map.get(&changed)`, or says how it starts or ends, as in
+    /// `changed.strip_suffix("a")`, because the code just added to it. Returns unit.
+    fn forget_lookups(&mut self, changed: &str) {
         self.forget_where(|value| {
+            let is_about_an_end =
+                value.contains(".strip_prefix(") || value.contains(".strip_suffix(");
             let arguments = value.split_once('(').map(|(_, arguments)| arguments);
-            arguments.is_some_and(|arguments| mentions(arguments, key))
+            is_about_an_end && mentions(value, changed)
+                || arguments.is_some_and(|arguments| mentions(arguments, changed))
         });
     }
 
@@ -833,6 +842,17 @@ fn mentions(text: &str, value: &str) -> bool {
             !text[..start].ends_with(|letter| is_name(letter) || letter == '.')
                 && !text[start + value.len()..].starts_with(is_name)
         })
+}
+
+/// Returns true when one of `arguments` is a closure with a parameter called `name`, which hides an outer value of that name.
+fn has_parameter<'e>(arguments: impl IntoIterator<Item = &'e syn::Expr>, name: &str) -> bool {
+    arguments.into_iter().any(|argument| match argument {
+        syn::Expr::Closure(closure) => closure
+            .inputs
+            .iter()
+            .any(|input| binding_name(input).as_deref() == Some(name)),
+        _ => false,
+    })
 }
 
 /// List the names of all methods that can change the value they are called on.
