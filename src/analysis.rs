@@ -778,12 +778,10 @@ fn name_findings(findings: &mut [Finding], blocks_by_file: &BTreeMap<String, Vec
     };
     for (finding, named) in findings.iter_mut().zip(identities) {
         // The subject travels beside the identity so a consumer can recompute the identity from the payload alone.
-        let (identity, subject) = match named {
-            Some(named) => (Some(named.identity), Some(named.subject)),
-            None => (None, None),
-        };
-        finding.baseline_identity = identity;
-        finding.baseline_subject = subject;
+        finding.function_slots = named.as_ref().map_or(0, |named| named.function_slots);
+        finding.has_moved_ordinal = named.as_ref().is_some_and(|named| named.has_moved_ordinal);
+        (finding.baseline_identity, finding.baseline_subject) =
+            named.map(|named| (named.identity, named.subject)).unzip();
     }
 }
 
@@ -944,6 +942,12 @@ fn resolve_run_baseline(
         &check,
     )?;
     let (report, deltas, collisions) = baseline::split_baseline_resolution(resolution);
+    if let Some(report) = &report {
+        diagnostics.extend(baseline::review_diagnostic(
+            &report.uncertain,
+            !findings.is_empty(),
+        ));
+    }
     diagnostics.extend(baseline::collision_diagnostics(&collisions));
     inputs.baseline_report = report;
     inputs.per_rule_deltas = deltas;

@@ -28,7 +28,7 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 | Rule catalogue | 73 rules across 11 pillars |
 | Primary config | `.gruff-rs.yaml` (requires `schemaVersion: gruff-rs.config.v1`) |
 | Analysis schema | `gruff.analysis.v3` |
-| Baseline schema | `gruff.baseline.v3` |
+| Baseline schema | `gruff.baseline.v4` for new saves, `gruff.baseline.v3` for older input |
 | Severity gate | `--fail-on` with `none`, `advisory`, `warning`, `error`; per-subcommand defaults via `failOn:` in `.gruff-rs.yaml` |
 | Dashboard | `127.0.0.1:8766` by default |
 

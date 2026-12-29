@@ -9,9 +9,6 @@ use crate::cli::HookArgs;
 
 pub(crate) const HOOK_CONTRACT_VERSION: &str = "gruff.hook.v2";
 
-/// The one baseline schema this hook accepts; anything else is refused rather than read under the wrong rules.
-pub(crate) const HOOK_BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v3";
-
 /// Answer a capabilities request or scan the requested paths for a coding-agent hook.
 ///
 /// `args` carries the parsed hook flags and paths; when `args.capabilities` is set, only the capabilities document is written.
@@ -146,10 +143,11 @@ fn hook_run_context(report: &AnalysisReport, run: &HookRun<'_>) -> HookRunContex
             .iter()
             .map(|path| path.to_string_lossy().to_string())
             .collect(),
-        baseline_applied: report
+        baseline_schema: report
             .baseline
             .as_ref()
-            .is_some_and(|baseline| !baseline.generated),
+            .filter(|baseline| !baseline.generated)
+            .map(|baseline| baseline.schema_version),
         baseline_path: run.options.baseline.as_ref().and_then(|path| {
             let path = absolutize(run.project_root, path).canonicalize().ok()?;
             crate::machine_contract::relative_machine_path(
@@ -991,7 +989,7 @@ fn fatal_payload(diagnostic_type: &str, message: &str) -> Value {
     json!({
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": analyzer_json(),
-        "run": run_payload("full", "file", &[], 0, false, None),
+        "run": run_payload("full", "file", &[], 0, None, None),
         "findings": [],
         "diagnostics": [{
             "type": diagnostic_type,
@@ -1013,16 +1011,16 @@ fn fatal_payload(diagnostic_type: &str, message: &str) -> Value {
 /// identical on the wire.
 ///
 /// `mode` is the region selector, `scope` the granularity the run reports at, and `paths` the operands as the caller gave them.
-/// `analysed_files` counts the files scanned, and `baseline_applied` records whether a baseline classified the run, including an external file.
+/// `analysed_files` counts the files scanned, and `baseline_schema` is the format of the baseline that classified the run, including an external file.
 /// `baseline_path` is the project-relative baseline path, or None when none applied or the file sits outside the project root.
 ///
-/// Returns the `run` JSON object, whose `baseline` block reports `applied` and the v3 schema whenever `baseline_applied` is true.
+/// Returns the `run` JSON object, whose `baseline` block reports `applied` whenever there is a `baseline_schema`.
 fn run_payload(
     mode: &str,
     scope: &str,
     paths: &[String],
     analysed_files: usize,
-    baseline_applied: bool,
+    baseline_schema: Option<&str>,
     baseline_path: Option<&str>,
 ) -> Value {
     json!({
@@ -1031,8 +1029,8 @@ fn run_payload(
         "paths": paths,
         "analysedFiles": analysed_files,
         "baseline": {
-            "applied": baseline_applied,
-            "schemaVersion": baseline_applied.then_some(HOOK_BASELINE_SCHEMA_VERSION),
+            "applied": baseline_schema.is_some(),
+            "schemaVersion": baseline_schema,
             "path": baseline_path
         }
     })
@@ -1078,8 +1076,8 @@ pub(crate) struct HookRunContext {
     pub(crate) changed_scope: Option<ChangedScope>,
     /// The operands as the caller gave them.
     pub(crate) paths: Vec<String>,
-    /// Whether a baseline classified the run, even when its path lies outside the project root.
-    pub(crate) baseline_applied: bool,
+    /// Format of the baseline that classified the run, even when its path lies outside the project root; None when none applied.
+    pub(crate) baseline_schema: Option<&'static str>,
     /// Project-relative baseline that classified the run, or None when none applied or external.
     pub(crate) baseline_path: Option<String>,
 }
@@ -1105,6 +1103,7 @@ pub(crate) fn render_hook_report_for(
         serde_json::to_value(&report.paths.ignored_path_details).unwrap_or_else(|_| json!([]));
     let suppressed_count = report.suppressed_count.unwrap_or(0);
     let analysed_files = crate::machine_contract::analysed_file_count(report);
+    crate::baseline::limit_review_notice(report);
     let diagnostics = hook_diagnostics(std::mem::take(&mut report.diagnostics));
     let suppressions = hook_suppressions(&report.suppressions);
     // A caller without a selected comparison mode sees a full run in the audit.
@@ -1119,7 +1118,6 @@ pub(crate) fn render_hook_report_for(
         (_, Some(ChangedScope::Symbol)) => "symbol",
     };
     let findings = hook_findings(std::mem::take(&mut report.findings), &registry);
-    let baseline_applied = context.baseline_applied || context.baseline_path.is_some();
 
     serde_json::to_string_pretty(&json!({
         "contractVersion": HOOK_CONTRACT_VERSION,
@@ -1129,7 +1127,7 @@ pub(crate) fn render_hook_report_for(
             scope,
             &context.paths,
             analysed_files,
-            baseline_applied,
+            context.baseline_schema,
             context.baseline_path.as_deref(),
         ),
         "findings": findings,

@@ -87,7 +87,7 @@ CI lives in `.github/workflows/ci.yml`: a read-only job installs the pinned Rust
 ## Non-Obvious Constraints
 
 - `src/machine_contract.rs` owns the `gruff.analysis.v3` and exact findings-free `gruff.summary.v3` machine serializers; `src/render/hotspot.rs` owns `gruff.hotspot.v1`, and `src/render/sarif.rs` owns SARIF 2.1.0. Changing any of those contracts is a compatibility decision.
-- Rule IDs, fingerprints, and baseline identities are output contracts: consumers may key on rule IDs and fingerprints, and `gruff.baseline.v3` rows match on the line-free identity from `src/baseline_identity.rs`.
+- Rule IDs, fingerprints, and baseline identities are output contracts: consumers may key on rule IDs and fingerprints, and `gruff.baseline.v4` rows match on the line-free identity from `src/baseline_identity.rs`.
 - Rust parsing uses `syn` with span locations; parser changes must preserve fixture line, symbol, and fingerprint contracts unless an explicit compatibility decision says otherwise.
 - Cargo metadata readers parse `Cargo.toml` and `Cargo.lock` as data only. They must not run Cargo, build scripts, proc macros, package hooks, or network requests.
 - Project-aware dead-code and architecture rules are candidate/structural checks. They must not claim type-aware certainty, module-cycle certainty, or cfg-matrix certainty without a new analysis model.

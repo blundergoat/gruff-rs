@@ -10,6 +10,7 @@
 
 - `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
 - Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
+- **BREAKING: Rust baselines now use `gruff.baseline.v4`.** Fixing a warning on a variable could bring back a reviewed function with the same name, or move its review to another function. A review of a method in one trait could also hide a new warning on the same method name in another trait. Version 0.9.0 numbers functions first, trait methods included. It still reads v3, shows a review again if its number could have changed, and never replaces the v3 file, even with `--force`. In seven projects, 1,165 of 26,072 reviews came back. [Save the new file separately](UPGRADING.md#upgrade-a-rust-v3-baseline).
 - `summary` accepts `--baseline PATH` and `--no-baseline`. It continues to use the project baseline by default.
 
 - `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
@@ -27,6 +28,7 @@
 
 ### Fixed
 
+- The refusal for another Gruff tool's baseline now names that tool and suggests a separate filename, whichever baseline format the file uses. It used to suggest a migration that could not work.
 - A file with extremely long operator chains, such as 100,000 nested `match` or `if` expressions, no longer crashes the scan. More than 10,000 operators in one expression now give a `parse-error` and exit `2`, as deeply nested brackets do.
 - Rules that skip test code now skip every file that only `#[cfg(test)]` modules load, not just `tests.rs`, and files that open with `#![cfg(test)]`. A hook or a scan of one file looks up the modules that load it, as a full scan does. The waste and error-handling rules also skip `benches/`.
 - `waste.unwrap-expect` no longer reports calls that hide no recoverable error: poisoned locks, thread joins, `write!` into a `String`, conversions of literals and fixed-length slices, values that an enclosing condition already checked, and calls with a written reason in the `expect` message or a comment.

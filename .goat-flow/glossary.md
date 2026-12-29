@@ -16,7 +16,7 @@ The complete result of one scan: schema version, tool metadata, run metadata, pa
 
 ### Baseline
 
-A reviewed-finding suppression file. `gruff-rs` writes and reads `gruff.baseline.v3`, whose rows store a line-free finding identity (`src/baseline_identity.rs`) and an occurrence count, so reformatting keeps a review and extra occurrences stay visible. Sensitive findings are counted, never stored. A 0.5 baseline is refused for suppression; `analyse --migrate-baseline <old> --generate-baseline <new>` converts it into a separate file.
+A reviewed-finding suppression file. `gruff-rs` writes `gruff.baseline.v4`. It also reads the older format that 0.8.0 wrote, and keeps uncertain reviews from it visible. Rows store a line-free finding identity (`src/baseline_identity.rs`) and an occurrence count, so reformatting keeps a review and extra occurrences stay visible. Sensitive findings are counted, never stored. A 0.5 baseline is refused for suppression; `analyse --migrate-baseline <old> --generate-baseline <new>` converts it into a separate file.
 
 ### Changed-Code Scan
 

@@ -89,7 +89,7 @@ Generate an adoption baseline after reviewing current findings:
 ./.cargo-tools/bin/gruff-rs analyse src --generate-baseline
 ```
 
-Refresh the baseline with the same paths and settings used to create it. A file filter, a rule selection, a different config or a deep scan limit can leave old reviews unchecked. If a refresh would lose any of them, it exits `2` without changing the file. Use `--force` only after reviewing what will be discarded. Keep changed-line checks separate from baseline generation.
+Refresh the baseline with the same paths and settings used to create it. A file filter, a rule selection, a different config or a deep scan limit can leave old reviews unchecked. If a refresh would lose any of them, it exits `2` without changing the file. Use `--force` only after reviewing what will be discarded. Keep changed-line checks separate from baseline generation. A v3 baseline from `0.8.0` still loads, but [save its replacement to a separate file](../UPGRADING.md#upgrade-a-rust-v3-baseline).
 
 A successful save exits `0` when it accepts every finding. Check the receipt for sensitive findings and symbols containing `#`. They remain subject to the gate. Use `--baseline gruff-rs-baseline.json` to load a file saved with `--generate-baseline gruff-rs-baseline.json` when several Gruff tools share a folder.
 

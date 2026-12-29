@@ -81,7 +81,7 @@ pub(crate) fn a_generated_baseline_stores_one_line_free_row_per_identity() {
         serde_json::from_str(&fs::read_to_string(&baseline_path).expect("baseline read"))
             .expect("baseline json");
 
-    assert_eq!(document["schemaVersion"], "gruff.baseline.v3");
+    assert_eq!(document["schemaVersion"], "gruff.baseline.v4");
     assert_eq!(document["toolLanguage"], "rs");
     assert_eq!(
         document["occurrences"][0]["identity"],
@@ -238,9 +238,9 @@ pub(crate) fn an_earlier_same_named_method_that_starts_warning_does_not_inherit_
     );
 }
 
-/// Keep a stored review on its own function when a trait above it declares a method of the same name.
+/// A trait method added above a function must show its own warning instead of taking over the function's review.
 ///
-/// Under one shared name, the method would take ordinal 1 and with it the review, and the reviewed function would come back as new.
+/// The function's number moves, as it does below any added function, so its warning shows again.
 #[test]
 pub(crate) fn a_trait_method_does_not_inherit_the_review_of_a_function_with_its_name() {
     let dir = tempdir().expect("tempdir");
@@ -272,7 +272,8 @@ pub(crate) fn a_trait_method_does_not_inherit_the_review_of_a_function_with_its_
         .filter(|finding| finding.rule_id == "docs.missing-public-doc")
         .map(|finding| finding.line)
         .collect();
-    assert_eq!(visible, vec![Some(5)], "only the new trait method reports");
+    let method_and_function = vec![Some(5), Some(8)];
+    assert_eq!(visible, method_and_function, "both must show");
 }
 
 /// Give two findings inside one function that function's ordinal, and the next same-named function the next one.
@@ -287,7 +288,7 @@ pub(crate) fn two_findings_inside_one_function_share_its_ordinal() {
         baseline_test_finding("docs.missing-public-doc", "src/lib.rs", 12, Some("process")),
     ];
     let function_start = |finding: &Finding| if finding.line < Some(10) { 3 } else { 11 };
-    let same_named = |_: &Finding| vec![3, 11];
+    let same_named = |_: &Finding| BTreeMap::from([(3, false), (11, false)]);
 
     let subjects: Vec<String> =
         finding_identities_with_inventory(&findings, &function_start, Some(&same_named))
@@ -444,7 +445,7 @@ pub(crate) fn a_baseline_written_by_another_port_is_refused() {
     )
     .expect_err("a foreign baseline is refused");
 
-    assert!(error.contains("written by ts"), "error was {error}");
+    assert!(error.contains("written by gruff-ts"), "error was {error}");
 }
 
 #[test]
@@ -623,7 +624,7 @@ pub(crate) fn baseline_generation_and_failure_modes_are_reported_cleanly() {
     let baseline_json: Value =
         serde_json::from_str(&fs::read_to_string(&generated_path).expect("baseline read"))
             .expect("baseline json");
-    assert_eq!(baseline_json["schemaVersion"], "gruff.baseline.v3");
+    assert_eq!(baseline_json["schemaVersion"], "gruff.baseline.v4");
     assert!(baseline_json["occurrences"].as_array().is_some());
 
     fs::write(
