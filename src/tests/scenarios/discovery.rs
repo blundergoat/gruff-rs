@@ -75,6 +75,78 @@ fn partial_external_link_has_an_explanation() {
     assert!(result.files.is_empty());
 }
 
+/// Git can store an ignore file that links to a device, and the walker would read it without end. A pipe nobody writes to blocks the same way.
+/// Such a file counts as missing, and every other ignore file still applies, also when the pipe lies above the scanned project.
+#[cfg(unix)]
+#[test]
+fn an_ignore_file_that_never_ends_counts_as_missing() {
+    let dir = tempdir().expect("tempdir");
+    write_rust_files(
+        dir.path(),
+        &[
+            "src/lib.rs",
+            "src/skipped.rs",
+            "src/other.rs",
+            "src/build/gen.rs",
+            "src/deep/kept.rs",
+            "src/deep/skipped.rs",
+            "src/open/local.rs",
+            "src/open/skipped.rs",
+            "src/open/wanted.rs",
+            "nested/lib.rs",
+            "nested/skipped.rs",
+        ],
+    );
+    for repository in [".git", "nested/.git"] {
+        fs::create_dir_all(dir.path().join(repository)).expect("repository");
+    }
+    for (path, rules) in [
+        (".gitignore", "skipped.rs\nbuild/\n"),
+        ("src/.ignore", "other.rs\n!wanted.rs\n"),
+        ("src/open/.gitignore", "!skipped.rs\nwanted.rs\nlocal.rs\n"),
+    ] {
+        fs::write(dir.path().join(path), rules).expect("ignore file");
+    }
+    let discovered = |project: &str| {
+        let project = dir.path().join(project);
+        finish_in_time(move || {
+            let found = discover_paths(&project, &["."], false);
+            let names = found.files.into_iter().map(|file| file.display_path);
+            names.collect::<Vec<_>>()
+        })
+    };
+    let expected = [
+        "nested/lib.rs",
+        "nested/skipped.rs",
+        "src/deep/kept.rs",
+        "src/lib.rs",
+        "src/open/skipped.rs",
+        "src/open/wanted.rs",
+    ];
+    assert_eq!(discovered("").expect("walk without a pipe"), expected);
+    let compare = || {
+        for (pipe, project) in [
+            ("src/deep/.gitignore", ""),
+            (".ignore", ""),
+            (".ignore", "nested"),
+            ("src/deep/.gitignore", "src"),
+        ] {
+            let without_pipe = discovered(project);
+            let pipe = dir.path().join(pipe);
+            make_pipe(&pipe);
+            assert_eq!(discovered(project), without_pipe, "{}", pipe.display());
+            fs::remove_file(pipe).expect("remove pipe");
+        }
+    };
+    compare();
+    // Outside a repository, `.gitignore` files do not count.
+    fs::remove_dir(dir.path().join(".git")).expect("remove repository");
+    compare();
+    // A Jujutsu repository counts as well.
+    fs::create_dir(dir.path().join(".jj")).expect("repository");
+    compare();
+}
+
 #[test]
 pub(crate) fn project_ignore_globs_match_external_hidden_directories() {
     let _guard = analysis_lock();

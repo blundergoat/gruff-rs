@@ -5,6 +5,55 @@
 
 use super::*;
 
+/// Refuse unranked catalogue pillars and check the terminal order on exact ties.
+#[test]
+fn terminal_priority_and_examples() {
+    use crate::render::terminal::{examples, group};
+    for rule in rules::builtin_registry().definitions() {
+        assert!(group(rule.pillar).is_some(), "unranked {}", rule.id);
+    }
+    assert_eq!(group(Pillar::Waste), None);
+    let mut first = test_finding("quality", "a.rs", 2, Severity::Warning, Pillar::TestQuality);
+    let tied = first.clone();
+    first.message = "first".into();
+    let findings = vec![
+        test_finding("quality", "b.rs", 1, Severity::Warning, Pillar::TestQuality),
+        first,
+        tied,
+        test_finding("size", "b.rs", 1, Severity::Error, Pillar::Size),
+        test_finding("security", "z.rs", 1, Severity::Warning, Pillar::Security),
+    ];
+    let (shown, _) = examples(&findings);
+    assert_eq!(
+        shown
+            .iter()
+            .map(|finding| finding.rule_id.as_str())
+            .collect::<Vec<_>>(),
+        ["security", "size", "quality", "quality", "quality"]
+    );
+    assert_eq!(shown[2].message, "first");
+    assert_eq!(shown[3].file_path, "a.rs");
+    let rule = "docs.missing-public-doc";
+    for count in [0, 9, 10, 11] {
+        let docs = vec![
+            test_finding(
+                rule,
+                "src/lib.rs",
+                1,
+                Severity::Advisory,
+                Pillar::Documentation
+            );
+            count
+        ];
+        let (visible, omitted) = examples(&docs);
+        assert_eq!(visible.len(), count.min(10));
+        assert_eq!(
+            omitted.get(rule).copied().unwrap_or(0),
+            count.saturating_sub(10)
+        );
+    }
+}
+
 /// Publish the counts and raw penalty machine-report readers use to explain a pillar score.
 #[test]
 pub(crate) fn summary_json_pillar_shape_includes_canonical_fields_with_penalty() {

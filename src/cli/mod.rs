@@ -203,8 +203,10 @@ impl RunOutcome {
             return Self::ThresholdHit;
         }
         // The severity gate honours the confidence floor the caller set for this scan.
+        let saved = report.saved_reviews();
         if report.findings.iter().any(|finding| {
-            finding.confidence >= min_confidence
+            (!saved || finding.baseline_identity.is_none())
+                && finding.confidence >= min_confidence
                 && fail_on.is_triggered_by_severity(finding.severity)
         }) {
             return Self::ThresholdHit;
@@ -263,7 +265,7 @@ pub(crate) enum Commands {
     CheckIgnore(CheckIgnoreArgs),
     /// Dump the shell completion script.
     Completion(CompletionArgs),
-    /// Write a default `.gruff-rs.yaml` config derived from the built-in rule registry.
+    /// Write a compact `.gruff-rs.yaml` that inherits rule defaults.
     Init(InitArgs),
     /// Rewrite a 0.5 config for the current schema, writing the result to a different file.
     MigrateConfig(MigrateConfigArgs),

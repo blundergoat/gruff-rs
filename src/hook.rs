@@ -4,13 +4,10 @@
 //! The result reports findings and diagnostics with the exit status that tells the caller whether to continue.
 
 use super::*;
-use crate::changed_region::{git_base_tree_paths, git_output, git_output_bytes_with_stdin};
+use crate::changed_region::{git_base_tree_paths, git_cat_file_batch, git_output};
 use crate::cli::HookArgs;
 
 pub(crate) const HOOK_CONTRACT_VERSION: &str = "gruff.hook.v2";
-
-/// The one baseline schema this hook accepts; anything else is refused rather than read under the wrong rules.
-pub(crate) const HOOK_BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v3";
 
 /// Answer a capabilities request or scan the requested paths for a coding-agent hook.
 ///
@@ -146,10 +143,11 @@ fn hook_run_context(report: &AnalysisReport, run: &HookRun<'_>) -> HookRunContex
             .iter()
             .map(|path| path.to_string_lossy().to_string())
             .collect(),
-        baseline_applied: report
+        baseline_schema: report
             .baseline
             .as_ref()
-            .is_some_and(|baseline| !baseline.generated),
+            .filter(|baseline| !baseline.generated)
+            .map(|baseline| baseline.schema_version),
         baseline_path: run.options.baseline.as_ref().and_then(|path| {
             let path = absolutize(run.project_root, path).canonicalize().ok()?;
             crate::machine_contract::relative_machine_path(
@@ -559,16 +557,6 @@ fn pin_hook_commit(
     Ok(())
 }
 
-/// Compare the native line counts and limits in `before` and `after`.
-/// Returns true only for a measured increase with comparable limits.
-fn grew_under_same_limit(before: &Value, after: &Value) -> bool {
-    before["unit"] == "lines"
-        && after["unit"] == "lines"
-        && before["threshold"].as_u64().is_some()
-        && before["threshold"] == after["threshold"]
-        && matches!((before["measured"].as_u64(), after["measured"].as_u64()), (Some(old), Some(new)) if old < new)
-}
-
 /// A missing base file is a new file, but a skipped scan cannot prove whether a function crossed the limit.
 /// Check `report` for incomplete measurements. Returns unit on success or an error identifying the affected `side`.
 fn require_size_measurements(report: &AnalysisReport, side: &str) -> Result<(), String> {
@@ -586,6 +574,7 @@ fn require_size_measurements(report: &AnalysisReport, side: &str) -> Result<(), 
 }
 
 /// Keep new findings and functions that grew from the lower band into the upper band.
+/// Functions that share a name pair up in file order, so a pair counts only when both versions hold as many of them.
 ///
 /// Compare `report` against `mode` under `project_root` using the same `options` and `config`.
 /// Returns unit on success or an error if either scan cannot supply reliable measurements.
@@ -606,21 +595,16 @@ pub(crate) fn apply_size_comparison(
         .findings
         .iter()
         .filter(|row| row.rule_id == "size.function-length" && row.metadata["limitBand"] == "lower")
-        .filter_map(|row| Some((row.baseline_identity.as_deref()?, &row.metadata)))
+        .filter_map(|row| Some((row.baseline_identity.as_deref()?, row)))
         .collect();
     let crossings = report
         .findings
         .iter()
         .filter_map(|row| {
             let key = row.baseline_identity.as_deref()?;
-            let before = lower_sizes.get(key)?;
-            let after = &row.metadata;
             (prior_counts.get(key) == Some(&1)
                 && current_counts.get(key) == Some(&1)
-                && row.rule_id == "size.function-length"
-                && row.symbol.is_some()
-                && after["limitBand"] == "upper"
-                && grew_under_same_limit(before, after))
+                && crate::baseline_identity::is_size_growth(lower_sizes.get(key)?, row))
             .then(|| key.to_owned())
         })
         .collect();
@@ -702,48 +686,40 @@ fn export_git_base_tree(
     // Ask Git for NUL-separated paths so a file such as `café.rs` reaches the comparison by its real name.
     // Git's display quoting can otherwise turn it into a name the path validator rejects.
     let listed = git_base_tree_paths(project_root, base_ref, options)?;
-    let base_paths = listed.iter().map(String::as_str).collect::<Vec<_>>();
-    let blobs = git_cat_file_batch(project_root, base_ref, &base_paths)?;
-    let mut parser = CatFileBatchParser::new(&blobs);
     let linked = crate::changed_region::linked_operands(project_root, &options.paths);
+    let base_paths: Vec<_> = listed
+        .iter()
+        .filter(|path| !linked.iter().any(|(name, _)| name == *path))
+        .map(String::as_str)
+        .collect();
+    let blobs = git_cat_file_batch(project_root, base_ref, &base_paths, false)?;
+    let mut parser = CatFileBatchParser::new(&blobs);
     for path in base_paths {
         let safe = safe_git_tree_path(path)?;
         let content = parser.next_blob(path)?;
         write_base_tree_blob(output_root, &safe, content)?;
-        // The live scan reports a linked file under the name the caller typed, so its earlier version needs that name too.
-        for (name, _) in linked.iter().filter(|(_, target)| *target == safe) {
-            write_base_tree_blob(output_root, Path::new(name), content)?;
+    }
+    parser.finish()?;
+    for (name, target) in linked {
+        if !project_root.join(&name).is_file() {
+            continue;
+        }
+        let bytes = git_cat_file_batch(project_root, base_ref, &[&name], true)?;
+        let alias = safe_git_tree_path(&name)?;
+        if bytes == format!("{base_ref}:./{name} missing\0").as_bytes() {
+            // An untracked convenience link can name existing source. A newly tracked link has no previous findings.
+            let previous = output_root.join(target);
+            if previous.is_file() && !crate::changed_region::git_tracks_file(project_root, &name)? {
+                let content = fs::read(previous).map_err(|error| error.to_string())?;
+                write_base_tree_blob(output_root, &alias, &content)?;
+            }
+        } else {
+            let mut historical = CatFileBatchParser::new(&bytes);
+            write_base_tree_blob(output_root, &alias, historical.next_blob(&name)?)?;
+            historical.finish()?;
         }
     }
-    parser.finish()
-}
-
-/// Read the content of every listed base-tree path in one `git cat-file --batch -Z` call.
-///
-/// `project_root` is the repository git runs in, and each of `base_paths` is queried at `base_ref` as a NUL-terminated `ref:./path` query.
-/// The `./` keeps each path relative to the current folder, so a nested member crate resolves its own files.
-/// Returns the raw batch output, one header and content per query in order, or Err when the git command fails.
-fn git_cat_file_batch(
-    project_root: &Path,
-    base_ref: &str,
-    base_paths: &[&str],
-) -> Result<Vec<u8>, String> {
-    let mut queries = Vec::new();
-    for path in base_paths {
-        queries.extend_from_slice(base_ref.as_bytes());
-        queries.extend_from_slice(b":./");
-        queries.extend_from_slice(path.as_bytes());
-        queries.push(0);
-    }
-    git_output_bytes_with_stdin(
-        project_root,
-        &[
-            "cat-file".to_string(),
-            "--batch".to_string(),
-            "-Z".to_string(),
-        ],
-        &queries,
-    )
+    Ok(())
 }
 
 /// Write one base-tree blob to its place under the export root, creating parent directories as needed.
@@ -1013,7 +989,7 @@ fn fatal_payload(diagnostic_type: &str, message: &str) -> Value {
     json!({
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": analyzer_json(),
-        "run": run_payload("full", "file", &[], 0, false, None),
+        "run": run_payload("full", "file", &[], 0, None, None),
         "findings": [],
         "diagnostics": [{
             "type": diagnostic_type,
@@ -1035,16 +1011,16 @@ fn fatal_payload(diagnostic_type: &str, message: &str) -> Value {
 /// identical on the wire.
 ///
 /// `mode` is the region selector, `scope` the granularity the run reports at, and `paths` the operands as the caller gave them.
-/// `analysed_files` counts the files scanned, and `baseline_applied` records whether a baseline classified the run, including an external file.
+/// `analysed_files` counts the files scanned, and `baseline_schema` is the format of the baseline that classified the run, including an external file.
 /// `baseline_path` is the project-relative baseline path, or None when none applied or the file sits outside the project root.
 ///
-/// Returns the `run` JSON object, whose `baseline` block reports `applied` and the v3 schema whenever `baseline_applied` is true.
+/// Returns the `run` JSON object, whose `baseline` block reports `applied` whenever there is a `baseline_schema`.
 fn run_payload(
     mode: &str,
     scope: &str,
     paths: &[String],
     analysed_files: usize,
-    baseline_applied: bool,
+    baseline_schema: Option<&str>,
     baseline_path: Option<&str>,
 ) -> Value {
     json!({
@@ -1053,8 +1029,8 @@ fn run_payload(
         "paths": paths,
         "analysedFiles": analysed_files,
         "baseline": {
-            "applied": baseline_applied,
-            "schemaVersion": baseline_applied.then_some(HOOK_BASELINE_SCHEMA_VERSION),
+            "applied": baseline_schema.is_some(),
+            "schemaVersion": baseline_schema,
             "path": baseline_path
         }
     })
@@ -1100,8 +1076,8 @@ pub(crate) struct HookRunContext {
     pub(crate) changed_scope: Option<ChangedScope>,
     /// The operands as the caller gave them.
     pub(crate) paths: Vec<String>,
-    /// Whether a baseline classified the run, even when its path lies outside the project root.
-    pub(crate) baseline_applied: bool,
+    /// Format of the baseline that classified the run, even when its path lies outside the project root; None when none applied.
+    pub(crate) baseline_schema: Option<&'static str>,
     /// Project-relative baseline that classified the run, or None when none applied or external.
     pub(crate) baseline_path: Option<String>,
 }
@@ -1127,6 +1103,7 @@ pub(crate) fn render_hook_report_for(
         serde_json::to_value(&report.paths.ignored_path_details).unwrap_or_else(|_| json!([]));
     let suppressed_count = report.suppressed_count.unwrap_or(0);
     let analysed_files = crate::machine_contract::analysed_file_count(report);
+    crate::baseline::limit_review_notice(report);
     let diagnostics = hook_diagnostics(std::mem::take(&mut report.diagnostics));
     let suppressions = hook_suppressions(&report.suppressions);
     // A caller without a selected comparison mode sees a full run in the audit.
@@ -1141,7 +1118,6 @@ pub(crate) fn render_hook_report_for(
         (_, Some(ChangedScope::Symbol)) => "symbol",
     };
     let findings = hook_findings(std::mem::take(&mut report.findings), &registry);
-    let baseline_applied = context.baseline_applied || context.baseline_path.is_some();
 
     serde_json::to_string_pretty(&json!({
         "contractVersion": HOOK_CONTRACT_VERSION,
@@ -1151,7 +1127,7 @@ pub(crate) fn render_hook_report_for(
             scope,
             &context.paths,
             analysed_files,
-            baseline_applied,
+            context.baseline_schema,
             context.baseline_path.as_deref(),
         ),
         "findings": findings,
@@ -1234,6 +1210,7 @@ fn hook_diagnostics(diagnostics: Vec<RunDiagnostic>) -> Vec<Value> {
 ///
 /// `report` is changed in place: dropped findings are added to `report.suppressed_count`, and empty finding sets shed `patch-filter` diagnostics.
 /// Scope filtering runs only when `changed_region_active` is true and `new_only_active` is false.
+/// Whole-file findings stay on a file that the patch adds, renames or copies, because that path had none of them before.
 /// Returns unit.
 pub(crate) fn apply_hook_changed_region_filter(
     report: &mut AnalysisReport,
@@ -1246,8 +1223,17 @@ pub(crate) fn apply_hook_changed_region_filter(
             .findings
             .retain(|finding| !matches!(finding.scope, FindingScope::File | FindingScope::Project));
         let removed = before.saturating_sub(report.findings.len());
-        if removed > 0 {
-            report.suppressed_count = Some(report.suppressed_count.unwrap_or(0) + removed);
+        let introduced = report
+            .machine_context
+            .diff
+            .as_mut()
+            .map(|diff| std::mem::take(&mut diff.introduced_findings))
+            .unwrap_or_default();
+        if removed > 0 || !introduced.is_empty() {
+            // Either this step or the changed-region filter counted each introduced finding as suppressed.
+            let dropped = report.suppressed_count.unwrap_or(0) + removed;
+            report.suppressed_count = Some(dropped.saturating_sub(introduced.len()));
+            report.findings.extend(introduced);
         }
     }
     // Keep quiet hook runs free of stale `patch-filter` notices after hook filtering removes all findings.

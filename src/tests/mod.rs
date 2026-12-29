@@ -30,6 +30,25 @@ fn analysis_lock() -> MutexGuard<'static, ()> {
         .expect("analysis lock")
 }
 
+/// Make a named pipe at `path`. Reading it blocks for as long as nobody writes to it.
+#[cfg(unix)]
+fn make_pipe(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("mkfifo").success());
+}
+
+/// Run `work` in its own thread, so that a test fails instead of hanging when `work` never ends.
+///
+/// Returns the result, or an error when there is none after 20 seconds. Blocked work stays behind in its thread.
+#[cfg(unix)]
+fn finish_in_time<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(work()));
+    receiver.recv_timeout(std::time::Duration::from_secs(20))
+}
+
 /// Analyses `paths` with the current directory as the project root, without reading a config file or baseline.
 ///
 /// Returns the report from `analyse_project_paths`, which panics when config loading or the analysis fails.

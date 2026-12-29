@@ -177,6 +177,32 @@ pub(crate) fn changed_ranges_keep_a_required_trait_method_when_a_parameter_line_
     }
 }
 
+/// A documentation finding stands on the line of the method's name, and symbol scope keeps it for a change elsewhere in that method.
+#[test]
+pub(crate) fn changed_ranges_symbol_scope_covers_the_methods_of_a_trait() {
+    let _guard = analysis_lock();
+    let project = tempdir().expect("tempdir");
+    fs::write(project.path().join("README.md"), "# Fixture\n").expect("readme write");
+    fs::write(
+        project.path().join("sample.rs"),
+        "/// Draws shapes.\npub trait Surface {\n    /// Draws one shape.\n    fn draw(\n        &self,\n        size: u8,\n    );\n\n    /// Draws every shape.\n    fn draw_all(&self, size: u8);\n}\n",
+    )
+    .expect("fixture write");
+    let report = run_project_analysis(
+        project.path(),
+        changed_region_options("6-6", ChangedScope::Symbol),
+    )
+    .expect("symbol-scope analysis succeeds");
+
+    let lines: Vec<Option<usize>> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule_id == "docs.missing-param-doc")
+        .map(|finding| finding.line)
+        .collect();
+    assert_eq!(lines, vec![Some(4)], "only the changed method reports");
+}
+
 // `--no-baseline` must override an applied baseline in changed-region mode.
 //
 // The agent hook always passes `--no-baseline`, so a stray baseline, explicit or the default `gruff-baseline.json`, never hides findings.
@@ -310,6 +336,37 @@ pub(crate) fn staged_diff_refuses_a_staged_file_with_unstaged_edits() {
         error.contains("because src/lib.rs also has unstaged edits"),
         "{error}"
     );
+}
+
+/// A file resolved by hand stays conflicted until `git add`, even when its text equals one side of the merge.
+/// An unstaged diff checks that file whole, and a staged diff refuses it by name.
+#[test]
+fn conflicted_file_is_checked_whole_or_refused_by_name() {
+    let dir = tempdir().expect("tempdir");
+    let lib = dir.path().join("src/lib.rs");
+    stage_lib_change(dir.path());
+    super::hook::git(dir.path(), &["commit", "-m", "ours"]);
+    super::hook::git(dir.path(), &["checkout", "-b", "theirs", "HEAD~1"]);
+    fs::write(&lib, "pub fn value() -> i32 { 3 }\n").expect("theirs write");
+    super::hook::git(dir.path(), &["commit", "-am", "theirs"]);
+    let merge = ["merge", "@{-1}"].map(String::from);
+    crate::changed_region::git_output(dir.path(), &merge).expect_err("the merge conflicts");
+
+    for resolved in [
+        "pub fn value() -> i32 { 3 }\n",
+        "pub fn value() -> i32 { 5 }\n",
+    ] {
+        fs::write(&lib, resolved).expect("resolved write");
+        let unstaged = crate::changed_region::git_diff_patch(dir.path(), "unstaged", &[])
+            .expect("unstaged diff");
+        assert!(unstaged.whole_files.contains("src/lib.rs"), "{unstaged:?}");
+        let error = crate::changed_region::git_diff_patch(dir.path(), "staged", &[])
+            .expect_err("staged diff refuses the conflict");
+        assert!(
+            error.contains("while merge conflicts remain in src/lib.rs;"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

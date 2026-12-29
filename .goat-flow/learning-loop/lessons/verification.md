@@ -1,6 +1,6 @@
 ---
 category: verification
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-26
 ---
 
 ## Lesson: Check hidden flag names in visible option descriptions
@@ -262,8 +262,8 @@ the full Rust suite does not exercise the analyzer's own source-shape rubric.
 **Created:** 2026-05-23
 **Decision changed:** Run the focused dogfood scan after a rule helper gains branching state, before full preflight.
 **Trigger phase:** VERIFY
-**Incident count:** 6
-**Latest occurrence:** 2026-12-20
+**Incident count:** 7
+**Latest occurrence:** 2026-12-26
 
 **Prevention:** Run `bin/gruff-rs analyse . --format text --no-baseline` after formatting. Include the callers in the check because a short change can push an existing function or file past its limit.
 
@@ -275,13 +275,11 @@ Run `bin/gruff-rs analyse . --format text --no-baseline` after changing a
 stateful rule helper. Prefer a small context or scanner struct, then repeat the
 dogfood gate before closing verification.
 
-**Recurrence 2026-12-04:** M28's unsafe-impl tests passed before the dogfood scan reported 54 code lines against a limit of 50 in `src/built_in_rules/behavior_rules.rs` (search: "fn analyse_safety_line"). The rule now selects the site label and remediation in `unsafe_site`.
-
-**Recurrence 2026-12-20:** The Git diff regression tests passed while preflight flagged the length of `src/analysis.rs` (search: "fn collect_report_inputs") and `src/hook.rs`. Extracting the file filter and removing the unused switch from `options_from_hook` kept both within the configured limits.
-
-**Recurrence 2026-12-20:** Replaying the hook's file selection in the Git base brought `resolve_diff_filter` in `src/changed_region.rs` to 56 lines against a limit of 50. The hook regressions passed. The self-scan caught the excess and passed after `hook_git_patch` took over the Git lookup.
-
-**Recurrence 2026-12-20:** The self-scan flagged length and complexity in `patch_prefers_launch_base` in `src/changed_region.rs` and complexity in `unused_local_callable` in `src/built_in_rules/panic_doc_source.rs`. Extracting `matching_patch_copies` and `closure_binding` kept both callers within their limits.
+- **Recurrence 2026-12-04:** M28's `analyse_safety_line` in `src/built_in_rules/behavior_rules.rs` reached 54 lines against a limit of 50. `unsafe_site` now selects the site label and remediation.
+- **Recurrence 2026-12-20:** Extracting the file filter from `collect_report_inputs` in `src/analysis.rs` and removing an unused switch from `options_from_hook` in `src/hook.rs` restored both length limits.
+- **Recurrence 2026-12-20:** Replaying hook selections in the Git base took `resolve_diff_filter` in `src/changed_region.rs` to 56 lines against a limit of 50. `hook_git_patch` took over the Git lookup.
+- **Recurrence 2026-12-20:** Extracting `matching_patch_copies` in `src/changed_region.rs` and `closure_binding` in `src/built_in_rules/panic_doc_source.rs` brought `patch_prefers_launch_base` and `unused_local_callable` back within their complexity limits.
+- **Recurrence 2026-12-26:** Adding Cargo ownership context took `analyse_discovered_sources_with_artifacts` in `src/analysis_workers.rs` to 55 lines against a limit of 50. Check the formatted caller after changing worker arguments. `prepare_project_index` now resolves test ownership for both project and file rules.
 
 ## Lesson: Cargo Test Accepts One Name Filter Before Harness Args
 
@@ -331,7 +329,7 @@ Automated PR reviewers (Codex / CodeRabbit / Copilot bots) generate suggestions 
 - **Stale: `applicable` assertion** — PR #3 already had the suggested check. Current coverage: `src/tests/renderers/pillar_sections.rs` (search: `non_score_pillars_are_inapplicable_and_excluded_from_composite`). Check current semantics before restoring an old assertion.
 - **Stale: schemaVersion grep brittleness** — bot suggested whitespace-tolerant regex. Verified `scripts/preflight-checks.sh` (search: `[[:space:]]*`) already uses it. Action: skip.
 - **False premise: `applicable` decoupled from composite** — bot claimed composite includes non-`SCORE_PILLARS` pillars. Verified `src/scoring.rs` (search: `SCORE_PILLARS.contains`) filters by the canonical pillar list. Action: skip — premise is wrong.
-- **False premise: init lacks schemaVersion** — bot claimed `render_default_config` omits the key. Verified `src/init.rs` (search: `append_schema_version_section`) calls the schema renderer. Action: skip — premise is wrong.
+- **False premise about schemaVersion.** A review claimed that `init` omits the version. Check `src/init.rs` (search: `pub(crate) fn render_default_config`) for the schema line and confirm the generated file loads before acting on that claim.
 - **Unreachable: custom security rule with `excludeFromScore`** — bot worried about silent scoring blind spot. Verified `src/config_loader/rule_settings.rs` (search: `custom rule `{rule_id}` only supports`) rejects `excludeFromScore` for custom rules at load time. Action: pin the restriction with a regression test instead of "fixing" the unreachable code path.
 - **Real: HashMap iteration in security diagnostics** — verified `config.rule_settings: HashMap`. Action: fix.
 - **Real: digest severity from registry default** — verified `build_rule_digest` uses `definition.default_severity`. Action: fix.

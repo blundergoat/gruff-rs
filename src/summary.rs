@@ -279,6 +279,7 @@ fn render_text(report: &AnalysisReport, digest: &SummaryDigest, duration_ms: u12
     render_files_text(&mut out, &digest.top_files);
     // A terminal summary shows the same suppression audit as `analyse`, so excluded findings cannot vanish without an explanation.
     crate::render_text_suppressions(&mut out, report);
+    crate::render::terminal::failure_footer(&mut out, report);
     out.trim_end_matches('\n').to_string()
 }
 

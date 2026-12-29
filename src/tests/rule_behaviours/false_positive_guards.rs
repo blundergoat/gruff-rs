@@ -14,6 +14,9 @@ mod shared_entropy_policy;
 #[path = "security_rubric_guards.rs"]
 mod security_rubric_guards;
 
+#[path = "corpus_false_positive_guards.rs"]
+mod corpus_false_positive_guards;
+
 /// Regression guard: `waste.unnecessary-clone-candidate` must skip clones
 /// whose result is immediately consumed by ownership-taking calls
 /// (`unwrap_or_else`, `unwrap_or`, `unwrap_or_default`, `into`, `into_iter`,
@@ -301,10 +304,10 @@ mod tests {
     );
 }
 
-/// A project scan can recognize an external test module when its selected parent declares `#[cfg(test)] mod tests;`.
-/// Scanning that file alone or changing the parent to a production declaration keeps the user's unwrap warning.
+/// A scan recognizes an external test module when its parent declares `#[cfg(test)] mod tests;`, also when only that file is scanned.
+/// Any production declaration of the same file keeps the user's unwrap warning.
 #[test]
-pub(crate) fn external_cfg_test_module_requires_selected_test_only_parent() {
+pub(crate) fn external_cfg_test_module_requires_test_only_parent() {
     let _guard = analysis_lock();
     let project = tempdir().expect("tempdir");
     baseline_with_lib(project.path(), "/// Root.\n#[cfg(test)]\nmod tests;\n");
@@ -333,32 +336,33 @@ pub(crate) fn external_cfg_test_module_requires_selected_test_only_parent() {
         .count()
     };
 
-    assert_eq!(unwrap_count(vec![PathBuf::from(".")]), 0);
-    write_lib(
-        project.path(),
+    let test_only = [
+        "#[cfg(test)]\nmod tests;\n",
         "#[cfg(all(test, feature = \"web\"))]\nmod tests;\n",
-    );
-    assert_eq!(unwrap_count(vec![PathBuf::from(".")]), 0);
-    assert_eq!(unwrap_count(vec![PathBuf::from("src/tests.rs")]), 1);
-    assert_eq!(
-        unwrap_count(vec![
-            PathBuf::from("src/lib.rs"),
-            PathBuf::from("src/tests.rs")
-        ]),
-        1
-    );
-
+        "#[cfg(test)]\n#[path = \"tests.rs\"]\nmod tests;\n",
+        "cfg_web! {\n    #[cfg(test)]\n    mod tests;\n}\n",
+    ];
     // A project owner can name `tests.rs` without making it test-only; those scans still need the warning.
-    for declaration in [
+    let production = [
         "mod tests;\n",
         "#[cfg(not(test))]\nmod tests;\n",
         "#[cfg(any(test, feature = \"web\"))]\nmod tests;\n",
         "#[cfg_attr(test, allow(dead_code))]\nmod tests;\n",
-        "#[cfg(test)]\n#[path = \"tests.rs\"]\nmod tests;\n",
         "#[path = \"tests.rs\"]\nmod helpers;\n#[cfg(test)]\nmod tests;\n",
-    ] {
-        write_lib(project.path(), declaration);
-        assert_eq!(unwrap_count(vec![PathBuf::from(".")]), 1, "{declaration}");
+        "cfg_if! { if #[cfg(unix)] { mod tests; } }\n#[cfg(all(test, windows))]\nmod tests;\n",
+    ];
+    for (declarations, expected) in [(&test_only[..], 0), (&production[..], 1)] {
+        for declaration in declarations {
+            write_lib(project.path(), declaration);
+            // Naming the file alone, as an editor hook does, must agree with the full scan.
+            for path in [".", "src/tests.rs"] {
+                assert_eq!(
+                    unwrap_count(vec![PathBuf::from(path)]),
+                    expected,
+                    "{declaration}"
+                );
+            }
+        }
     }
 }
 

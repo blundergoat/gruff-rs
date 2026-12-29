@@ -165,6 +165,13 @@ pub(crate) struct Finding {
     /// The subject the ratified identity hashed, carrying the declaration ordinal a consumer needs to recompute it.
     /// `None` for a sensitive finding, which is never named, and for a finding built outside the analysis pipeline.
     pub(crate) baseline_subject: Option<String>,
+    /// How many ordinals the functions named like this symbol take before any variable of that name; 0 when there are none.
+    pub(crate) function_slots: usize,
+    /// Whether a v3 baseline would have numbered this finding differently.
+    pub(crate) has_moved_ordinal: bool,
+    /// A long function's place among the functions of its name in the file, short ones included, and how many there are.
+    /// `None` for any other finding, and for two functions of one name on the same line.
+    pub(crate) namesake_place: Option<(usize, usize)>,
     /// What an applied baseline made of this finding, and `None` when no baseline was applied.
     pub(crate) baseline_status: Option<String>,
 }
@@ -173,7 +180,7 @@ impl Serialize for Finding {
     /// Serialize this finding as an 18-field struct with camelCase keys, writing `file_path` under both `file` and `filePath`.
     ///
     /// `serializer` is the serde backend that receives the fields.
-    /// `baseline_identity`, `baseline_subject` and `baseline_status` are never written.
+    /// `baseline_identity`, `baseline_subject`, `function_slots`, `has_moved_ordinal`, `namesake_place` and `baseline_status` are never written.
     /// Returns the serializer's success value, or the first error from starting the struct, writing a field or closing it with `end`.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -264,6 +271,9 @@ impl Finding {
             // The run names a finding once the parsed declarations are known, which is after construction.
             baseline_identity: None,
             baseline_subject: None,
+            function_slots: 0,
+            has_moved_ordinal: false,
+            namesake_place: None,
             // No baseline has been applied yet; whichever one runs stamps this when it classifies the finding.
             baseline_status: None,
         }
@@ -467,6 +477,12 @@ pub(crate) struct BaselineReport {
     /// Rows the baseline holds, so a reader can see the size of the reviewed set.
     pub(crate) entries: usize,
     pub(crate) generated: bool,
+    /// Format of the file that was read or written. The hook publishes it.
+    #[serde(skip)]
+    pub(crate) schema_version: &'static str,
+    /// v3 rows whose declaration cannot be confirmed. They hide nothing and are never counted as resolved.
+    #[serde(skip)]
+    pub(crate) uncertain: Vec<BaselineEntry>,
 }
 
 /// Record a rule or attribute that hid findings and explain why it applied.

@@ -181,6 +181,8 @@ fn test_baseline_report(generated: bool) -> BaselineReport {
         sensitive_counted: 0,
         entries: 0,
         generated,
+        schema_version: "gruff.baseline.v4",
+        uncertain: Vec::new(),
     }
 }
 

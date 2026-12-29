@@ -11,6 +11,14 @@ Use `text` for local terminal scans:
 ./.cargo-tools/bin/gruff-rs analyse src --format text --fail-on warning
 ```
 
+### Reading a scan
+
+Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see reviewed findings, run `gruff-rs summary --no-baseline .`. To use another file, run `gruff-rs summary --baseline reviews.json .`. The grade excludes baselined findings. An incompatible baseline exits with code 2.
+
+Read the status below the finding counts. A complete scan checked the selected files. An empty selection has no grade and can still have project findings. A partial scan grades only the files it checked. A failed scan has no grade. Both incomplete states exit with code 2. See `paths.extensions.rs.paths.scanned` in the JSON report for the paths counted by `analysedFiles`.
+
+The terminal lists security and sensitive-data findings first, then other errors, then the remaining findings. It shows up to ten examples per selected missing-documentation rule and counts the rest. Use `gruff-rs analyse --format json .` for every active finding. SARIF and hook results also retain all rows.
+
 ## JSON
 
 Use `json` for automation. Analysis reports use `gruff.analysis.v3`.

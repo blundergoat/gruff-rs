@@ -5,8 +5,14 @@
 
 use super::*;
 
-/// The family baseline this port writes and reads; a file naming anything else is refused rather than guessed at.
-pub(crate) const BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v3";
+mod coverage;
+pub(crate) use coverage::{check_save, limit_review_notice, review_diagnostic};
+
+/// The baseline this port writes. It keeps every v3 field and numbers functions before variables of the same name.
+pub(crate) const BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v4";
+
+/// The format version 0.8 wrote. It is read but never replaced, and reviews it may have misnumbered are shown again.
+pub(crate) const PREVIOUS_BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v3";
 
 /// The 0.5 baseline a migration accepts as input. Reading one for suppression fails closed and names the command.
 pub(crate) const LEGACY_BASELINE_SCHEMA_VERSION: &str = "gruff.baseline.v1";
@@ -18,7 +24,7 @@ const LEGACY_ROW_CONTAINERS: &[&str] = &["findings", "groups", "entries"];
 /// Why a generated baseline stores no sensitive occurrence, written into the file so a reader meets the rule there.
 const SENSITIVE_INELIGIBILITY_REASON: &str = "Sensitive findings are never baselinable; they are counted here and stay visible until fixed or excluded with a reason.";
 
-/// Keys a v3 row may never carry; each one is a way a stored baseline could expire on an edit or leak a finding's text.
+/// Keys a row may never carry; each one is a way a stored baseline could expire on an edit or leak a finding's text.
 const FORBIDDEN_OCCURRENCE_KEYS: &[&str] = &[
     "line",
     "endLine",
@@ -38,6 +44,8 @@ pub(crate) struct BaselineApplication {
     pub(crate) deltas: Vec<RuleDelta>,
     pub(crate) collisions: Vec<BaselineCollision>,
     pub(crate) entries: usize,
+    pub(crate) schema_version: &'static str,
+    pub(crate) uncertain: Vec<BaselineEntry>,
 }
 
 /// One identity that covers two declarations, so neither of them can be hidden.
@@ -81,37 +89,66 @@ pub(crate) struct BaselineMigration {
 /// Write the reviewed debt of this run: one row per identity, with sensitive findings counted and never stored.
 #[cfg(test)]
 pub(crate) fn write_baseline(path: &Path, findings: &[Finding]) -> Result<usize, String> {
-    write_baseline_with_positions(path, findings, &declaration_position_by_line)
+    persist(
+        path,
+        &baseline_document(findings, &declaration_position_by_line)?,
+    )
 }
 
-/// Write a baseline using this run's parsed functions to rank same-named declarations.
-///
-/// `path` is the file to create or overwrite with the v3 document, and `findings` are this run's findings.
-/// `declaration_position` gives each finding's declaration position, which the identity uses to rank same-named declarations.
-/// Returns the number of rows written, or an error when the identities cannot be built or the file cannot be written.
-pub(crate) fn write_baseline_with_positions(
-    path: &Path,
-    findings: &[Finding],
-    declaration_position: &dyn Fn(&Finding) -> usize,
-) -> Result<usize, String> {
-    let document = baseline_document(findings, declaration_position)?;
-    let entries = document
-        .occurrences
-        .as_ref()
-        .map_or(0, |occurrences| occurrences.len());
-    fs::write(
-        path,
-        serde_json::to_string_pretty(&document).expect("baseline serializes"),
-    )
-    .map_err(|error| format!("unable to write baseline {}: {error}", path.display()))?;
-    Ok(entries)
+/// Stage the complete `document` beside the writable target of `path`, keeping an existing symlink and the target's permissions.
+/// Returns the row count or the write error with the destination the caller requested.
+fn persist(path: &Path, document: &BaselineData) -> Result<usize, String> {
+    let bytes = serde_json::to_vec_pretty(document).expect("baseline serializes");
+    let failure = |error| format!("unable to write baseline {}: {error}", path.display());
+    let (target, permissions) = writable_target(path).map_err(failure)?;
+    let temporary = target.with_file_name(format!(".gruff-baseline-{}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    if permissions.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(failure)?;
+    let written = file.write_all(&bytes).and_then(|()| match permissions {
+        Some(mode) => file.set_permissions(mode),
+        None => Ok(()),
+    });
+    drop(file);
+    if let Err(error) = written.and_then(|_| fs::rename(&temporary, target)) {
+        let _ = fs::remove_file(temporary);
+        return Err(failure(error));
+    }
+    Ok(document.occurrences.as_ref().map_or(0, Vec::len))
+}
+
+/// Resolve `path` and check write access without truncating an existing baseline.
+/// Returns the actual target and its permissions, or a new path with no mode to preserve.
+fn writable_target(path: &Path) -> std::io::Result<(PathBuf, Option<fs::Permissions>)> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((path.to_path_buf(), None))
+        }
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let target = path.canonicalize()?;
+    let metadata = fs::metadata(&target)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    fs::OpenOptions::new().write(true).open(&target)?;
+    Ok((target, Some(metadata.permissions())))
 }
 
 /// Build the document a generated baseline writes, ordered so two identical runs produce the same rows in the same order.
 ///
 /// `findings` are the findings to record; `declaration_position` gives each one's declaration position to rank same-named ones.
 /// A finding left without an identity is stored nowhere, and is counted by rule in the sensitive summary when it is not baseline-eligible.
-/// Returns the v3 document with one row per identity holding its occurrence count, or an error when the identities cannot be built.
+/// Returns the v4 document with one row per identity holding its occurrence count, or an error when the identities cannot be built.
 fn baseline_document(
     findings: &[Finding],
     declaration_position: &dyn Fn(&Finding) -> usize,
@@ -160,13 +197,22 @@ fn baseline_document(
 
 /// Protect an older, unreadable, or unrecognized baseline, or another tool's, at the shared default path.
 ///
-/// `output_path` is where the baseline will be written, and only a file with the default baseline name is checked; `force` skips the check.
+/// This port's own v3 file is protected at any path, even with `force`.
+/// `output_path` is where the baseline will be written. Any other file is only checked at the default name, and `force` skips that check.
 /// Returns success for an absent file or this port's current schema, or an error directing the caller to migrate or choose another path.
 /// Returns unit on success.
 fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<(), String> {
+    require_separate_destination(output_path)?;
     // A caller can choose a distinct destination or use `--force` to opt into replacing a baseline.
-    if force || output_path.file_name().and_then(|name| name.to_str()) != Some(DEFAULT_BASELINE) {
+    if force || !is_default_destination(output_path) {
         return Ok(());
+    }
+    // A link to a device or a pipe holds no reviews, and reading one may never end.
+    if output_path.exists() && !output_path.is_file() {
+        return Err(format!(
+            "unable to verify existing baseline {}: it is not a regular file; remove it first",
+            output_path.display()
+        ));
     }
     let existing = match fs::read_to_string(output_path) {
         Ok(existing) => existing,
@@ -182,17 +228,19 @@ fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<
     };
     let document = serde_json::from_str::<Value>(&existing).unwrap_or(Value::Null);
     let schema = document.get("schemaVersion").and_then(Value::as_str);
+    let writer = document.get("toolLanguage").and_then(Value::as_str);
+    // Every port uses the same default name, so this file can hold the reviews of another tool in the project.
+    if is_foreign(schema, writer) {
+        return Err(foreign_baseline_error(output_path, writer, true));
+    }
     // A current baseline can be regenerated in place. A legacy or unidentified one keeps its rollback value.
-    if schema == Some(BASELINE_SCHEMA_VERSION) {
-        let writer = document.get("toolLanguage").and_then(Value::as_str);
-        if writer == Some(TOOL_LANGUAGE) {
-            return Ok(());
-        }
-        // Every port uses the same default name, so this file can hold the reviews of another tool in the project.
+    if readable_schema(schema).is_some() {
+        return Ok(());
+    }
+    if let Some(other) = schema.filter(|schema| is_later_schema(schema)) {
         return Err(format!(
-            "baseline {} was written by {} and this run is {TOOL_LANGUAGE}; generating over it would discard those reviews. Choose another output path, or pass --force to overwrite it",
+            "baseline {} has schema {other:?}, which this version cannot read; choose another output path, or pass --force to overwrite it",
             output_path.display(),
-            writer.unwrap_or("an unnamed port"),
         ));
     }
     Err(format!(
@@ -203,34 +251,95 @@ fn require_overwritable_default_path(output_path: &Path, force: bool) -> Result<
     ))
 }
 
-/// Read one v3 baseline, refusing a 0.5 layout, another port's file, and any row that could expire or leak.
+/// Returns whether `output_path` has the shared default name, itself or as the target of a link.
+fn is_default_destination(output_path: &Path) -> bool {
+    let default = std::ffi::OsStr::new(DEFAULT_BASELINE);
+    output_path.file_name() == Some(default)
+        || output_path
+            .canonicalize()
+            .is_ok_and(|target| target.file_name() == Some(default))
+}
+
+/// Refuse to replace this port's own v3 baseline, through a link or not and even when the user forces a save.
 ///
-/// `path` is the baseline file to read, shown in every error message.
+/// Version 0.8 reads only v3, so replacing the file would leave a user who goes back without any reviews.
+/// `output_path` is where the baseline will be written.
+/// Returns unit for a missing, damaged or irregular file and for any other format, which the later checks handle.
+/// Returns an error for that v3 file and for one that cannot be read.
+fn require_separate_destination(output_path: &Path) -> Result<(), String> {
+    // Reading a device or a pipe may never end, and it holds no reviews.
+    if !output_path.is_file() {
+        return Ok(());
+    }
+    let contents = fs::read(output_path)
+        .map_err(|error| format!("unable to read baseline {}: {error}", output_path.display()))?;
+    let document: Value = serde_json::from_slice(&contents).unwrap_or(Value::Null);
+    if document["schemaVersion"] == PREVIOUS_BASELINE_SCHEMA_VERSION
+        && document["toolLanguage"] == TOOL_LANGUAGE
+    {
+        return Err("Keep the Rust v3 baseline for rollback. Choose a separate output path for v4, even with --force.".to_string());
+    }
+    Ok(())
+}
+
+/// Returns the readable format that `schema` names, or `None` for any other.
+fn readable_schema(schema: Option<&str>) -> Option<&'static str> {
+    [BASELINE_SCHEMA_VERSION, PREVIOUS_BASELINE_SCHEMA_VERSION]
+        .into_iter()
+        .find(|readable| schema == Some(readable))
+}
+
+/// Returns whether `schema` is a family format other than the 0.5 one, so migration advice would send the user the wrong way.
+fn is_later_schema(schema: &str) -> bool {
+    schema.starts_with("gruff.baseline.") && schema != LEGACY_BASELINE_SCHEMA_VERSION
+}
+
+/// Returns whether another tool wrote the file with this `schema` and `writer`. In a readable format, a missing writer also counts.
+fn is_foreign(schema: Option<&str>, writer: Option<&str>) -> bool {
+    writer != Some(TOOL_LANGUAGE)
+        && (readable_schema(schema).is_some() || matches!(writer, Some("go" | "php" | "py" | "ts")))
+}
+
+/// Returns the message that names the `writer` of the baseline at `path` and how to keep both tools' reviews.
+/// Only a save can replace the file, so only `is_save` adds `--force`.
+fn foreign_baseline_error(path: &Path, writer: Option<&str>, is_save: bool) -> String {
+    format!(
+        "baseline {} was written by {} and this run is gruff-{TOOL_LANGUAGE}; baselines are not shared across languages. Use a separate filename for each tool{}",
+        path.display(),
+        writer.map_or_else(|| "an unnamed tool".to_owned(), |name| format!("gruff-{name}")),
+        if is_save { ", or pass --force to overwrite it" } else { "" },
+    )
+}
+
+/// Read one v3 or v4 baseline, refusing a 0.5 layout, another port's file, and any row that could expire or leak.
+///
+/// `path` is the baseline file to read, shown in every error message. `is_save` says whether the caller wants to replace it.
 /// Returns the parsed document, or an error when the file cannot be read or parsed, names another schema or port, or fails row validation.
-fn load_baseline(path: &Path) -> Result<BaselineData, String> {
+fn load_baseline(path: &Path, is_save: bool) -> Result<BaselineData, String> {
     let raw = fs::read_to_string(path)
         .map_err(|error| format!("unable to read baseline {}: {error}", path.display()))?;
     let document: BaselineData = serde_json::from_str(&raw)
         .map_err(|error| format!("invalid baseline {}: {error}", path.display()))?;
 
+    let (schema, writer) = (
+        document.schema_version.as_deref(),
+        document.tool_language.as_deref(),
+    );
+    // A baseline names its writer, so another port's file is refused instead of reporting every row resolved.
+    // This comes first, because another port's own format cannot be migrated.
+    if is_foreign(schema, writer) {
+        return Err(foreign_baseline_error(path, writer, is_save));
+    }
     // A 0.5 file fails closed and names the command that carries its reviews forward, so nothing is silently dropped.
-    if document.schema_version.as_deref() == Some(LEGACY_BASELINE_SCHEMA_VERSION) {
+    if schema == Some(LEGACY_BASELINE_SCHEMA_VERSION) {
         return Err(format!(
             "baseline {} is a 0.5 baseline; migrate it to a separate file with `gruff-rs analyse --migrate-baseline {} --generate-baseline <new path>`, the original is preserved",
             path.display(),
             path.display(),
         ));
     }
-    if document.schema_version.as_deref() != Some(BASELINE_SCHEMA_VERSION) {
+    if readable_schema(schema).is_none() {
         return Err(format!("unsupported baseline schema in {}", path.display()));
-    }
-    // A baseline names its writer, so another port's file is refused instead of reporting every row resolved.
-    if document.tool_language.as_deref() != Some(TOOL_LANGUAGE) {
-        return Err(format!(
-            "baseline {} was written by {} and this run is {TOOL_LANGUAGE}; baselines are not shared across languages",
-            path.display(),
-            document.tool_language.as_deref().unwrap_or("an unnamed port"),
-        ));
     }
     validate_rows(path, &raw, document.occurrences.as_deref().unwrap_or(&[]))?;
     Ok(document)
@@ -330,33 +439,54 @@ pub(crate) fn apply_baseline_with_exclusions(
     excluded_identities: &BTreeMap<String, usize>,
     count_resolved: bool,
 ) -> Result<BaselineApplication, String> {
-    let document = load_baseline(path)?;
-    let reviewed: BTreeMap<&str, usize> = document
-        .occurrences
-        .as_deref()
-        .unwrap_or(&[])
+    let document = load_baseline(path, false)?;
+    let schema_version = readable_schema(document.schema_version.as_deref())
+        .expect("only a readable baseline loads");
+    let entries = document.occurrences.unwrap_or_default();
+    let total_entries = entries.len();
+    let identities = finding_identities(findings, declaration_position)?;
+    let (entries, uncertain) = coverage::separate_uncertain(
+        schema_version,
+        entries,
+        findings,
+        &identities,
+        count_resolved,
+    );
+    let reviewed: BTreeMap<&str, usize> = entries
         .iter()
         .map(|entry| (entry.identity.as_str(), entry.count))
         .collect();
 
-    let identities = finding_identities(findings, declaration_position)?;
     let groups = group_by_identity(findings, &identities);
     let statuses = classify(findings, &identities, &groups, &reviewed);
     let counts = count_statuses(&statuses);
     // Only a whole-project scan can tell that a reviewed finding is gone rather than unread.
     let resolved = if count_resolved {
-        resolved_surplus(
-            document.occurrences.as_deref().unwrap_or(&[]),
-            &groups,
-            &statuses,
-            excluded_identities,
-        )
+        resolved_surplus(&entries, &groups, &statuses, excluded_identities)
     } else {
         Vec::new()
     };
     let deltas = rule_deltas(findings, &statuses, &resolved);
     let collisions_by_identity = collided_identities(&groups);
 
+    hide_unchanged(findings, &statuses);
+
+    Ok(BaselineApplication {
+        counts: BaselineCounts {
+            absent: resolved.iter().map(|entry| entry.count).sum(),
+            ..counts
+        },
+        deltas,
+        collisions: collisions_by_identity,
+        entries: total_entries,
+        schema_version,
+        uncertain,
+    })
+}
+
+/// Record each of the index-aligned `statuses` on its finding, then remove the reviewed ones from `findings`.
+/// Returns unit.
+fn hide_unchanged(findings: &mut Vec<Finding>, statuses: &[BaselineStatus]) {
     // A consumer that cannot see why a finding survived cannot tell a genuinely new problem from one the identity
     // could not separate, so the status travels with the finding rather than only in a count.
     for (finding, status) in findings.iter_mut().zip(statuses.iter()) {
@@ -369,25 +499,16 @@ pub(crate) fn apply_baseline_with_exclusions(
         index += 1;
         !hidden
     });
-
-    Ok(BaselineApplication {
-        counts: BaselineCounts {
-            absent: resolved.iter().map(|entry| entry.count).sum(),
-            ..counts
-        },
-        deltas,
-        collisions: collisions_by_identity,
-        entries: document.occurrences.as_ref().map_or(0, Vec::len),
-    })
 }
 
-/// Carry a 0.5 baseline's reviews into a new v3 file, leaving the original byte-identical.
+/// Carry a 0.5 baseline's reviews into a new v4 file, leaving the original byte-identical.
 ///
 /// The reviews are re-identified from the current scan rather than translated, because a 0.5 digest names a line
 /// and this one does not. A finding the 0.5 file never accepted stays visible.
 ///
-/// `input_path` is the 0.5 baseline to read, `output_path` the separate file the v3 document is written to, and `findings` the current scan.
+/// `input_path` is the 0.5 baseline to read, `output_path` the separate file the v4 document is written to, and `findings` the current scan.
 /// `declaration_position` gives each accepted finding's declaration position for identity naming.
+/// `check` verifies the proposed occurrence counts before the destination is replaced.
 /// Returns the rows written, the findings accepted, and the sensitive findings counted.
 ///
 /// It errors when the paths name one file, the input is unreadable or not a 0.5 baseline, or naming identities or writing fails.
@@ -397,6 +518,7 @@ pub(crate) fn migrate_baseline(
     output_path: &Path,
     findings: &[Finding],
     declaration_position: &dyn Fn(&Finding) -> usize,
+    check: &dyn Fn(&BaselineData) -> Result<(), String>,
 ) -> Result<BaselineMigration, String> {
     require_distinct_paths(input_path, output_path)?;
     let original = fs::read(input_path)
@@ -408,21 +530,8 @@ pub(crate) fn migrate_baseline(
         .sensitive
         .as_ref()
         .map_or(0, |sensitive| sensitive.counts.total);
-    let entries = document
-        .occurrences
-        .as_ref()
-        .map_or(0, |occurrences| occurrences.len());
-
-    fs::write(
-        output_path,
-        serde_json::to_string_pretty(&document).expect("baseline serializes"),
-    )
-    .map_err(|error| {
-        format!(
-            "unable to write baseline {}: {error}",
-            output_path.display()
-        )
-    })?;
+    check(&document)?;
+    let entries = persist(output_path, &document)?;
 
     // The 0.5 file is the user's way back, so the migration proves it survived rather than assuming it did.
     let after = fs::read(input_path)
@@ -903,6 +1012,7 @@ pub(crate) struct BaselineResolution {
 /// `excluded_identities` records how many findings each configured `exclude` entry removed.
 /// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 ///
+/// `check` verifies the proposed occurrence counts before the destination is replaced.
 /// Returns the resolution, None when no baseline applies, paired with the pre-baseline summary, or the error from the chosen action.
 pub(crate) fn resolve_baseline(
     project_root: &Path,
@@ -911,6 +1021,7 @@ pub(crate) fn resolve_baseline(
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
     whole_project: bool,
+    check: &dyn Fn(&BaselineData) -> Result<(), String>,
 ) -> Result<(Option<BaselineResolution>, Summary), String> {
     let all_findings_summary = summarize(findings);
     let resolution = resolve_baseline_inner(
@@ -920,6 +1031,7 @@ pub(crate) fn resolve_baseline(
         declaration_position,
         excluded_identities,
         whole_project,
+        check,
     )?;
     Ok((resolution, all_findings_summary))
 }
@@ -930,6 +1042,7 @@ pub(crate) fn resolve_baseline(
 /// `whole_project` is false for a scan of part of the project, which then reports no reviewed row as resolved.
 /// `findings` is updated in place only when applying a baseline (attaching statuses and removing unchanged findings).
 ///
+/// `check` verifies the proposed occurrence counts before the destination is replaced.
 /// Returns `Ok(None)` when no baseline runs, `Ok(Some(_))` on generation/application, or `Err` with host paths rewritten to caller-facing names.
 fn resolve_baseline_inner(
     project_root: &Path,
@@ -938,6 +1051,7 @@ fn resolve_baseline_inner(
     declaration_position: &dyn Fn(&Finding) -> usize,
     excluded_identities: &BTreeMap<String, usize>,
     whole_project: bool,
+    check: &dyn Fn(&BaselineData) -> Result<(), String>,
 ) -> Result<Option<BaselineResolution>, String> {
     // The user asked to capture the current state, so write a baseline rather than compare against one.
     if let Some(path) = &options.generate_baseline {
@@ -948,6 +1062,7 @@ fn resolve_baseline_inner(
             options.force_baseline_overwrite,
             findings,
             declaration_position,
+            check,
         )
         .map(Some);
     }
@@ -996,7 +1111,8 @@ fn baseline_named_as_given(error: &str, baseline_path: &Path, options: &Analysis
 /// Write a generated or migrated baseline and describe it as a report whose comparison counts are all zero.
 ///
 /// `project_root` anchors `path`, the baseline file to write, and the report's displayed path; `migrate_path` names an optional 0.5 input.
-/// `force` allows overwriting a non-v3 file at the default path; `findings` and `declaration_position` are passed on to the writer.
+/// `force` bypasses the compatibility check on the shared default file. `findings` and `declaration_position` go to the writer.
+/// `check` verifies the proposed occurrence counts before the destination is replaced.
 /// Returns a report marked generated, with no deltas or collisions, or an error when the default path is protected or writing fails.
 fn generate_baseline_report(
     project_root: &Path,
@@ -1005,19 +1121,16 @@ fn generate_baseline_report(
     force: bool,
     findings: &[Finding],
     declaration_position: &dyn Fn(&Finding) -> usize,
+    check: &dyn Fn(&BaselineData) -> Result<(), String>,
 ) -> Result<BaselineResolution, String> {
     let baseline_path = absolutize(project_root, path);
     let redact_paths = |error: String| -> String {
-        let mut message = error.replace(
-            &baseline_path.display().to_string(),
-            &path.display().to_string(),
-        );
+        let given_path = path.display().to_string();
+        let mut message = error.replace(&baseline_path.display().to_string(), &given_path);
         if let Some(input) = migrate_path {
             let resolved_input = absolutize(project_root, input);
-            message = message.replace(
-                &resolved_input.display().to_string(),
-                &input.display().to_string(),
-            );
+            let given_input = input.display().to_string();
+            message = message.replace(&resolved_input.display().to_string(), &given_input);
         }
         message
     };
@@ -1029,6 +1142,7 @@ fn generate_baseline_report(
         migrate_path,
         findings,
         declaration_position,
+        check,
     )
     .map_err(&redact_paths)?;
 
@@ -1045,6 +1159,8 @@ fn generate_baseline_report(
             sensitive_counted,
             entries,
             generated: true,
+            schema_version: BASELINE_SCHEMA_VERSION,
+            uncertain: Vec::new(),
         },
         deltas: Vec::new(),
         collisions: Vec::new(),
@@ -1058,6 +1174,7 @@ fn generate_baseline_report(
 ///
 /// `baseline_path` is the file to write, `migrate_path` the optional 0.5 input resolved against `project_root`, and `findings` the scan.
 /// `declaration_position` gives each finding's declaration position for identity naming.
+/// `check` verifies the proposed occurrence counts before the destination is replaced.
 /// Returns the rows written, the sensitive findings counted, and the source `generated` or `migrated`, or the build or write error.
 fn write_generated_baseline(
     project_root: &Path,
@@ -1065,6 +1182,7 @@ fn write_generated_baseline(
     migrate_path: Option<&Path>,
     findings: &[Finding],
     declaration_position: &dyn Fn(&Finding) -> usize,
+    check: &dyn Fn(&BaselineData) -> Result<(), String>,
 ) -> Result<(usize, usize, &'static str), String> {
     let Some(input) = migrate_path else {
         let document = baseline_document(findings, declaration_position)?;
@@ -1072,7 +1190,8 @@ fn write_generated_baseline(
             .sensitive
             .as_ref()
             .map_or(0, |sensitive| sensitive.counts.total);
-        let entries = write_baseline_with_positions(baseline_path, findings, declaration_position)?;
+        check(&document)?;
+        let entries = persist(baseline_path, &document)?;
         return Ok((entries, sensitive_counted, "generated"));
     };
     let migration = migrate_baseline(
@@ -1080,6 +1199,7 @@ fn write_generated_baseline(
         baseline_path,
         findings,
         declaration_position,
+        check,
     )?;
     Ok((migration.entries, migration.sensitive_counted, "migrated"))
 }
@@ -1108,7 +1228,7 @@ pub(crate) fn split_baseline_resolution(
     (Some(report), deltas, collisions)
 }
 
-/// Choose the baseline a run compares against: the `--baseline` file when given, otherwise the default file when it exists.
+/// Choose the baseline a run compares against: the `--baseline` file when given, otherwise the default file when it is a regular file.
 ///
 /// `project_root` anchors a relative `--baseline` path and is where the default file is looked for; `options` supplies that path.
 /// Returns the resolved path with source `explicit` or `default`, or None when no path was given and no default file exists.
@@ -1121,7 +1241,8 @@ fn select_baseline_path(
         return Some((absolutize(project_root, path), "explicit"));
     }
     let default = project_root.join(DEFAULT_BASELINE);
-    default.exists().then_some((default, "default"))
+    // Git can store a link to a device under this name, and reading one may never end.
+    default.is_file().then_some((default, "default"))
 }
 
 /// Apply the chosen baseline file to this run and describe the outcome as a `BaselineResolution`.
@@ -1160,6 +1281,8 @@ fn apply_selected_baseline(
             sensitive_counted: 0,
             entries: application.entries,
             generated: false,
+            schema_version: application.schema_version,
+            uncertain: application.uncertain,
         },
         deltas: application.deltas,
         collisions: application.collisions,

@@ -73,18 +73,19 @@ pub(crate) struct AnalyseArgs {
     /// Apply a baseline file, defaulting to gruff-baseline.json when no path is provided.
     #[arg(long, num_args = 0..=1, default_missing_value = DEFAULT_BASELINE)]
     pub(crate) baseline: Option<PathBuf>,
-    /// Write current findings to a baseline file, defaulting to gruff-baseline.json.
+    /// Save reviewed findings to gruff-baseline.json at the project root. A typed path starts in the current directory.
     #[arg(
         long,
         num_args = 0..=1,
-        default_missing_value = DEFAULT_BASELINE,
+        require_equals = true,
+        value_name = "PATH",
         conflicts_with_all = ["diff", "diff_base", "diff_patch", "since", "changed_ranges"]
     )]
-    pub(crate) generate_baseline: Option<PathBuf>,
+    pub(crate) generate_baseline: Option<Option<PathBuf>>,
     /// 0.5 baseline whose reviewed findings are carried into --generate-baseline; the original is left untouched.
     #[arg(long, value_name = "PATH", requires = "generate_baseline")]
     pub(crate) migrate_baseline: Option<PathBuf>,
-    /// Overwrite a 0.5 baseline at the default path; without it a generate that would destroy the retreat path is refused.
+    /// Allow dropping unchecked reviews or replacing another tool's or legacy baseline. Changed-line saves remain blocked.
     #[arg(long)]
     pub(crate) force: bool,
     /// Do not apply the default gruff-baseline.json file even when it exists.
@@ -334,6 +335,12 @@ pub(crate) struct SummaryArgs {
     /// Override paired deep Rust-analysis limits, or disable the budget.
     #[arg(long, value_name = "LINES:BYTES|off")]
     pub(crate) deep_scan_budget: Option<DeepScanBudgetOverride>,
+    /// Apply the named baseline instead of the project default.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) baseline: Option<PathBuf>,
+    /// Skip the project baseline.
+    #[arg(long, conflicts_with = "baseline")]
+    pub(crate) no_baseline: bool,
     /// Choose how to display the scan summary.
     #[arg(long, default_value = "text")]
     pub(crate) format: SummaryFormat,
@@ -395,7 +402,7 @@ pub(crate) struct InitArgs {
     /// Where to write the generated config. Defaults to .gruff-rs.yaml in the current directory.
     #[arg(long, default_value = ".gruff-rs.yaml")]
     pub(crate) output: PathBuf,
-    /// Overwrite the output file if it already exists.
+    /// Keep local overrides and list settings removed because they match current defaults.
     #[arg(long)]
     pub(crate) force: bool,
     /// Print the generated config to stdout instead of writing to a file.
@@ -423,7 +430,9 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let cli = <Self as clap::Parser>::try_parse_from(itr)?;
+        let cli = <Self as clap::Parser>::try_parse_from(bind_baseline_destinations(
+            itr.into_iter().map(Into::into),
+        ))?;
         if let Commands::Hook(args) = &cli.command {
             // A Git ref can supply the comparison base for explicit ranges. A patch on stdin would supply a second set of changed lines.
             if args.changed_ranges.is_some() && args.diff.as_deref() == Some("-") {
@@ -458,4 +467,36 @@ impl Cli {
         }
         Ok(cli)
     }
+}
+
+/// Join each separate baseline destination in `args` to its flag. Clap then leaves scan inputs positional
+/// and uses the project-root default when the flag has no value. Returns the normalized CLI tokens.
+fn bind_baseline_destinations(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = args.peekable();
+    let mut normalized = Vec::new();
+    while let Some(mut arg) = args.next() {
+        if arg == "--" {
+            normalized.push(arg);
+            normalized.extend(args);
+            break;
+        }
+        if arg == "--generate-baseline" {
+            if let Some(name) = args.next_if(|next| {
+                let path = Path::new(next);
+                let json = path
+                    .extension()
+                    .is_some_and(|ext| ext.as_encoded_bytes().eq_ignore_ascii_case(b"json"));
+                !next.as_encoded_bytes().starts_with(b"-")
+                    && !path.is_dir()
+                    && (json || !crate::discovery::is_scannable_source(path))
+            }) {
+                arg.push("=");
+                arg.push(name);
+            }
+        }
+        normalized.push(arg);
+    }
+    normalized
 }

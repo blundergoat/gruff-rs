@@ -210,7 +210,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::High,
         None,
-        "Flags public Rust API items without attached outer rustdoc (`///`, `/** */` or a literal `#[doc = …]` attribute). For adjacent `//` comments, suggests converting the existing text; with `everyCallable`, also private and crate-visible functions and impl methods, trait implementation methods included, and closures bound to `const` or `static` items, outside test code.",
+        "Flags public Rust API items, methods that a public trait declares included, without attached outer rustdoc (`///`, `/** */` or a `#[doc = …]` attribute). For adjacent `//` comments, suggests converting the existing text; with `everyCallable`, also private and crate-visible functions, impl methods and trait methods, trait implementation methods included, and closures bound to `const` or `static` items, outside test code.",
         options: EVERY_CALLABLE_OPTIONS,
         false_positives: &[
             FalsePositiveShape {
@@ -272,7 +272,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         Severity::Advisory,
         Confidence::High,
         None,
-        "Flags externally public Result-returning functions without an error contract, excluding `Result<T, Infallible>` and `Result<T, !>`.",
+        "Flags documented, externally public Result-returning functions without an error contract, excluding `Result<T, Infallible>` and `Result<T, !>`.",
     ),
     rule_definition!(
         "docs.missing-panics-section",
@@ -324,7 +324,7 @@ pub(crate) const DOCUMENTATION_AND_DESIGN_RULES: &[RuleDefinition] = &[
         options: EVERY_CALLABLE_OPTIONS,
         false_positives: &[
             FalsePositiveShape {
-                shape: "The summary implies the returned value through domain language without a `# Returns` heading, a return-value verb, an opening `Return`, `Create` or `Get` followed by the value it names, a `-> Self` signature, or a `&self` getter summary that names the fn's final word.",
+                shape: "The summary implies the returned value through domain language without a `# Returns` heading, a return-value verb, an opening `Return`, `Create`, `Creates`, `Get` or `Gets` followed by the value it names, an opening such as `Checks if` or `Whether` on a `bool` result, a `-> Self` signature, or a `&self` getter summary that names the fn's final word.",
                 mitigation: "State what the function returns in prose or an explicit `# Returns` section, including meaningful empty or boundary cases.",
             },
             FalsePositiveShape {
@@ -348,8 +348,8 @@ pub(crate) const CONCURRENCY_RULES: &[RuleDefinition] = &[
         "Flags narrow blocking call patterns inside async functions.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "A blocking API appears lexically inside an async function but is executed within a dedicated `spawn_blocking` closure or equivalent isolation wrapper.",
-                mitigation: "Extract the blocking operation into a synchronous helper invoked by the isolation wrapper so the execution boundary is explicit to both readers and the rule.",
+                shape: "A blocking call in an async function while nothing else shares the executor, such as `main` opening its only connection or reading a config file at start-up.",
+                mitigation: "Move the call into a synchronous function that runs before the runtime starts, or into `spawn_blocking`.",
             },
         ],
         related: &[],
@@ -365,8 +365,8 @@ pub(crate) const CONCURRENCY_RULES: &[RuleDefinition] = &[
         "Flags lock guard bindings that appear to live across an await point.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "Bindings that extract a value from the guard immediately, such as `.lock().await.take()`, before any later await.",
-                mitigation: "Keep the extraction chained on the lock expression or explicitly drop the guard before awaiting; the rule only tracks bindings that still represent the guard.",
+                shape: "Bindings that copy a value out of the guard at once, such as `let count = *state.lock().unwrap();`, before any later await.",
+                mitigation: "Bind the guard on its own line, copy the value out of it, then call `drop(guard)` on a separate line before the await.",
             },
         ],
         related: &["concurrency.blocking-call-in-async"],
@@ -382,14 +382,14 @@ pub(crate) const ERROR_HANDLING_RULES: &[RuleDefinition] = &[
         Severity::Warning,
         Confidence::Medium,
         None,
-        "Flags panic! calls in non-test functions without a local invariant comment.",
+        "Flags panic! calls in non-test functions without a local invariant comment or a description of the panic in the rustdoc.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "A `panic!` whose trigger is already explained in rustdoc or a nearby comment can still be reported because the rule looks for `PANIC:` or `INVARIANT:` in the function body.",
+                shape: "A `panic!` whose trigger is explained in an ordinary comment beside it is still reported, because the rule accepts only the rustdoc and comments that start with `PANIC:` or `INVARIANT:`.",
                 mitigation: "State the documented condition beside the `panic!` in a `// PANIC:` or `// INVARIANT:` comment.",
             },
             FalsePositiveShape {
-                shape: "A `panic!` in a test helper can be reported when the rule’s file path and test-context checks treat the helper as production code.",
+                shape: "A `panic!` in a test helper is still reported when no test gate, such as `#[cfg(test)]`, stands on the helper or on the `mod` declarations that load it.",
                 mitigation: "Put `#[cfg(test)]` on the helper itself when it is only used by tests.",
             },
         ],
@@ -406,8 +406,8 @@ pub(crate) const ERROR_HANDLING_RULES: &[RuleDefinition] = &[
         "Flags todo! and unimplemented! placeholders in non-test functions.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "Test support code in its own file outside a `tests/` path or `tests.rs` file, such as `src/test_utils.rs`, whose placeholder never ships, even when its `mod` declaration is gated by `#[cfg(test)]`.",
-                mitigation: "Move it under `tests/`, or add its exact path to `paths.ignore` in `.gruff-rs.yaml`.",
+                shape: "Test support code outside a `tests/` path, such as `src/test_utils.rs`, whose placeholder never ships but whose `mod` declaration has no test gate.",
+                mitigation: "Put `#[cfg(test)]` on its `mod` declaration, move it under `tests/`, or add its exact path to `paths.ignore` in `.gruff-rs.yaml`.",
             },
             FalsePositiveShape {
                 shape: "A placeholder inside a code-generating macro other than `quote!` or `quote_spanned!`, whose tokens are emitted rather than run.",

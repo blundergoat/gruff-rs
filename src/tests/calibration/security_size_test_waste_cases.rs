@@ -4,6 +4,53 @@
 
 use super::*;
 
+#[test]
+fn discarded_checks_follow_standard_library_names_in_test_scope() {
+    let _guard = analysis_lock();
+    let directory = tempdir().expect("test project");
+    let input = r#"use std::{fmt, matches};
+#[test]
+fn examples() {
+    matches!(v, Flag); // expected
+    std::matches!(v, Flag); // expected
+    core::matches!(v, Flag); // expected
+    { use crate::custom as core; core::matches!(v, Flag); }
+    { mod std {} std::matches!(v, Flag); ::std::matches!(v, Flag); } // expected absolute
+    { use crate::custom::matches; matches!(v, Flag); }
+    assert!(core::matches!(v, Flag));
+    let callback = || { std::matches!(v, Flag); };
+}
+#[test]
+#[should_panic]
+fn panic_contract() { std::matches!(panics(), Flag); }
+"#;
+    baseline_with_lib(directory.path(), input);
+    write_calibration_config(directory.path(), "test-quality.discarded-check");
+    let report = run_project_analysis(
+        directory.path(),
+        AnalysisOptions {
+            paths: vec![PathBuf::from(".")],
+            no_config: false,
+            no_baseline: true,
+            ..default_test_options()
+        },
+    )
+    .expect("analysis");
+    let observed: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "test-quality.discarded-check")
+        .map(|f| f.line)
+        .collect();
+    let expected: Vec<_> = input
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("// expected"))
+        .map(|(i, _)| Some(i + 1))
+        .collect();
+    assert_eq!(observed, expected);
+}
+
 /// Builds one positive and one quiet project for each calibrated rule in these families.
 ///
 /// Each case holds a rule ID, a closure that writes under a given root a fixture the rule must flag, and one writing a fixture it must not flag.
@@ -495,6 +542,19 @@ pub fn entry() {
             }),
         ),
         // ----- test quality -----
+        case(
+            "test-quality.discarded-check",
+            Box::new(|root| {
+                baseline_with_lib(root, "use parser::*; mod elsewhere { macro_rules! matches { () => {} } } #[test] fn parse_flag() { if let Some(arg) = parse() { matches!(arg, Flag::Named); } }\n")
+            }),
+            Box::new(|root| {
+                baseline_with_lib(root, concat!(
+                "fn helper() { ::std::matches!(parse(), Flag::Named); }\n",
+                "macro_rules! matches { ($item:expr, $pat:pat) => { assert!(::std::matches!($item, $pat)) } }\n",
+                "#[test] fn check() { matches!(parse(), Flag::Named); assert!(::std::matches!(parse(), Flag::Named)); let observed = ::std::matches!(parse(), Flag::Named); assert!(observed); }\n",
+            ))
+            }),
+        ),
         case(
             "test-quality.duplicate-test-body",
             Box::new(|root| {

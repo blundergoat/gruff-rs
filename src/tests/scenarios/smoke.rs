@@ -342,6 +342,136 @@ pub(crate) fn bracket_nesting_past_the_limit_reports_parse_error() {
         .all(|(_, message)| message.contains("more than 256 levels deep")));
 }
 
+/// Operators, keywords and generics also nest, without any bracket, so a file with too many in one expression is a parse error.
+///
+/// A closure bar can look like an operator, and a shift like the start of generics, so both appear in each spelling that once misled the count.
+/// Long code that does not nest, such as a table or a list of statements, still analyses.
+#[test]
+pub(crate) fn operator_nesting_past_the_limit_reports_parse_error() {
+    let _guard = analysis_lock();
+    let chain = |part: &str| part.repeat(20_000);
+    let refused = [
+        (
+            "arrow.rs",
+            format!("type T = {}u8{};\n", chain("A<fn() -> u8, "), chain(">")),
+        ),
+        (
+            "attribute.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("#[a] |x, y| a | ")),
+        ),
+        (
+            "closure.rs",
+            format!("const F: G = {}1;\n", chain("|a, b| ")),
+        ),
+        (
+            "generic.rs",
+            format!("type T = {}u8{};\n", chain("Vec<"), chain(">")),
+        ),
+        (
+            "label.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("break 'a |x, y| ")),
+        ),
+        (
+            "lazy_or.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("q || |x, y| ")),
+        ),
+        (
+            "macro.rs",
+            format!("fn f() {{ g!({}a, b); }}\n", chain("!")),
+        ),
+        (
+            "map.rs",
+            format!("type T = {}u8{};\n", chain("Map<u8, "), chain(">")),
+        ),
+        (
+            "match.rs",
+            format!("fn f() {{ {}a {} }}\n", chain("match "), chain("{}")),
+        ),
+        ("not.rs", format!("fn f() {{ {}a; }}\n", chain("!"))),
+        (
+            "qualified.rs",
+            format!("type T = {}u8{};\n", chain("Vec<<"), chain(" as Tr>::Out>")),
+        ),
+        (
+            "question.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("a? | |x, y| ")),
+        ),
+        (
+            "shift.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("1 << ")),
+        ),
+        (
+            "turbofish.rs",
+            format!("fn f() {{ let _a = {}1; }}\n", chain("a::<u8> | |x, y| ")),
+        ),
+    ];
+    let accepted = [
+        (
+            "closures.rs",
+            format!(
+                "const A: &[fn() -> u8] = &[{}];\nconst B: &[fn(u8) -> u8] = &[{}];\n",
+                chain("|| N, "),
+                chain("|x| x, ")
+            ),
+        ),
+        (
+            "fields.rs",
+            format!(
+                "struct S {{ {} }}\n",
+                chain("a: Option<fn(u8, u8) -> u8>, ")
+            ),
+        ),
+        (
+            "named_shifts.rs",
+            format!("const T: &[u32] = &[{}];\n", chain("B << 3, ")),
+        ),
+        (
+            "ors.rs",
+            format!("const T: &[bool] = &[{}];\n", chain("Q || Q, ")),
+        ),
+        (
+            "patterns.rs",
+            format!(
+                "fn f(x: u32) -> bool {{ match x {{ 1{} => true, _ => false }} }}\n",
+                " | 2..=3 | a::B".repeat(2_000)
+            ),
+        ),
+        (
+            "shifts.rs",
+            format!("const T: &[u32] = &[{}];\n", chain("1 << 3, ")),
+        ),
+        (
+            "sum.rs",
+            format!("const S: u64 = 1{};\n", " + 1".repeat(2_000)),
+        ),
+        (
+            "statements.rs",
+            format!("fn f() {{ {} }}\n", chain("g(!a, -b);\n")),
+        ),
+        (
+            "table.rs",
+            format!("const T: &[(i8, bool)] = &[{}];\n", chain("(-1, !true), ")),
+        ),
+    ];
+    let report = analyse_written_sources(&[&refused[..], &accepted[..]].concat());
+
+    let parse_errors: Vec<(&str, &str)> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic_type == "parse-error")
+        .map(|diagnostic| {
+            let path = diagnostic.file_path.as_deref().unwrap_or_default();
+            (path, diagnostic.message.as_str())
+        })
+        .collect();
+    let paths: Vec<&str> = parse_errors.iter().map(|(path, _)| *path).collect();
+    let expected = refused.map(|(name, _)| format!("src/{name}"));
+    assert_eq!(paths, expected, "{parse_errors:?}");
+    assert!(parse_errors
+        .iter()
+        .all(|(_, message)| message.contains("more than 10000 operators")));
+}
+
 /// Brackets nested exactly at the limit, and generics deep enough to overflow a 2 MiB debug stack, analyse without a `parse-error`.
 #[test]
 pub(crate) fn deep_nesting_within_the_limit_analyses_without_parse_error() {

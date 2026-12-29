@@ -1,5 +1,48 @@
 use super::*;
 
+/// Git can store a link to a device under these names, and reading one may never end. The null device stands in for an endless one.
+#[cfg(unix)]
+#[test]
+pub(crate) fn cargo_files_that_link_to_a_device_count_as_missing() {
+    let dir = tempdir().expect("tempdir");
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        std::os::unix::fs::symlink("/dev/null", dir.path().join(name)).expect("link");
+    }
+    let mut diagnostics = Vec::new();
+    assert!(crate::project::read_manifest_summary(dir.path(), &mut diagnostics).is_none());
+    assert!(crate::project::read_lockfile_summary(dir.path(), &mut diagnostics).is_none());
+    assert!(diagnostics.is_empty());
+}
+
+/// The default baseline can be such a link too. A scan goes on without it, and generating a baseline neither reads nor replaces it.
+#[cfg(unix)]
+#[test]
+pub(crate) fn a_default_baseline_that_links_to_a_device_is_never_read() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    fs::write(dir.path().join("sample.rs"), "pub fn process() {}\n").expect("fixture write");
+    std::os::unix::fs::symlink("/dev/null", dir.path().join("gruff-baseline.json")).expect("link");
+    let options = AnalysisOptions {
+        paths: vec![PathBuf::from("sample.rs")],
+        no_config: true,
+        no_baseline: false,
+        ..default_test_options()
+    };
+    let scan = run_project_analysis(dir.path(), options.clone()).expect("scan without a baseline");
+    assert!(scan.baseline.is_none());
+
+    let generate = AnalysisOptions {
+        generate_baseline: Some(PathBuf::from("gruff-baseline.json")),
+        ..options
+    };
+    let refused =
+        run_project_analysis(dir.path(), generate).expect_err("a device holds no baseline");
+    assert!(
+        refused.contains("not a regular file"),
+        "error was {refused}"
+    );
+}
+
 #[test]
 pub(crate) fn project_model_indexes_manifest_modules_items_and_calls_deterministically() {
     let _guard = analysis_lock();

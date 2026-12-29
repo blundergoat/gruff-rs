@@ -1,6 +1,6 @@
 ---
 category: performance
-last_reviewed: 2026-08-22
+last_reviewed: 2026-12-25
 ---
 
 ## Pattern: Measure Analyzer Hot Paths Before Rewriting Semantics
@@ -24,3 +24,13 @@ last_reviewed: 2026-08-22
 **Measurement integrity:** `scripts/test-performance.sh` rebuilds with `cargo build --release --locked`, records host, Git, runtime-source, release-binary, and harness identities, and writes `scripts/performance-baselines/linux-x86_64.json`. Its runtime-source and binary digests match the source-bound M11 cohort build.
 
 **Verification:** `src/tests/scenarios/smoke.rs` (search: `deep_scan_budget_honours_both_boundaries_disable_and_source_classification`) protects both bounds, disable behavior, and source classification; `src/tests/config_and_selectors/config.rs` (search: `deep_scan_budget_loads_valid_config_and_cli_wins_atomically`) protects precedence.
+
+## Pattern: Time Nested Code Against The Released Build
+
+**Created:** 2026-12-25
+
+**Context:** Use this when a rule starts to walk the syntax tree, or asks where an expression starts or what its text is.
+
+**Evidence:** `span()` on an expression reads all of its tokens, so a visitor that calls it at every level needs time that grows much faster than the file. On 2026-12-25 a 10 KB file with 2,400 nested `&mut |a, b| ...` closures took 13 to 18 seconds, and 0.12 seconds with 0.8.0. The earlier check of deep code used a time limit and no comparison, so the cause went unnoticed.
+
+**Approach:** Time each nested shape with the released build and with the new one, and look at every shape that is clearly slower. Take the place of a name from its own tokens, as `src/built_in_rules/unwrap_evidence.rs` does (search: `fn last_step`). When a rule needs the start of a whole statement, ask for it only after a cheap test has found something, as in `src/built_in_rules/safety_rationale.rs` (search: `Finding where a statement starts reads all of it`).

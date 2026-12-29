@@ -5,6 +5,12 @@
 
 use super::*;
 
+#[path = "unwrap_evidence.rs"]
+mod unwrap_evidence;
+pub(crate) use unwrap_evidence::{
+    binding_name, macro_arguments, mask_accepted_unwraps, ScopedNames,
+};
+
 /// Report whether a `.clone()` on `line` is immediately consumed or required for owned data, keeping the clone rule silent.
 ///
 /// Matches idiomatic ownership positions where cloning is usually intentional rather than avoidable waste:

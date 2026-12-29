@@ -21,14 +21,14 @@ Doc comments are mandatory even on a private one-liner: forcing the agent to sta
 
 | Field | Value |
 | --- | --- |
-| Release line | Published `0.8.0` package line |
+| Release line | Published `0.9.0` package line |
 | Runtime | Cargo and Rust `1.90+` to install from crates.io |
 | Package | `gruff-rs` on crates.io |
 | Binary | `gruff-rs` |
-| Rule catalogue | 72 rules across 11 pillars |
+| Rule catalogue | 73 rules across 11 pillars |
 | Primary config | `.gruff-rs.yaml` (requires `schemaVersion: gruff-rs.config.v1`) |
 | Analysis schema | `gruff.analysis.v3` |
-| Baseline schema | `gruff.baseline.v3` |
+| Baseline schema | `gruff.baseline.v4` for new saves, `gruff.baseline.v3` for older input |
 | Severity gate | `--fail-on` with `none`, `advisory`, `warning`, `error`; per-subcommand defaults via `failOn:` in `.gruff-rs.yaml` |
 | Dashboard | `127.0.0.1:8766` by default |
 
@@ -46,7 +46,7 @@ Install into a repository-local tool directory:
 <!-- gruff-docs:begin install-version -->
 
 ```bash
-cargo install gruff-rs --locked --version 0.8.0 --root ./.cargo-tools
+cargo install gruff-rs --locked --version 0.9.0 --root ./.cargo-tools
 ./.cargo-tools/bin/gruff-rs summary .
 ```
 
@@ -76,11 +76,18 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 # Gate on warning and error findings.
 ./.cargo-tools/bin/gruff-rs analyse . --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | ./.cargo-tools/bin/gruff-rs analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+# --diff-git-unsafe lets gruff-rs run Git here, so use it only in a repository you trust.
+./.cargo-tools/bin/gruff-rs hook --diff-git-unsafe --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 ./.cargo-tools/bin/gruff-rs analyse . --format sarif --fail-on none > gruff-rs.sarif
 
 # Generate a fresh-start baseline.
-./.cargo-tools/bin/gruff-rs analyse . --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse . --generate-baseline
 ```
 
 ## Commands
@@ -92,7 +99,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `hook [paths...]` | Emit `gruff.hook.v2` JSON for coding-agent hooks. |
 | `check-ignore <paths...>` | Report whether gruff would ignore each path and why, without running analysis. |
-| `init` | Generate a starter `.gruff-rs.yaml`. |
+| `init` | Write a compact [`.gruff-rs.yaml`](docs/configuration.md) that inherits rule defaults. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
 | `list` | Print the command table. |
 | `list-rules` | Print rule metadata as text or JSON, optionally filtered by selector. |
@@ -100,7 +107,7 @@ Run the first scan from your project root. Gruff uses its built-in defaults when
 | `completion [--shell <shell>]` | Print a shell completion script (`bash` by default). |
 | `help` | Print help for gruff-rs or for one command. |
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. Only pillars with active rules count toward the grade. On `analyse`, CLI filters then narrow the selection. The command exits with code `2` if they remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Output Formats
 
@@ -119,6 +126,8 @@ In the JSON analysis report, `paths.extensions.rs.paths.scanned` lists the proje
 | `hotspot` | `gruff.hotspot.v1` file-offender JSON. |
 
 `report --format <fmt>` accepts `html` and `json`.
+
+Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see reviewed findings, run `gruff-rs summary --no-baseline .`. To use another file, run `gruff-rs summary --baseline reviews.json .`.
 
 ## Exit Codes
 
@@ -148,10 +157,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.8.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.8.0
+      # Replace the placeholder with the reviewed commit for v0.9.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.9.0
         with:
-          version: 0.8.0
+          version: 0.9.0
           argv: |
             analyse
             .
@@ -244,7 +253,7 @@ exclude:
 
 <!-- gruff-docs:begin rule-catalogue -->
 
-The catalogue contains 72 rules:
+The catalogue contains 73 rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -258,7 +267,7 @@ The catalogue contains 72 rules:
 | `security` | 22 |
 | `sensitive-data` | 9 |
 | `size` | 3 |
-| `test-quality` | 6 |
+| `test-quality` | 7 |
 
 <!-- gruff-docs:end rule-catalogue -->
 
@@ -291,12 +300,16 @@ Custom rules are intentionally regex-only; AST patterns, plugins, scripts, exter
 Baselines suppress reviewed findings by a line-free identity and a reviewed count. The identity hashes the tool language, rule ID, project-relative path, and the finding's subject; neither the fingerprint nor the line number enters it, so adding code above a reviewed finding doesn't bring it back. An occurrence beyond the reviewed count reports as new:
 
 ```bash
-./.cargo-tools/bin/gruff-rs analyse src --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse src --generate-baseline
 ./.cargo-tools/bin/gruff-rs analyse src --baseline --fail-on warning
 ./.cargo-tools/bin/gruff-rs analyse src --no-baseline --fail-on none
 ```
 
-Save a baseline from a full run. `--generate-baseline` exits with code `2` with any changed-line option, and leaves the existing file unchanged when the scan fails or another Gruff tool wrote it. Pass `--force` to replace another tool's file.
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-rs-baseline.json` and load with `--baseline gruff-rs-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 A baseline run sorts every finding into **new**, **unchanged** (matched and suppressed from the default list), or **resolved** (a baseline entry no longer found). The counts appear in the scan card and in JSON under `baseline.newFindings`, `unchangedFindings`, and `resolvedFindings`; the findings list shows only new findings. See [Quality Gates](#quality-gates) to fail CI on new findings only.
 
@@ -369,7 +382,7 @@ Default scans are source-only and local-only. `gruff-rs` does not execute target
 
 <!-- gruff-docs:begin release-line -->
 
-`0.8.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for earlier release contracts.
+`0.9.x` is the active release line. Rule IDs, finding fingerprints, baseline identity, JSON schema version `gruff.analysis.v3`, SARIF rendering, and CLI exit semantics are the contract for that published line. Larger contract changes move to a later release line. See [UPGRADING.md](UPGRADING.md) for earlier release contracts.
 
 <!-- gruff-docs:end release-line -->
 

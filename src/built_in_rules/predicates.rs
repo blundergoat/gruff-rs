@@ -50,13 +50,26 @@ pub(crate) fn has_ignore_without_reason(attrs: &[syn::Attribute]) -> bool {
         })
 }
 
-/// Finds the plain `//` comment directly above an item's attributes that may give a reasonless `#[ignore]` its reason.
+/// Finds the plain `//` comment that may give a reasonless `#[ignore]` its reason: beside that attribute, or directly above the item's attributes.
 /// The line is only a candidate: the caller confirms it against the file's lexed comments.
 ///
 /// `attrs` are the item's parsed attributes, and `lines` holds the original file's lines.
-/// Returns the one-based line of the nearest nonempty comment in the unbroken run of plain `//` lines above the first attribute.
+/// Returns the one-based line of the comment after `#[ignore]`, or else of the nearest nonempty comment in the unbroken run above.
+/// A compiler annotation such as `//~ lint_name` gives no reason.
 /// Returns None when there are no attributes, code precedes the first attribute on its line, or no such comment exists.
 pub(crate) fn ignore_comment_candidate(attrs: &[syn::Attribute], lines: &[&str]) -> Option<usize> {
+    let beside = attrs.iter().find_map(|attr| {
+        let line = line_from_span(attr.span().start());
+        let comment = lines
+            .get(line - 1)?
+            .trim_start()
+            .strip_prefix("#[ignore]")?;
+        let reason = comment.trim_start().strip_prefix("//")?;
+        (!reason.starts_with(['/', '!', '~']) && !reason.trim().is_empty()).then_some(line)
+    });
+    if beside.is_some() {
+        return beside;
+    }
     let start = attrs.first()?.span().start();
     let (attribute_line, preceding) = lines.get(..start.line)?.split_last()?;
     if !attribute_line

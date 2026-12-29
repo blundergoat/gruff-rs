@@ -259,6 +259,8 @@ pub(crate) fn text_renderers_surface_ignored_paths_and_baseline_guidance() {
         sensitive_counted: 0,
         entries: 0,
         generated: false,
+        schema_version: "gruff.baseline.v4",
+        uncertain: Vec::new(),
     });
     let baseline_summary = crate::summary::render(&report, 10, SummaryFormat::Text, 1);
     assert!(baseline_summary.contains("baseline: 2 new, 1 unchanged, 3 resolved"));

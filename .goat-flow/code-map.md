@@ -37,7 +37,7 @@
 `src/migrate_config.rs` = `migrate-config` command: upgrades a 0.5 config into a new file.
 `src/diff.rs` = Patch-input diff filtering for `--diff-patch`/`--diff` modes (post-analysis filter, preserves finding identity).
 `src/changed_region.rs` = Limits findings to the changed code a developer or hook asked to check.
-`src/baseline.rs` = Applies and generates `gruff.baseline.v3` baselines; refuses a 0.5 baseline for suppression and migrates it to a separate file.
+`src/baseline.rs` = Applies and generates `gruff.baseline.v4` baselines and reads the older format that 0.8.0 wrote; refuses a 0.5 baseline for suppression and migrates it to a separate file.
 `src/baseline_file.rs` = On-disk `gruff-baseline.json` shape: reviewed identity/count rows and the sensitive-finding count.
 `src/baseline_identity.rs` = Line-free finding identity from the family finding-identity contract, used by baselines and hook comparisons.
 `src/inline_suppressions.rs` = Applies and audits the local inline suppressions that `FAMILY-CONTRACT.md` (gruff-workspace root) section 13c recognises.

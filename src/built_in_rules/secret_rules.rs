@@ -23,6 +23,7 @@ pub(crate) struct RegexRule {
 
 pub(crate) static AWS_ACCESS_KEY_REGEX: OnceLock<Regex> = OnceLock::new();
 pub(crate) static PRIVATE_KEY_REGEX: OnceLock<Regex> = OnceLock::new();
+static KEYLESS_PRIVATE_KEY_BODY_REGEX: OnceLock<Regex> = OnceLock::new();
 pub(crate) static JWT_TOKEN_REGEX: OnceLock<Regex> = OnceLock::new();
 pub(crate) static URL_EMBEDDED_CREDENTIALS_REGEX: OnceLock<Regex> = OnceLock::new();
 pub(crate) static API_KEY_PATTERN_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -43,8 +44,8 @@ pub(crate) const SENSITIVE_PATTERNS: &[RegexRule] = &[
         rule_id: "sensitive-data.private-key",
         regex: &PRIVATE_KEY_REGEX,
         pattern: concat!(
-            r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?",
-            r"PRIVATE KEY-----"
+            r"-----BEGIN (?:(?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?",
+            r"PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
         ),
         message: "Private key block detected.",
     },
@@ -346,8 +347,8 @@ fn is_documented_sample(matched_value: &str) -> bool {
 /// Returning true keeps an intentionally safe example or duplicate finding out of the user's report.
 ///
 /// `capture` is the match under review, and `rule_id` picks the rule-specific policy applied after the documented-sample check.
-/// `source` is the whole file text and `config` the rule settings, both used only by the GCP private-key overlap check.
-/// Returns true for a documented sample, a placeholder credential URL, an all-X AWS key body or a GCP-covered private key.
+/// `source` is the whole file text and `config` the rule settings, both used only by the private-key checks.
+/// Returns true for a documented sample, a placeholder credential URL, an all-X AWS key body, a GCP-covered private key, or a block without a key.
 fn regex_match_should_be_suppressed(
     source: &str,
     config: &Config,
@@ -364,7 +365,11 @@ fn regex_match_should_be_suppressed(
             credential_url_is_placeholder(capture.as_str())
         }
         // Hide the generic private-key duplicate only when the enabled GCP rule will show the user a more specific finding.
-        "sensitive-data.private-key" => gcp_finding_contains_private_key(source, config, capture),
+        "sensitive-data.private-key" => {
+            gcp_finding_contains_private_key(source, config, capture)
+                || private_key_body_is_masked(source, capture)
+                || private_key_block_holds_no_key(source, capture)
+        }
         // A body that is entirely X shows where a key goes and names no credential (FAMILY-CONTRACT.md section 5).
         // Only the whole body counts: a real key may contain a run of X, and hiding it would hide a live credential.
         "sensitive-data.aws-access-key" => capture.as_str()[4..].bytes().all(|byte| byte == b'X'),
@@ -386,6 +391,44 @@ fn credential_url_is_placeholder(value: &str) -> bool {
         || lower.contains(":password@")
         || lower.contains(":changeme@")
         || lower.contains(":placeholder@")
+}
+
+/// Check whether a mask stands where the key should be: three or more dots, asterisks or capital X in a row.
+/// Line breaks, written as `\n` or not, indentation and comment marks may stand beside it (FAMILY-CONTRACT.md section 5).
+///
+/// `capture` is the header in `source`, and the footer has the same label.
+/// Returns false for an empty body, for other text such as the first letters of a key, and when that footer does not follow.
+fn private_key_body_is_masked(source: &str, capture: &regex::Match<'_>) -> bool {
+    let after_header = &source[capture.end()..];
+    let rest = after_header.trim_start_matches(|c| " \t\r\n#/*.X\\nrt".contains(c));
+    let body = &after_header[..after_header.len() - rest.len()];
+    let text = ["\\n", "\\r", "\\t"]
+        .iter()
+        .fold(body.to_string(), |text, line_break| {
+            text.replace(line_break, " ")
+        });
+    rest.starts_with(&capture.as_str().replacen("BEGIN", "END", 1))
+        && !text.contains(['\\', 'n', 'r', 't'])
+        && ["...", "***", "XXX"].iter().any(|mask| text.contains(mask))
+}
+
+/// Check whether nothing, or only a placeholder in angle brackets such as `<your key here>`, stands between the markers.
+/// The placeholder is at most 60 plain characters, which is shorter than any key (FAMILY-CONTRACT.md section 5).
+///
+/// `capture` is the header in `source`, and the footer has the same label.
+/// Returns false for any other text, and when that footer does not follow, so a bare header keeps its finding.
+fn private_key_block_holds_no_key(source: &str, capture: &regex::Match<'_>) -> bool {
+    // Around the placeholder: line breaks, real, escaped or continued with a backslash, indentation, and comment marks.
+    let body = static_regex(
+        &KEYLESS_PRIVATE_KEY_BODY_REGEX,
+        concat!(
+            r"^(?:[ \t\r#/]|\\(?:[nrt]|\r?\n)|\n(?:[ \t]*\*)?)*",
+            r"(?:<[A-Za-z0-9 _.,'-]{1,60}>(?:[ \t\r#/]|\\(?:[nrt]|\r?\n)|\n(?:[ \t]*\*)?)*)?"
+        ),
+    );
+    let after_header = &source[capture.end()..];
+    let body_length = body.find(after_header).map_or(0, |found| found.end());
+    after_header[body_length..].starts_with(&capture.as_str().replacen("BEGIN", "END", 1))
 }
 
 /// Check whether an enabled GCP finding covers the same private-key match.

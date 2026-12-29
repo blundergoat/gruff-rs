@@ -126,3 +126,29 @@ fn consume_binary_block<'a>(lines: &mut impl Iterator<Item = &'a str>) -> bool {
     }
     false
 }
+
+/// Returns true if the Git metadata `line` reports dissimilarity or a similarity below 100%.
+/// An unreadable similarity percentage also requires a hunk or binary marker before the section can be accepted.
+pub(super) fn similarity_needs_content_diff(line: &str) -> bool {
+    if line.starts_with("dissimilarity index ") {
+        return true;
+    }
+    let Some(rest) = line.strip_prefix("similarity index ") else {
+        return false;
+    };
+    let pct_text = rest.trim().trim_end_matches('%');
+    pct_text.parse::<u32>().map_or(true, |value| value < 100)
+}
+
+/// Extract the new-side blob hex prefix from a Git `index <old>..<new>[ <mode>]` line.
+///
+/// `rest` is the text immediately after `"index "`.
+/// Returns the lowercase hex prefix when it is at least 4 hex digits and not all zeroes, otherwise None.
+pub(super) fn parse_git_index_new_blob(rest: &str) -> Option<String> {
+    let range = rest.split_whitespace().next()?;
+    let (_, new_hash) = range.split_once("..")?;
+    let valid_hex = new_hash.len() >= 4
+        && new_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && new_hash.bytes().any(|byte| byte != b'0');
+    valid_hex.then(|| new_hash.to_ascii_lowercase())
+}

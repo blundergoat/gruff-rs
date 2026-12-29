@@ -238,6 +238,13 @@ fn hook_diff_checks_changed_files_reached_through_links() {
     let root = project.path();
     symlink("src", root.join("linked")).expect("directory link");
     symlink("src/lib.rs", root.join("linked.rs")).expect("file link");
+    fs::write(
+        root.join("src/other.rs"),
+        format!(
+            "{UNWRAP_SOURCE}/// Other.\npub fn other(v: Option<i32>) -> i32 {{ v.unwrap() }}\n"
+        ),
+    )
+    .expect("alternate link target");
     commit_all(root);
     let added = "/// Added.\npub fn added(v: Option<i32>) -> i32 { v.unwrap() }\n";
     fs::write(root.join("src/lib.rs"), format!("{UNWRAP_SOURCE}{added}")).expect("edit");
@@ -277,6 +284,36 @@ fn hook_diff_checks_changed_files_reached_through_links() {
             assert_eq!(lines, [4], "{operand} on {command}");
         }
     }
+    // A new tracked alias has no old code of its own, even if its target already existed at HEAD.
+    symlink("src/lib.rs", root.join("added.rs")).expect("new file link");
+    assert!(Command::new("git")
+        .current_dir(root)
+        .args(["add", "added.rs"])
+        .status()
+        .unwrap()
+        .success());
+    let staged = run(
+        root,
+        "hook added.rs --diff staged --diff-git-unsafe --no-config --fail-on-new",
+    );
+    assert_eq!(staged.status.code(), Some(1), "{staged:?}");
+    assert!(rows(&staged, "findings")
+        .iter()
+        .any(|row| row["ruleId"] == "waste.unwrap-expect" && row["line"] == 2));
+    // Retargeting an existing link compares the old target at HEAD to the new target.
+    fs::remove_file(root.join("linked.rs")).expect("old link");
+    symlink("src/other.rs", root.join("linked.rs")).expect("retargeted link");
+    let retargeted = run(
+        root,
+        "hook linked.rs --diff HEAD --diff-git-unsafe --no-config --fail-on-new",
+    );
+    assert_eq!(retargeted.status.code(), Some(1), "{retargeted:?}");
+    let lines: Vec<_> = rows(&retargeted, "findings")
+        .into_iter()
+        .filter(|row| row["ruleId"] == "waste.unwrap-expect")
+        .map(|row| row["line"].clone())
+        .collect();
+    assert_eq!(lines, [4]);
 }
 
 /// Neither Git nor a patch shows the changes behind a link that leaves the project, so the run must not pass with nothing checked.

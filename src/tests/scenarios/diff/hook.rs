@@ -598,6 +598,40 @@ pub(crate) fn hook_diff_base_export_handles_more_names_than_a_command_line_holds
     }
 }
 
+/// A helper that starts shipping must not lose its new warnings to an invented production finding in the Git base.
+#[test]
+fn hook_base_accounts_for_unchanged_owners_of_a_named_helper() {
+    let _guard = analysis_lock();
+    let repo = tempdir().expect("tempdir");
+    let root = repo.path();
+    init_git_repo(root);
+    fs::create_dir_all(root.join("src/panel")).unwrap();
+    fs::write(root.join("src/lib.rs"), "mod panel;\nmod live;\n").unwrap();
+    fs::write(root.join("src/panel.rs"), "#[cfg(test)] mod fake;\n").unwrap();
+    let child = "src/panel/fake.rs";
+    fs::write(root.join(child), "fn stop() { panic!(\"missing\"); }\n").unwrap();
+    let options = AnalysisOptions {
+        diff: Some(DiffSelection::PriorFiles {
+            mode: "HEAD".into(),
+            files: BTreeSet::from([child.into()]),
+        }),
+        ..default_test_options()
+    };
+    write_config(
+        root,
+        "rules:\n  select: [error-handling.production-panic]\n",
+    );
+    let config = load_config(root, &options).unwrap();
+    for (other, expected) in [("", 0), ("#[path = \"panel/fake.rs\"] mod shared;", 1)] {
+        fs::write(root.join("src/live.rs"), other).unwrap();
+        git(root, &["add", "-A"]);
+        let tree = crate::changed_region::git_output(root, &["write-tree".into()]).unwrap();
+        let prior = crate::hook::diff_base_stable_identities(root, &options, &config, tree.trim())
+            .expect("base identities");
+        assert_eq!(prior.values().sum::<usize>(), expected, "{other}");
+    }
+}
+
 /// A reviewed occurrence cannot hide a second occurrence introduced by the edit.
 #[test]
 pub(crate) fn hook_diff_new_only_keeps_a_newly_added_duplicate_line_finding() {
@@ -633,6 +667,98 @@ pub(crate) fn hook_diff_new_only_keeps_a_newly_added_duplicate_line_finding() {
         1,
         "count-based new-only suppresses only the pre-existing occurrence; the new duplicate survives"
     );
+}
+
+/// Position identifies one of several functions with the same name only while the file holds as many of them as before.
+/// A trait's default method counts like any other function.
+#[test]
+fn hook_size_crossings_pair_same_named_functions_by_count() {
+    let _guard = analysis_lock();
+    let repo = tempdir().expect("tempdir");
+    init_git_repo(repo.path());
+    std::fs::create_dir_all(repo.path().join("src")).expect("src");
+    // Each entry is the length of one `grow`: a trait's default method for `trait`, or a function in its own module for `mod`.
+    let write = |functions: &[(&str, usize)]| {
+        let functions = functions.iter().enumerate().map(|(index, (container, lines))| {
+            let body = "    value += 1;\n".repeat(lines - 3);
+            format!("{container} Part{index} {{\nfn grow(mut value: i32) -> i32 {{\n{body}    value\n}}\n}}\n")
+        });
+        let source = functions.collect::<String>();
+        std::fs::write(repo.path().join("src/lib.rs"), source).expect("source");
+    };
+    let options = hook_diff_test_options();
+    let modules = |lengths: &[usize]| lengths.iter().map(|lines| ("mod", *lines)).collect();
+    let three: Vec<(&str, usize)> = modules(&[5, 60, 80]);
+    for (before, after, crossings) in [
+        (three.clone(), modules(&[5, 76, 80]), 1),
+        (three.clone(), modules(&[6, 60, 80]), 0),
+        (three.clone(), modules(&[60, 80]), 0),
+        (three, modules(&[5, 5, 60, 80]), 0),
+        (vec![("trait", 60)], vec![("trait", 76)], 1),
+        (vec![("trait", 60), ("mod", 80)], vec![("mod", 80)], 0),
+    ] {
+        write(&before);
+        git(repo.path(), &["add", "src/lib.rs"]);
+        git(repo.path(), &["commit", "--allow-empty", "-m", "before"]);
+        write(&after);
+        let mut report = analyse_lib_no_config(repo.path());
+        crate::hook::apply_size_comparison(
+            &mut report,
+            repo.path(),
+            &options,
+            &Config::default(),
+            "HEAD",
+        )
+        .expect("comparison");
+        let crossed = report
+            .findings
+            .iter()
+            .filter(|row| row.rule_id == "size.function-length")
+            .filter(|row| row.baseline_status.as_deref() == Some("unchanged"));
+        assert_eq!(crossed.count(), crossings, "{before:?} to {after:?}");
+    }
+}
+
+/// A piped patch has no earlier version to compare, but a file it adds or renames had no whole-file finding at that path before.
+#[test]
+fn hook_reports_the_length_of_a_file_a_piped_patch_introduces() {
+    let _guard = analysis_lock();
+    let dir = tempdir().expect("tempdir");
+    write_named_oversized_rust_file(dir.path(), "src/long.rs", 1005);
+    let source = fs::read_to_string(dir.path().join("src/long.rs")).expect("source");
+    let added_lines = source.trim_end().replace('\n', "\n+");
+    let added = format!("diff --git a/src/long.rs b/src/long.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/long.rs\n@@ -0,0 +1,1005 @@\n+{added_lines}\n");
+    let rename = |percent: usize| {
+        format!("diff --git a/src/old.rs b/src/long.rs\nsimilarity index {percent}%\nrename from src/old.rs\nrename to src/long.rs\n")
+    };
+    let edit = |from: &str| {
+        format!("--- a/src/{from}.rs\n+++ b/src/long.rs\n@@ -3 +3 @@\n-pub const OLD: usize = 2;\n+pub const FILLER_2: usize = 2;\n")
+    };
+    let git_edit = format!("diff --git a/src/long.rs b/src/long.rs\n{}", edit("long"));
+    let patch_path = dir.path().join("change.patch");
+    for (patch, reported) in [
+        (added, true),
+        (rename(100), true),
+        (rename(99) + &edit("old"), true),
+        (git_edit, false),
+    ] {
+        fs::write(&patch_path, &patch).expect("patch write");
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from("src/long.rs")],
+            diff: Some(DiffSelection::Patch {
+                path: patch_path.clone(),
+                scope: ChangedScope::Symbol,
+            }),
+            ..hook_diff_test_options()
+        };
+        let report = run_project_analysis(dir.path(), options).expect("analysis");
+        let hook = render_hook_value(report, true, false);
+        let findings = hook["findings"].as_array().expect("findings");
+        let has_length = findings
+            .iter()
+            .any(|row| row["ruleId"] == "size.file-length");
+        assert_eq!(has_length, reported, "{}", &patch[..60]);
+    }
 }
 
 /// Renders `report` as hook output and parses the JSON text back into a value for assertions.

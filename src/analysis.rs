@@ -1,7 +1,7 @@
 //! Project analysis reads selected files, runs rule families, and assembles report evidence.
 //!
 //! A developer can scan a directory or name individual files.
-//! External test-module ownership is proved only from the selected, parsed directory scan.
+//! A partial scan can also read unselected module owners to decide which helpers are test-only.
 
 use super::*;
 use crate::analysis_workers::{analyse_discovered_sources_with_artifacts, AnalysisArtifacts};
@@ -612,22 +612,17 @@ fn analyse_in_project(
     if diff_filter.is_none() || !discovery.files.is_empty() {
         diagnostics.extend(excluded_security_rule_diagnostics(config));
     }
+    let project_files = discover_project_rust_universe(project_root, options, config);
     let coverage = project_coverage(
-        project_root,
-        options,
-        config,
+        &project_files,
         &discovery,
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
     );
-    // Siblings can fill a gap introduced by the diff, but an earlier operand can hide a production owner.
-    if discovery.test_module_parents.is_some()
-        && !coverage
-            .discoverable_rust_files
-            .is_subset(&pre_diff_rust_paths)
-    {
-        discovery.test_module_parents = None;
-    }
+    discovery.module_context = project_files
+        .into_iter()
+        .filter(|file| !coverage.analysed_rust_files.contains(&file.display_path))
+        .collect();
     let inputs = collect_report_inputs(
         project_root,
         options,
@@ -689,31 +684,29 @@ fn collect_report_inputs(
     let lint_scopes = &scan.lint_scopes_by_file;
     // Apply configured, built-in, and inline suppressions before baseline matching or generation.
     // This keeps explicit exclusions ahead of baseline states and out of newly generated baselines (`baseline.v3.json`).
-    let (mut findings, summaries, suppressed_findings) =
+    let (findings, summaries, suppressed_findings) =
         apply_all_suppressions(scan.findings, config, project_root, lint_scopes);
     let all_findings = findings.clone();
-    let excluded_identities = baseline::excluded_baseline_identities(&suppressed_findings);
-    let (baseline_report, per_rule_deltas, all_findings_summary) = resolve_run_baseline(
-        project_root,
-        options,
-        &mut findings,
-        &scan.function_blocks_by_file,
-        &excluded_identities,
-        &mut diagnostics,
-        whole_project,
-    )?;
-    let inputs = ReportInputs {
+    let mut inputs = ReportInputs {
         discovery,
         diagnostics,
-        findings,
-        baseline_report,
-        suppressions: report_suppressions(summaries, suppressed_findings),
-        per_rule_deltas,
-        suppressed_count: None,
-        all_findings_summary: Some(all_findings_summary),
         all_findings,
+        findings,
+        baseline_report: None,
+        suppressions: report_suppressions(summaries, suppressed_findings),
+        per_rule_deltas: None,
+        suppressed_count: None,
+        all_findings_summary: None,
         machine_diff: machine_diff_context(options, diff_filter),
     };
+    resolve_run_baseline(
+        project_root,
+        options,
+        config,
+        &mut inputs,
+        &scan.function_blocks_by_file,
+        whole_project,
+    )?;
     Ok(apply_changed_region_to_inputs(
         project_root,
         options,
@@ -785,12 +778,10 @@ fn name_findings(findings: &mut [Finding], blocks_by_file: &BTreeMap<String, Vec
     };
     for (finding, named) in findings.iter_mut().zip(identities) {
         // The subject travels beside the identity so a consumer can recompute the identity from the payload alone.
-        let (identity, subject) = match named {
-            Some(named) => (Some(named.identity), Some(named.subject)),
-            None => (None, None),
-        };
-        finding.baseline_identity = identity;
-        finding.baseline_subject = subject;
+        finding.function_slots = named.as_ref().map_or(0, |named| named.function_slots);
+        finding.has_moved_ordinal = named.as_ref().is_some_and(|named| named.has_moved_ordinal);
+        (finding.baseline_identity, finding.baseline_subject) =
+            named.map(|named| (named.identity, named.subject)).unzip();
     }
 }
 
@@ -815,7 +806,7 @@ fn apply_changed_region_to_inputs(
     project_root: &Path,
     options: &AnalysisOptions,
     config: &Config,
-    inputs: ReportInputs,
+    mut inputs: ReportInputs,
     diff_filter: Option<&ResolvedDiffFilter>,
     analysed_paths: &BTreeSet<String>,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
@@ -823,6 +814,11 @@ fn apply_changed_region_to_inputs(
     let Some(diff_filter) = diff_filter.filter(|filter| !filter.files_only) else {
         return inputs;
     };
+    if let Some(machine_diff) = &mut inputs.machine_diff {
+        // The filter below drops these when the patch also edits other lines, so set them aside for the hook first.
+        machine_diff.introduced_findings =
+            introduced_file_findings(&inputs.findings, &diff_filter.patch);
+    }
     let discovery = inputs.discovery.clone();
     let baseline_report = inputs.baseline_report.clone();
     let all_findings = inputs.all_findings.clone();
@@ -854,6 +850,15 @@ fn apply_changed_region_to_inputs(
     }
 }
 
+/// Returns the whole-file `findings` on files that `patch` adds, renames or copies, in their original order.
+fn introduced_file_findings(findings: &[Finding], patch: &DiffPatchLineMap) -> Vec<Finding> {
+    let is_introduced = |row: &&Finding| {
+        let path = normalize_report_path(&row.file_path);
+        row.scope == FindingScope::File && patch.introduced_files.contains(&path)
+    };
+    findings.iter().filter(is_introduced).cloned().collect()
+}
+
 /// Describe the diff that narrowed this run for the report's machine context.
 ///
 /// `options` supplies the requested diff selection and `diff_filter` the resolved filter whose patch lists the changed files.
@@ -876,6 +881,7 @@ fn machine_diff_context(
     Some(MachineDiffContext {
         mode,
         changed_files: filter.patch.changed_files().into_iter().collect(),
+        introduced_findings: Vec::new(),
     })
 }
 
@@ -895,50 +901,58 @@ fn changed_scope_all_summary(
     )
 }
 
-/// What meeting the baseline produced: the report section, per-rule movement, and the pre-baseline summary.
-///
-/// The summary is taken before suppression drops the unchanged findings, so a gate scoped to everything can
-/// still count the debt the user has already accepted.
-type RunBaseline = (Option<BaselineReport>, Option<Vec<RuleDelta>>, Summary);
-
-/// Meet the baseline for this run and turn every collision it found into a diagnostic the user reads.
-///
-/// Eligible findings with a usable symbol are named by rule, file, symbol and declaration ordinal.
-/// Findings of one rule on one function share an identity; a same-named function gets another ordinal, so one review cannot cover both.
-///
-/// `project_root` and `options` locate the baseline; applying it can drop entries from `findings` and sets `baseline_status` on the rest.
-/// `function_blocks_by_file` supplies declaration positions, and `excluded_identities` keeps counts for findings an `exclude` entry removed.
-/// `diagnostics` gains one `baseline-collision` entry per collision.
-/// Set `whole_project` for a full scan. Missing findings count as resolved only when diagnostics also confirm that the source checks completed.
-/// A failure in `diagnostics` stops a generated baseline from being written, so the existing file keeps its reviews.
-///
-/// Returns the report section, per-rule deltas and pre-baseline summary; Err holds a resolution failure.
-/// Both sections are None without a baseline, and the deltas are also None for a generated baseline or an empty delta list.
+/// Apply or save reviews for `inputs`, preserving the pre-baseline summary for gates.
+/// `project_root`, `options` and `config` identify the destination and which rules were active.
+/// `function_blocks_by_file` supplies declaration positions. Only a complete `whole_project` scan can resolve reviews.
+/// Returns unit on success or an error if the baseline cannot be checked, applied or saved.
 fn resolve_run_baseline(
     project_root: &Path,
     options: &AnalysisOptions,
-    findings: &mut Vec<Finding>,
+    config: &Config,
+    inputs: &mut ReportInputs,
     function_blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
-    excluded_identities: &BTreeMap<String, usize>,
-    diagnostics: &mut Vec<RunDiagnostic>,
     whole_project: bool,
-) -> Result<RunBaseline, String> {
-    // An invalid scan, such as one with a file that does not parse, would replace accepted reviews with partial findings.
+) -> Result<(), String> {
+    let findings = &mut inputs.findings;
+    let diagnostics = &mut inputs.diagnostics;
     if options.generate_baseline.is_some() && diagnostics.iter().any(RunDiagnostic::is_failure) {
-        return Ok((None, None, summarize(findings)));
+        inputs.all_findings_summary = Some(summarize(findings));
+        return Ok(());
     }
+    let check = |document: &BaselineData| {
+        baseline::check_save(
+            project_root,
+            options,
+            config,
+            &inputs.discovery,
+            diagnostics,
+            document,
+        )
+    };
+    let excluded_identities =
+        baseline::excluded_baseline_identities(&inputs.suppressions.suppressed_findings);
     let position = declaration_position_from_blocks(function_blocks_by_file);
     let (resolution, summary) = resolve_baseline(
         project_root,
         options,
         findings,
         &position,
-        excluded_identities,
+        &excluded_identities,
         whole_project && ProjectCoverage::sources_complete(diagnostics),
+        &check,
     )?;
     let (report, deltas, collisions) = baseline::split_baseline_resolution(resolution);
+    if let Some(report) = &report {
+        diagnostics.extend(baseline::review_diagnostic(
+            &report.uncertain,
+            !findings.is_empty(),
+        ));
+    }
     diagnostics.extend(baseline::collision_diagnostics(&collisions));
-    Ok((report, deltas, summary))
+    inputs.baseline_report = report;
+    inputs.per_rule_deltas = deltas;
+    inputs.all_findings_summary = Some(summary);
+    Ok(())
 }
 
 /// Collect the display path of every analysed source file, Rust or not.
@@ -961,13 +975,12 @@ fn rust_display_paths(files: &[SourceFile]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Compare `discovery` with `pre_diff_rust_paths` to record whether `diff_filter` removed Rust files, even when no rule needs a full scan.
-/// Use `project_root`, `options` and `config` to rediscover all Rust paths for unused private items or unwrap checks.
-/// Returns both path sets with `parse_incomplete` initially false. With both rules off, the analysed paths stand in for the discoverable set.
+/// Compare what this run scans with the whole project, and record whether `diff_filter` removed Rust files.
+///
+/// `project_files` are the project's Rust files, `discovery` holds the selected ones, and `pre_diff_rust_paths` the ones selected before the diff.
+/// Returns both path sets with `parse_incomplete` initially false.
 fn project_coverage(
-    project_root: &Path,
-    options: &AnalysisOptions,
-    config: &Config,
+    project_files: &[SourceFile],
     discovery: &DiscoveryResult,
     pre_diff_rust_paths: &BTreeSet<String>,
     diff_filter: Option<&ResolvedDiffFilter>,
@@ -977,41 +990,30 @@ fn project_coverage(
     let diff_selection_narrowed = diff_filter.is_some_and(|filter| {
         !filter.explicit_ranges && !pre_diff_rust_paths.is_subset(&analysed_rust_files)
     });
-    let needs_universe = config.is_rule_enabled("dead-code.unused-private-item-candidate")
-        || config.is_rule_enabled("waste.unwrap-expect");
-    // Without the two rules that reason across the whole crate, the scanned files are all the coverage the rules need.
-    if !needs_universe {
-        return ProjectCoverage {
-            discoverable_rust_files: analysed_rust_files.clone(),
-            analysed_rust_files,
-            diff_selection_narrowed,
-            parse_incomplete: false,
-        };
-    }
-
-    let discoverable_rust_files = discover_project_rust_universe(project_root, options, config);
     ProjectCoverage {
-        discoverable_rust_files,
+        discoverable_rust_files: rust_display_paths(project_files),
         analysed_rust_files,
         diff_selection_narrowed,
         parse_incomplete: false,
     }
 }
 
-/// Find every Rust source a whole-project scan would discover, regardless of the paths and diff this run requested.
+/// Find Rust sources and Cargo manifests a whole-project scan would discover, independent of the selected paths and diff.
 ///
 /// `project_root` is where discovery starts and `config` supplies its settings.
 /// `options` is cloned with its paths replaced by `.` and its diff cleared, so every other discovery option still applies.
-/// Returns the sorted Rust display paths found, empty when the project has none.
+/// Returns files in path order. Only Rust sources count toward project coverage.
 fn discover_project_rust_universe(
     project_root: &Path,
     options: &AnalysisOptions,
     config: &Config,
-) -> BTreeSet<String> {
-    let mut universe_options = options.clone();
-    universe_options.paths = vec![PathBuf::from(".")];
-    universe_options.diff = None;
-    rust_display_paths(&discover_sources(project_root, &universe_options, config).files)
+) -> Vec<SourceFile> {
+    let mut project_options = options.clone();
+    project_options.paths = vec![PathBuf::from(".")];
+    project_options.diff = None;
+    let mut files = discover_sources(project_root, &project_options, config).files;
+    files.retain(|file| file.is_rust || file.absolute_path.ends_with("Cargo.toml"));
+    files
 }
 
 /// Check whether a caller's targets cover enough of the project to run project-wide rules in a test.
@@ -1029,9 +1031,7 @@ pub(crate) fn project_coverage_for_test(
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);
     apply_diff_file_selection(&mut discovery, diff_filter.as_ref());
     Ok(project_coverage(
-        project_root,
-        options,
-        config,
+        &discover_project_rust_universe(project_root, options, config),
         &discovery,
         &pre_diff_rust_paths,
         diff_filter.as_ref(),
@@ -1217,7 +1217,7 @@ pub(crate) fn failed_run_report(
         &Config::default(),
         ReportInputs {
             discovery: DiscoveryResult {
-                test_module_parents: None,
+                module_context: Vec::new(),
                 complete_root: false,
                 files: Vec::new(),
                 missing_paths: Vec::new(),

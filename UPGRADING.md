@@ -1,22 +1,24 @@
 # Upgrading
 
-`gruff-rs` follows SemVer with one explicit caveat: the `0.8.x` line is
-"mostly stable", which means the surface listed below is locked across `0.8.x`
+`gruff-rs` follows SemVer with one explicit caveat: the `0.9.x` line is
+"mostly stable", which means the surface listed below is locked across `0.9.x`
 releases, but the surrounding edges may evolve.
 
 ## Refresh your config after upgrading
 
-After upgrading `gruff-rs`, save a copy of `.gruff-rs.yaml` and run `gruff-rs init --force` from the project root. The command keeps `paths.ignore`, `failOn`, `deepScanBudget` and the scalar `minimumSeverity`, and rewrites everything else to the shipped defaults: every `rules` entry, `exclude`, `custom_rules`, `sensitiveExclusions`, `allowlists` and `gate`. Review the config diff and reapply any of those you still need before committing it.
+Save a copy of `.gruff-rs.yaml` before running `gruff-rs init --force`. Review the diff and the list of removed settings. The command keeps your ignored paths and settings that differ from the installed defaults. It removes matching values, including any you pinned deliberately. Add those pins back if you want to keep them across future upgrades.
 
-To keep a config as written and only drop what a release retired, run `gruff-rs migrate-config --config <old> --output <new>` instead.
+Older starters can still pin a previous default. To adopt a changed default, delete the old override and run `gruff-rs analyse .` to review the effect. If the rule has no other settings, delete its whole entry.
 
-## What is stable across `0.8.x`
+For legacy YAML, run `gruff-rs migrate-config --config .gruff-rs.yaml --output gruff-rs.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
-These will not change in a `0.8.x` release without a bump to `0.9.0`:
+## What is stable across `0.9.x`
+
+These will not change in a `0.9.x` release without a bump to `0.10.0`:
 
 - **Rule ids.** `security.process-command`, `dead-code.unused-private-function`,
   `complexity.cognitive`, etc. Baselines key on these.
-- **Finding identities.** The `gruff.baseline.v3` identity inputs (tool language,
+- **Finding identities.** The `gruff.baseline.v4` identity inputs (tool language,
   rule id, project-relative path, and subject), which baselines and SARIF
   `partialFingerprints.gruffFingerprint` use, and the hash inputs and
   serialisation of `findings[].fingerprint` (JSON).
@@ -37,6 +39,39 @@ These will not change in a `0.8.x` release without a bump to `0.9.0`:
 - **Exit codes.** `0` clean, `1` finding at the `--fail-on` threshold, `2`
   fatal diagnostic (parse error, missing path, etc).
 
+## What changes in `0.9.0`
+
+Your config from `0.8.0` still loads, and the JSON report and hook schema names stay the same.
+
+1. **BREAKING: new baselines use `gruff.baseline.v4`.** Version 0.9.0 still reads your Rust `gruff.baseline.v3` file, but it refuses to replace that file, even with `--force`. A gate such as `--fail-on-new` can fail on the first scan if a review has to be checked again. [Save the new file separately](#upgrade-a-rust-v3-baseline). A few code-scanning alerts can also close and reopen once.
+2. **Trait methods need documentation.** The documentation rules also check the methods that a trait declares, which can add many findings. If you use a baseline, review them and save it again.
+3. **A bare `--generate-baseline` saves at the project root.** To keep saving in the current directory, type `--generate-baseline gruff-baseline.json`.
+4. **A narrower scan can't replace a baseline.** `analyse --generate-baseline` exits with code `2` if it would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+
+Install `0.9.0` with `cargo install gruff-rs --locked --version 0.9.0 --root ./.cargo-tools`.
+
+### Upgrade a Rust v3 baseline
+
+Gruff numbers functions that share a name, so that a review of one never covers another. A warning on something else with the same name, such as a variable, used to take one of those numbers. A method that a trait declares had a number only while it had a warning. When you fixed such a warning, a reviewed function could come back as new, or its review could cover the wrong function. Version 0.9.0 numbers functions first and always counts trait methods.
+
+A v3 file does not say which numbers these took. If they may have moved the numbers of a name, Gruff shows every review of that name as new and reports `baseline-review-required`. It never counts those reviews as resolved. All other reviews still apply. Gruff cannot detect one case: if a public module without documentation has the same name as a function, check the reviews of that name yourself.
+
+1. Run `./.cargo-tools/bin/gruff-rs analyse .` and review any findings that come back.
+2. Save to a new file. This accepts every current finding, so fix the ones you do not accept first.
+
+   ```bash
+   ./.cargo-tools/bin/gruff-rs analyse . --generate-baseline gruff-baseline.v4.json
+   ```
+
+3. Make the new file the default. Keep the old one, because 0.8.0 cannot read v4.
+
+   ```bash
+   mv gruff-baseline.json gruff-baseline.v3.json
+   mv gruff-baseline.v4.json gruff-baseline.json
+   ```
+
+To roll back, reinstall 0.8.0 and move the v3 file back to its old name.
+
 ## What changes in `0.8.0`
 
 Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON schema names stay the same.
@@ -49,7 +84,7 @@ Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON s
 6. **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
 7. **Two more kinds of patch exit with code `2`.** `--diff-patch` and `--diff -` refuse a patch that names an added or deleted file without its content, as `git diff -D` does for deletions. They also refuse a patch made with `diff.mnemonicPrefix`. Pipe the patch without `-D`, and with `--src-prefix=a/ --dst-prefix=b/`.
 8. **A source file with a NUL byte fails a diff scan.** `analyse --diff` and `analyse --since` now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
-9. **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if `gruff-baseline.json` was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
+9. **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if the file you save to was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
 10. **A failed scan saves no baseline.** If a file does not parse, `analyse --generate-baseline` exits with code `2` and writes nothing. Fix the file or add it to `paths.ignore`, then save again.
 11. **`migrate-config` rejects repeated keys.** Remove duplicate keys from the old config before you run it. Scans still use the last value.
 
@@ -156,9 +191,9 @@ at a time, so a project using more than one of them moves once. This port's reco
 
 Each entry above is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
-## What may change in `0.8.x` with deprecation
+## What may change in `0.9.x` with deprecation
 
-These can evolve inside `0.8.x` provided users get at least one minor release
+These can evolve inside `0.9.x` provided users get at least one minor release
 of warning before the change lands:
 
 - **New rules.** Default-on additions ship as new ids. Add `rules.ignore`
@@ -174,7 +209,7 @@ of warning before the change lands:
 
 ## What may change without warning
 
-- **Pre-`0.8.x` behaviour.** Each earlier line had its own "mostly stable" tier.
+- **Pre-`0.9.x` behaviour.** Each earlier line had its own "mostly stable" tier.
   `0.2.0` collected the `0.1.x` breaking changes (analyse-default flip from
   `error` to `advisory`, required config `schemaVersion`, analysis JSON schema
   bump from `gruff.analysis.v1` to `gruff.analysis.v2`, `gruff.summary.v1` to
@@ -184,7 +219,7 @@ of warning before the change lands:
   turned eight security rules on by default; `0.8.0` carries the breaks listed
   under [What changes in `0.8.0`](#what-changes-in-080). Anything that existed
   only inside an earlier line and is not named under "What is stable across
-  `0.8.x`" is not covered.
+  `0.9.x`" is not covered.
 - **Internal Rust API.** `gruff-rs` is a binary crate; its library symbols are
   `pub(crate)` and intentionally not part of the public surface. Treat
   `gruff-rs` as a CLI, not a library dependency.
@@ -418,6 +453,6 @@ All 15 removals land in `0.6.0` because accepted precision measurements put each
 
 ## Reporting compatibility regressions
 
-If a `0.8.x` upgrade silently changes a rule id, fingerprint input, exit code,
+If a `0.9.x` upgrade silently changes a rule id, fingerprint input, exit code,
 or JSON/SARIF field declared stable above, open an issue. Those are the
-load-bearing contracts and breaking them inside `0.8.x` is a bug.
+load-bearing contracts and breaking them inside `0.9.x` is a bug.

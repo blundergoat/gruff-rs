@@ -19,10 +19,10 @@ jobs:
       security-events: write # needed by upload-sarif
     steps:
       - uses: actions/checkout@v7
-      # Replace the placeholder with the reviewed commit for v0.8.0.
-      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.8.0
+      # Replace the placeholder with the reviewed commit for v0.9.0.
+      - uses: blundergoat/gruff-rs@FULL_40_CHARACTER_COMMIT_SHA # v0.9.0
         with:
-          version: 0.8.0
+          version: 0.9.0
           argv: |
             analyse
             src
@@ -37,7 +37,7 @@ jobs:
 ```
 
 Replace `FULL_40_CHARACTER_COMMIT_SHA` with the reviewed full commit SHA for
-v0.8.0 and keep `version: 0.8.0` in step with it. The SHA pins the action code;
+v0.9.0 and keep `version: 0.9.0` in step with it. The SHA pins the action code;
 `version` picks the binary, and a full-SHA caller must always supply it. An
 exact action tag can infer its matching version, but tags can move. `latest`,
 and an omitted version on a ref that is not a release tag, fail closed.
@@ -86,11 +86,14 @@ Use `--fail-on none` when the job should only publish reports.
 Generate an adoption baseline after reviewing current findings:
 
 ```sh
-./.cargo-tools/bin/gruff-rs analyse src --generate-baseline --fail-on none
+./.cargo-tools/bin/gruff-rs analyse src --generate-baseline
 ```
 
-Future scans auto-apply `gruff-baseline.json` when present. Use
-`--no-baseline` to audit the full unsuppressed result.
+Refresh the baseline with the same paths and settings used to create it. A file filter, a rule selection, a different config or a deep scan limit can leave old reviews unchecked. If a refresh would lose any of them, it exits `2` without changing the file. Use `--force` only after reviewing what will be discarded. Keep changed-line checks separate from baseline generation. A v3 baseline from `0.8.0` still loads, but [save its replacement to a separate file](../UPGRADING.md#upgrade-a-rust-v3-baseline).
+
+A successful save exits `0` when it accepts every finding. Check the receipt for sensitive findings and symbols containing `#`. They remain subject to the gate. Use `--baseline gruff-rs-baseline.json` to load a file saved with `--generate-baseline gruff-rs-baseline.json` when several Gruff tools share a folder.
+
+`analyse` and `summary` both load `gruff-baseline.json` at the project root. Use `gruff-rs summary --no-baseline .` to include reviewed findings or `gruff-rs summary --baseline reviews.json .` to select a file. An old baseline or one from another tool causes exit `2`. Treat a partial scan as incomplete even if the grade is high.
 
 ## Diff Scans
 
@@ -106,6 +109,14 @@ git diff | ./.cargo-tools/bin/gruff-rs hook src --diff - --format json --fail-on
 
 Literal `--diff -` reads a unified patch from standard input without executing Git on both `analyse` and `hook`, so it does not require `--diff-git-unsafe`; `--diff-patch` remains an `analyse` alias for patch files or stdin. Because empty stdin is accepted as a valid no-change diff, guard pipelines with `set -o pipefail` (or capture and verify the producer's exit status first) so a failed `git diff` cannot mask itself as a clean scan. `--diff-git-unsafe` stays required for every Git-executing `--diff` mode (`working-tree`, `staged`, `unstaged`, or a Git ref), `--since` and `--diff-base`.
 
+While merge conflicts remain, `--diff unstaged` checks each conflicted file in
+full. `--diff staged` exits with code 2 and names the files, because Git has no
+single staged version of them. Both apply to `analyse` and `hook`.
+
+With `hook --diff -`, whole-file findings such as `size.file-length` appear for
+files that the patch adds, renames or copies. They stay hidden for files that it
+only edits, because a patch cannot show whether such a finding is new.
+
 ## Report size crossings
 
 Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
@@ -120,7 +131,9 @@ This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
 single commit. The hook reports an already oversized function once when
 its length moves from below 1.5 times the `size.function-length` limit
 to that boundary or above. Both measurements must use the same limit
-and uniquely match the same declaration in the changed scope.
+and match the same declaration in the changed scope. Functions that share a
+name in one file are matched in order, but only if both versions have the same
+number of them. Otherwise the hook reports no crossing for that name.
 Growth within a band adds no finding. First violations follow the usual rules.
 
 Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,

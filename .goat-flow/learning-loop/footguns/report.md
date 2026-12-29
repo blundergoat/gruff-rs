@@ -1,6 +1,6 @@
 ---
 category: report
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-25
 ---
 
 ## Footgun: Internal Path Counts Include Unread Files
@@ -10,6 +10,21 @@ last_reviewed: 2026-12-04
 **Trigger phase:** VERIFY
 
 The M28 certificate test initially compared `PathSummary.analysed_files` with the number of readable files. The internal field held four discovered files. The JSON report counted one readable Rust file and showed four under `summary.discoveredFiles`. The analysed-file count subtracts both `read-error` and `read-skip-non-utf8` diagnostics in `src/machine_contract.rs` (search: "fn analysed_file_count"). The test checks both JSON counts in `src/tests/scenarios/discovery.rs` (search: "fn directory_scans_report_binary_certificate_files_and_continue").
+
+## Footgun: A Rule That Reads New Declarations Moves Saved Approvals
+
+**Status:** active | **Created:** 2026-12-25 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** When a rule starts to report on a kind of declaration it skipped before, give those findings a symbol of their own, and compare with a baseline that the released version wrote.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+A baseline row names its finding by rule, file, symbol and a number among equal symbols. `src/baseline_identity.rs` (search: `fn finding_identities_with_inventory`) gives out that number in source order. A new finding under an old name therefore takes the number of another function.
+
+On 2026-12-25 the documentation rules began to read trait methods under their bare names. Against baselines that 0.8.0 had written for 11 projects, 436 of 32,172 accepted findings came back as new, and 165 findings that nobody had accepted stayed hidden. Every rule test passed, because none of them used a baseline.
+
+These methods are now called `Store::get`, in `src/built_in_rules/comment_item_and_blocks.rs` (search: `fn rust_trait_method_blocks`). `src/built_in_rules/mod.rs` (search: `if retain_function_blocks {`) also adds them to the function list, so a changed line inside a method still finds the findings at its head.
+
+Regression coverage: `src/tests/scenarios/baseline.rs` (search: `fn a_trait_method_does_not_inherit_the_review_of_a_function_with_its_name`) and `src/tests/scenarios/diff/changed_ranges.rs` (search: `fn changed_ranges_symbol_scope_covers_the_methods_of_a_trait`).
 
 ## Footgun: Per-Format Renderer Helpers Tend To Duplicate
 

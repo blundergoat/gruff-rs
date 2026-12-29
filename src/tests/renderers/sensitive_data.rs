@@ -449,9 +449,17 @@ pub(crate) fn private_key_scan_survives_multibyte_context_window() {
 pub(crate) fn private_key_headers_report_bare_truncated_escaped_and_short_closed_material() {
     let _guard = analysis_lock();
     // Scan every supported private-key header family against the same incomplete-material policy.
-    for label in ["", "RSA ", "EC ", "DSA ", "OPENSSH "] {
-        let header = format!("-----BEGIN {label}{}-----", "PRIVATE KEY");
-        let footer = format!("-----END {label}{}-----", "PRIVATE KEY");
+    for (label, block) in [
+        ("", ""),
+        ("RSA ", ""),
+        ("EC ", ""),
+        ("DSA ", ""),
+        ("OPENSSH ", ""),
+        ("ENCRYPTED ", ""),
+        ("PGP ", " BLOCK"),
+    ] {
+        let header = format!("-----BEGIN {label}{}{block}-----", "PRIVATE KEY");
+        let footer = format!("-----END {label}{}{block}-----", "PRIVATE KEY");
         // Bare, truncated, escaped and short closed forms must each retain the user's warning.
         for material in [
             header.clone(),
@@ -482,6 +490,68 @@ pub(crate) fn private_key_headers_report_bare_truncated_escaped_and_short_closed
             assert_eq!(keys.len(), 1, "missing coverage for {label:?}");
             assert_eq!(keys[0].line, Some(2));
         }
+    }
+}
+
+/// A mask, a placeholder in angle brackets or nothing between matching markers names no credential (FAMILY-CONTRACT.md section 5).
+/// The cases use the forms of real files. Any other text there and a missing or different closing marker still might name one.
+#[test]
+pub(crate) fn private_key_block_is_silent_only_without_a_key() {
+    let _guard = analysis_lock();
+    let header = ["-----BEGIN RSA ", "PRIVATE KEY-----"].concat();
+    let footer = ["-----END RSA ", "PRIVATE KEY-----"].concat();
+    let other_footer = ["-----END EC ", "PRIVATE KEY-----"].concat();
+    for (text, expected) in [
+        (
+            format!("# key: |\n#   {header}\n#   ...\n#   {footer}\n"),
+            0,
+        ),
+        (format!("key: \"{header}\\n........\\n{footer}\"\n"), 0),
+        (format!("{header}\n****************\n{footer}\n"), 0),
+        (format!("{header}\nXXXXXXXXXXXXXXXX\n{footer}\n"), 0),
+        (format!("{header}\n..\n{footer}\n"), 1),
+        (format!("{header}\nMIIEvQ...\n{footer}\n"), 1),
+        (format!("{header}\n...nrt\n{footer}\n"), 1),
+        (format!("{header}\n...\nMIIEvQIBADANBg\n{footer}\n"), 1),
+        (format!("{header}\n{footer}\n"), 0),
+        (format!("key: \"{header}\\n{footer}\"\n"), 0),
+        (format!("b\"{header}\\n\\\n    {footer}\"\n"), 0),
+        (format!(" * {header}\n *\n * {footer}\n"), 0),
+        (
+            format!("/// {header}\n/// <Private key data here.>\n/// {footer}\n"),
+            0,
+        ),
+        (format!("{header}\n<first>\n<second>\n{footer}\n"), 1),
+        (
+            format!("{header}\n<key>MIIEvQIBADANBg</key>\n{footer}\n"),
+            1,
+        ),
+        (
+            format!("{header}\n<{}>\n{footer}\n", "MIIEvQIB".repeat(8)),
+            1,
+        ),
+        (format!("{header}\n{other_footer}\n"), 1),
+        (format!("{header}\n...\n"), 1),
+        (format!("{header}\n...\n{other_footer}\n"), 1),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        baseline_with_lib(dir.path(), "/// Probe.\npub fn entry() {}\n");
+        fs::write(dir.path().join("config.yml"), &text).expect("config fixture write");
+        let report = run_project_analysis(
+            dir.path(),
+            AnalysisOptions {
+                paths: vec![PathBuf::from("config.yml")],
+                no_config: true,
+                no_baseline: true,
+                ..default_test_options()
+            },
+        )
+        .expect("analysis succeeds");
+        let keys = report
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == "sensitive-data.private-key");
+        assert_eq!(keys.count(), expected, "{text}");
     }
 }
 

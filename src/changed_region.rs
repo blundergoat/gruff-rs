@@ -156,9 +156,6 @@ fn validate_parsed_patch(path: &Path, patch: &DiffPatchLineMap) -> Result<(), St
 /// Narrow discovery to the patch's changed files for file-based diff modes.
 /// Explicit-range mode keeps every analysed file because the ranges already scope the findings.
 ///
-/// A whole-file hook saves possible parents of changed test modules before narrowing `discovery`.
-/// These parents can establish test ownership without contributing findings or increasing the scanned file count.
-///
 /// An absent `diff_filter` leaves `discovery` untouched.
 /// Returns unit.
 pub(crate) fn apply_diff_file_selection(
@@ -173,47 +170,10 @@ pub(crate) fn apply_diff_file_selection(
     }
     let initial_count = discovery.files.len();
     let changed = diff_filter.patch.changed_files();
-    if diff_filter.files_only {
-        discovery.test_module_parents = test_module_parents(&discovery.files, &changed);
-    }
     discovery
         .files
         .retain(|file| changed.contains(&file.display_path));
     discovery.complete_root &= discovery.files.len() == initial_count;
-}
-
-/// Find possible parents of each directory-selected `tests.rs` in `changed` among the discovered `files`.
-/// Returns only unchanged siblings because selected parents already supply declarations. Returns None when no child needs context.
-fn test_module_parents(
-    files: &[SourceFile],
-    changed: &BTreeSet<String>,
-) -> Option<Vec<SourceFile>> {
-    let directories: BTreeSet<_> = files
-        .iter()
-        .filter(|file| {
-            file.origin == SourceOrigin::Directory && changed.contains(&file.display_path)
-        })
-        .filter(|file| file.absolute_path.ends_with("tests.rs"))
-        .filter_map(|file| file.absolute_path.parent())
-        .collect();
-    if directories.is_empty() {
-        return None;
-    }
-    // Any Rust sibling can load the file through a path attribute, even when its module has another name.
-    Some(
-        files
-            .iter()
-            .filter(|file| {
-                file.is_rust
-                    && file
-                        .absolute_path
-                        .parent()
-                        .is_some_and(|dir| directories.contains(dir))
-                    && !changed.contains(&file.display_path)
-            })
-            .cloned()
-            .collect(),
-    )
 }
 
 /// Build a `DiffPatchLineMap` from explicit `--changed-ranges` (e.g. `3-3,8-10`)
@@ -240,7 +200,7 @@ pub(crate) fn explicit_ranges_patch(
     Ok(line_map)
 }
 
-/// Choose files to export from `base_ref` under `project_root`. Only a directory-selected `tests.rs` needs unchanged Rust siblings.
+/// Choose files to export from `base_ref` under `project_root`. Changed Rust modules can have unchanged owners.
 /// Each `.gitignore` above a selected file comes along, because discovery skips folders such as `build/` in a project that has none.
 /// Returns the paths selected by `options` plus that context, or an error if Git cannot list the tree.
 pub(crate) fn git_base_tree_paths(
@@ -262,32 +222,76 @@ pub(crate) fn git_base_tree_paths(
             files.insert(normalize_report_path(&target.to_string_lossy()));
         }
     }
-    let directories: BTreeSet<_> = files
-        .iter()
-        .map(Path::new)
-        .filter(|path| path.ends_with("tests.rs"))
-        .filter_map(Path::parent)
-        .collect();
+    // Conventional crate roots cannot inherit a test gate. A named module can, even if no parent changed.
+    let needs_owners = files.iter().map(Path::new).any(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            && !path.ends_with("src/lib.rs")
+            && !path.ends_with("src/main.rs")
+    });
     let ignore_files: BTreeSet<_> = files
         .iter()
         .flat_map(|file| Path::new(file).ancestors().skip(1))
         .flat_map(|folder| [".gitignore", ".ignore"].map(|name| folder.join(name)))
         .collect();
-    if directories.is_empty() {
+    if !needs_owners {
         let sources = files.iter().map(PathBuf::from);
         let context: BTreeSet<_> = sources.chain(ignore_files).collect();
         return list_git_tree_files(project_root, base_ref, &context);
     }
-    // The original targets bound the lookup. Naming tests.rs alone cannot bring its siblings into the scan.
+    // Keep context within the original operands. PriorFiles still limits rule execution to the changed files.
     let mut paths = list_git_tree_paths(project_root, base_ref, &operands)?;
     paths.retain(|path| {
         let source = Path::new(path);
         files.contains(path)
-            || (source.extension().is_some_and(|ext| ext == "rs")
-                && source.parent().is_some_and(|dir| directories.contains(dir)))
+            || source
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            || source.ends_with("Cargo.toml")
+            || source.ends_with(".gitignore")
+            || source.ends_with(".ignore")
     });
     paths.extend(list_git_tree_files(project_root, base_ref, &ignore_files)?);
+    paths.sort();
+    paths.dedup();
     Ok(paths)
+}
+
+/// Query the index at `project_root`. Returns whether it contains the exact Git-relative `name`, or a Git error.
+pub(crate) fn git_tracks_file(project_root: &Path, name: &str) -> Result<bool, String> {
+    let args = git_args_with_paths(&["ls-files", "-z"], &[PathBuf::from(name)]);
+    Ok(git_output(project_root, &args)?
+        .split('\0')
+        .any(|tracked| tracked == name))
+}
+
+/// Read the content of every listed base-tree path in one `git cat-file --batch -Z` call.
+///
+/// `project_root` is the repository git runs in, and each of `base_paths` is queried at `base_ref` as a NUL-terminated `ref:./path` query.
+/// The `./` keeps each path relative to the current folder, so a nested member crate resolves its own files.
+/// When `follow_links` is true, Git resolves links inside the historical tree. Returns the batch output or a Git error.
+pub(crate) fn git_cat_file_batch(
+    project_root: &Path,
+    base_ref: &str,
+    base_paths: &[&str],
+    follow_links: bool,
+) -> Result<Vec<u8>, String> {
+    let mut queries = Vec::new();
+    for path in base_paths {
+        queries.extend_from_slice(base_ref.as_bytes());
+        queries.extend_from_slice(b":./");
+        queries.extend_from_slice(path.as_bytes());
+        queries.push(0);
+    }
+    let mut args = vec![
+        "cat-file".to_string(),
+        "--batch".to_string(),
+        "-Z".to_string(),
+    ];
+    if follow_links {
+        args.push("--follow-symlinks".to_string());
+    }
+    git_output_bytes_with_stdin(project_root, &args, &queries)
 }
 
 /// Windows allows 32,767 characters for a whole command. This limit on file names leaves room for Git's own arguments.
@@ -462,14 +466,23 @@ fn files_without_hunks(
     let is_conflict =
         |line: &str| line.starts_with("diff --cc ") || line.starts_with("* Unmerged path ");
     if patch.lines().any(is_conflict) {
-        let mut command = vec!["diff", "--relative", "--no-ext-diff"];
-        command.extend(["--name-only", "--diff-filter=U", "-z"]);
-        files.extend(git_file_names(project_root, &command, paths)?);
+        files.extend(conflicted_files(project_root, paths)?);
     }
     if matches!(comparison, GitComparison::WorkingTree(_)) {
         let command = ["ls-files", "--others", "--exclude-standard", "-z"];
         files.extend(git_file_names(project_root, &command, paths)?);
     }
+    Ok(files)
+}
+
+/// List the files under `paths` that have an unresolved merge conflict. Editing one does not resolve it; only `git add` or `git rm` does.
+/// Returns their report paths in order, or the error from running Git in `project_root`.
+fn conflicted_files(project_root: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut command = vec!["diff", "--relative", "--no-ext-diff"];
+    command.extend(["--name-only", "--diff-filter=U", "-z"]);
+    let mut files = git_file_names(project_root, &command, paths)?;
+    files.sort();
+    files.dedup();
     Ok(files)
 }
 
@@ -497,6 +510,9 @@ fn name_linked_files_as_typed(
     for ((name, _), target) in linked.iter().zip(&targets) {
         if patch.whole_files.contains(target) {
             patch.whole_files.insert(name.clone());
+        }
+        if patch.introduced_files.contains(target) {
+            patch.introduced_files.insert(name.clone());
         }
         if let Some(lines) = patch.lines_by_file.get(target).cloned() {
             patch.lines_by_file.insert(name.clone(), lines);
@@ -576,18 +592,26 @@ pub(crate) fn linked_operands(project_root: &Path, paths: &[PathBuf]) -> Vec<(St
         .collect()
 }
 
-/// Refuse a staged diff when a file staged against the same optional `base` also differs on disk.
+/// Refuse a staged diff when a merge conflict remains, or when a file staged against the same optional `base` also differs on disk.
+/// The index holds two or three versions of a conflicted file, so there is no staged version to check.
 /// An unstaged edit to a file that is not staged blocks nothing.
 ///
 /// `project_root` is the repository Git runs in, and `paths` scopes both name lists to the requested operands.
-/// Returns `Ok(())` when no staged file has unstaged edits.
-/// An `Err` carries Git's failure, or names each staged file that also has unstaged edits.
+/// Returns `Ok(())` when no staged file has a merge conflict or unstaged edits.
+/// An `Err` carries Git's failure, or names each conflicted file, or each staged file that also has unstaged edits.
 /// Returns unit on success.
 fn refuse_unstaged_edits(
     project_root: &Path,
     paths: &[PathBuf],
     base: Option<&str>,
 ) -> Result<(), String> {
+    let conflicted = conflicted_files(project_root, paths)?;
+    if !conflicted.is_empty() {
+        return Err(format!(
+            "staged changes cannot be checked while merge conflicts remain in {}; resolve and stage them, or use --diff unstaged",
+            conflicted.join(", ")
+        ));
+    }
     // Without `--cached`, `git diff` lists the files whose working-tree copy differs from the index; `-z` keeps unusual names unquoted.
     let mut arguments = vec![
         "diff",
@@ -1019,6 +1043,10 @@ pub(crate) mod nested_patch_root {
         }
         patch.lines_by_file = rebased_lines;
         patch.whole_files = rebased_whole;
+        patch.introduced_files = std::mem::take(&mut patch.introduced_files)
+            .iter()
+            .filter_map(|rel| map_relative_to_project(chosen_base, project_root, rel))
+            .collect();
     }
 
     /// Map one relative path `rel` rooted at `chosen_base` onto a normalised path relative to `project_root`.

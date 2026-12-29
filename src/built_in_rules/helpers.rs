@@ -539,21 +539,53 @@ pub(crate) fn without_trailing_comment(text: &str) -> &str {
         .map_or(text, |position| text[..position].trim_end())
 }
 
-/// Recognise Rust test infrastructure where panic and unwrap patterns are expected scaffolding.
-///
-/// Fixture inputs remain analysable because users rely on them to prove sensitive-data rules fire.
-/// `display_path` is read with forward slashes, and a path under a `fixtures/` directory is never test infrastructure.
-/// Returns true when the path is under a `tests/` directory or is a `tests.rs` file, and false otherwise.
+/// Returns true when `display_path` is in a test directory or names a standalone `tests.rs` outside fixtures.
 pub(crate) fn path_is_test_infrastructure(display_path: &str) -> bool {
-    let normalized = display_path.replace('\\', "/");
-    // Fixture files are user-like scan inputs, not test harness code to silence.
-    if normalized.contains("/fixtures/") || normalized.starts_with("fixtures/") {
-        return false;
+    let file_name = display_path.rsplit(['/', '\\']).next();
+    path_is_test_directory(display_path)
+        || (file_name == Some("tests.rs")
+            && !display_path
+                .split(['/', '\\'])
+                .any(|part| part == "fixtures"))
+}
+
+/// Returns true when `display_path` is under `tests/` or `benches/` outside fixtures. A file name alone cannot prove a test gate.
+pub(crate) fn path_is_test_directory(display_path: &str) -> bool {
+    let mut is_test = false;
+    for folder in display_path.rsplit(['/', '\\']).skip(1) {
+        match folder {
+            "fixtures" => return false,
+            "tests" | "benches" => is_test = true,
+            _ => {}
+        }
     }
-    normalized.contains("/tests/")
-        || normalized.starts_with("tests/")
-        || normalized.ends_with("/tests.rs")
-        || normalized == "tests.rs"
+    is_test
+}
+
+/// Recognise source files that a compile-test harness such as `trybuild` or `ui_test` feeds to the compiler.
+///
+/// `display_path` is read with forward slashes. These files sit below `tests/`, in a folder harnesses use for their inputs.
+/// Returns true for paths such as `tests/ui/lint.rs` or `tests/fail/missing.rs`, and false for a test program such as `tests/api.rs`.
+pub(crate) fn path_is_compile_test_input(display_path: &str) -> bool {
+    let normalized = display_path.replace('\\', "/");
+    let mut folders = normalized.rsplit('/').skip(1);
+    let holds_inputs = folders.any(|folder| {
+        matches!(
+            folder,
+            "ui" | "pass" | "fail" | "run-pass" | "compile-fail" | "compile_fail"
+        ) || folder.starts_with("ui-")
+            || folder.ends_with("_ui")
+    });
+    // `any` stopped at the harness folder, so only the folders above it are left to search.
+    holds_inputs && folders.any(|folder| folder == "tests")
+}
+
+/// Report whether any folder of a report path has the given name.
+///
+/// `path` uses forward slashes and `folder` is a bare folder name such as `tests`.
+/// Returns true for a file at any depth below such a folder, and false when only the file itself has that name.
+pub(crate) fn path_is_in_folder(path: &str, folder: &str) -> bool {
+    path.rsplit('/').skip(1).any(|part| part == folder)
 }
 
 #[cfg(test)]

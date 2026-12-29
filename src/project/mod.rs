@@ -11,7 +11,7 @@ mod manifest;
 
 pub(crate) use items::{has_export_attr, project_index_part, ProjectIndexPart};
 pub(crate) use lockfile::read_lockfile_summary;
-pub(crate) use manifest::read_manifest_summary;
+pub(crate) use manifest::{read_manifest_summary, read_repository_owner};
 
 /// Read selected `files` using the default Rust parsing and budget policy for a test.
 /// Returns the sources the scan read and its read diagnostics. Empty input has neither.
@@ -211,17 +211,21 @@ fn parse_rust_source(file: SourceFile, source: String) -> ParsedSource {
 /// A fixed limit makes a deeper file a parse error instead of leaving the outcome to the stack size the platform gives.
 const MAX_RUST_BRACKET_NESTING: usize = 256;
 
-/// Parse Rust text as `syn::parse_file` does, after refusing text whose brackets nest deeper than `MAX_RUST_BRACKET_NESTING`.
+/// Most operators in one expression, type or pattern handed to `syn`, which also recurses for each one in `!!!!ready` or `a.b().c()`.
+/// Each takes up to 4 KB of the analysis stack, and the longest expression in 110,000 published files has 2,650 of them.
+const MAX_RUST_OPERATORS: usize = 10_000;
+
+/// Parse Rust text as `syn::parse_file` does, after refusing text that nests deeper than `check_nesting` allows.
 ///
 /// `source` is a file's full text; a byte-order mark and a leading shebang line are handled exactly as `syn::parse_file` handles them.
-/// Returns the syntax tree, or Err at the first bracket past the limit, or syn's own lex or parse error.
+/// Returns the syntax tree, or Err at the first token past a limit, or syn's own lex or parse error.
 pub(crate) fn parse_rust_file(source: &str) -> syn::Result<syn::File> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     if text.starts_with("#!") && !text.starts_with("#![") {
         // syn reads this first line as a shebang or as an inner attribute, so both readings are measured before syn chooses.
-        check_text_bracket_nesting(text)?;
+        check_text_nesting(text)?;
         if let Some(newline) = text.find('\n') {
-            check_text_bracket_nesting(&text[newline..])?;
+            check_text_nesting(&text[newline..])?;
         }
         return syn::parse_file(source);
     }
@@ -229,59 +233,224 @@ pub(crate) fn parse_rust_file(source: &str) -> syn::Result<syn::File> {
     let Ok(tokens) = text.parse::<proc_macro2::TokenStream>() else {
         return syn::parse_file(source);
     };
-    check_bracket_nesting(&tokens)?;
+    check_nesting(&tokens)?;
     syn::parse2(tokens)
 }
 
 /// Parse Rust text that a rule built from part of a file, as `syn::parse_str` does, after the same nesting check.
 ///
 /// `text` was never measured with its file: removing a line from a block comment can expose brackets the comment hid.
-/// Returns the parsed `T`, or Err at the first bracket past the limit, or syn's own lex or parse error.
+/// Returns the parsed `T`, or Err at the first token past a limit, or syn's own lex or parse error.
 pub(crate) fn parse_rust_fragment<T: syn::parse::Parse>(text: &str) -> syn::Result<T> {
     let tokens = text.parse::<proc_macro2::TokenStream>()?;
-    check_bracket_nesting(&tokens)?;
+    check_nesting(&tokens)?;
     syn::parse2(tokens)
 }
 
-/// Lex `text` the way `syn` does and check its bracket nesting.
+/// Lex `text` the way `syn` does and check its nesting.
 ///
-/// Returns Ok when the text does not lex, since syn then stops at the lex error, or when every bracket is within the limit.
-/// Returns Err at the first bracket nested deeper than `MAX_RUST_BRACKET_NESTING`.
+/// Returns Ok when the text does not lex, since syn then stops at the lex error, or when `check_nesting` accepts its tokens.
+/// Returns Err at the first token past a limit.
 /// Returns unit on success.
-fn check_text_bracket_nesting(text: &str) -> syn::Result<()> {
+fn check_text_nesting(text: &str) -> syn::Result<()> {
     match text.parse::<proc_macro2::TokenStream>() {
-        Ok(tokens) => check_bracket_nesting(&tokens),
+        Ok(tokens) => check_nesting(&tokens),
         Err(_) => Ok(()),
     }
 }
 
 /// Walk `tokens` with an explicit stack, so this check cannot overflow on the nesting it guards against.
 ///
-/// Brackets inside string literals and comments are not tokens, so they never count.
-/// Returns Ok when no group nests deeper than `MAX_RUST_BRACKET_NESTING`, otherwise Err at the first such group's opening bracket.
-fn check_bracket_nesting(tokens: &proc_macro2::TokenStream) -> syn::Result<()> {
-    let mut open_groups = vec![tokens.clone().into_iter()];
+/// Text inside string literals and comments is not a token, so it never counts.
+/// Returns Ok when no group nests deeper than `MAX_RUST_BRACKET_NESTING` and no expression has more than `MAX_RUST_OPERATORS`.
+/// Otherwise returns Err at the first token past its limit.
+fn check_nesting(tokens: &proc_macro2::TokenStream) -> syn::Result<()> {
+    let mut open_groups = vec![OpenGroup::new(tokens.clone(), 0)];
     while let Some(innermost) = open_groups.last_mut() {
-        match innermost.next() {
-            Some(proc_macro2::TokenTree::Group(group)) => {
-                // `open_groups.len()` is this group's own depth: a top-level group sits at depth 1.
-                if open_groups.len() > MAX_RUST_BRACKET_NESTING {
-                    return Err(syn::Error::new(
-                        group.span_open(),
-                        format!(
-                            "brackets nest more than {MAX_RUST_BRACKET_NESTING} levels deep, so gruff-rs does not parse this file"
-                        ),
-                    ));
-                }
-                open_groups.push(group.stream().into_iter());
+        let Some(token) = innermost.tokens.next() else {
+            open_groups.pop();
+            continue;
+        };
+        innermost.count(&token);
+        let operators = innermost.operators;
+        if operators > MAX_RUST_OPERATORS {
+            return Err(syn::Error::new(
+                token.span(),
+                format!(
+                    "one expression has more than {MAX_RUST_OPERATORS} operators, so gruff-rs does not parse this file"
+                ),
+            ));
+        }
+        if let proc_macro2::TokenTree::Group(group) = token {
+            // `open_groups.len()` is this group's own depth: a top-level group sits at depth 1.
+            if open_groups.len() > MAX_RUST_BRACKET_NESTING {
+                return Err(syn::Error::new(
+                    group.span_open(),
+                    format!(
+                        "brackets nest more than {MAX_RUST_BRACKET_NESTING} levels deep, so gruff-rs does not parse this file"
+                    ),
+                ));
             }
-            Some(_) => {}
-            None => {
-                open_groups.pop();
-            }
+            open_groups.push(OpenGroup::new(group.stream(), operators));
         }
     }
     Ok(())
+}
+
+/// The inside of a bracket, read token by token.
+struct OpenGroup {
+    tokens: proc_macro2::token_stream::IntoIter,
+    /// The operators around the bracket, which are left once a new statement or item starts.
+    outside: usize,
+    /// The open `<` and closure bars, whose own commas end nothing, each with the operators up to it.
+    ///
+    /// `«` is the second `<` of a pair, which opens `<T as Trait>` or belongs to a shift. `¦` is a bar that may be an operator.
+    lists: Vec<(char, usize)>,
+    /// The operators in the expression that is being read, including those around the bracket.
+    operators: usize,
+    /// The kind of the last token.
+    last: char,
+}
+
+impl OpenGroup {
+    /// Start reading `tokens`, a bracket's content, in an expression that has `operators` so far. Returns the group.
+    fn new(tokens: proc_macro2::TokenStream, operators: usize) -> Self {
+        Self {
+            tokens: tokens.into_iter(),
+            outside: operators,
+            lists: Vec::new(),
+            operators,
+            last: '(',
+        }
+    }
+
+    /// Count `token`, the next one, when it can open or continue an expression, or go back when it ends one.
+    ///
+    /// Every nested level of `syn` takes at least one sign, one keyword or one of several brackets in a row, as in `f()()`.
+    /// Returns unit.
+    fn count(&mut self, token: &proc_macro2::TokenTree) {
+        let kind = token_kind(token);
+        let last = std::mem::replace(&mut self.last, kind);
+        let follows_value = matches!(last, 'a' | '1' | ')' | '}');
+        match kind {
+            ';' => self.end_statement(),
+            // `=>` starts the body of a match arm.
+            '>' if last == '=' => self.end_statement(),
+            // `</p>` and `/>` end an element in a markup macro, and no Rust expression contains them.
+            '/' if last == '<' => self.end_statement(),
+            '>' if last == '/' => self.end_statement(),
+            'a' | 'k' | '1' | '#' | '\'' if last == '}' => self.end_statement(),
+            ',' => self.end_item(),
+            // No value ends after `'a` in `break 'a |x, y| x`, or after the attribute in `#[a] |x, y| x`.
+            'a' if last == '\'' => self.last = 'k',
+            ')' if last == '#' => self.last = 'k',
+            'a' | '1' | '#' => {}
+            // `::` is one operator, which nests in `use a::b::c`.
+            ':' if last == ':' => {}
+            // `a..=b` is one operator. Without a start, as in `.. ..b`, ranges can nest, so all their signs count.
+            '.' if follows_value => {
+                self.operators += 1;
+                self.last = '~';
+            }
+            '.' if last == '~' => self.last = '…',
+            '=' if last == '…' => {}
+            // The lines of a long module comment are attributes such as `#![doc = "..."]`.
+            '!' if last == '#' => {}
+            // Blocks in a row are statements, or belong to keywords that have been counted.
+            '}' => {}
+            ')' => self.operators += usize::from(matches!(last, ')' | '}')),
+            '<' => self.count_less_than(last),
+            // The `>` of `->` closes nothing.
+            '>' if last != '-' && matches!(self.lists.last(), Some(('<' | '«', _))) => {
+                self.operators += 1;
+                self.lists.pop();
+            }
+            '|' => self.count_bar(last, is_joined(token)),
+            _ => self.operators += 1,
+        }
+    }
+
+    /// Count a `<`, which follows a token of the kind `last`. Returns unit.
+    fn count_less_than(&mut self, last: char) {
+        match last {
+            // After a number or a bracket, `<` compares or shifts, as in the table `[1 << 0, 1 << 1]`, so it opens no list.
+            '1' | ')' => {
+                self.operators += 1;
+                self.last = '«';
+            }
+            '«' => self.operators += 1,
+            _ => {
+                // Nested generics need twice the stack of any other level.
+                self.operators += 2;
+                let opened = if last == '<' { '«' } else { '<' };
+                self.lists.push((opened, self.operators));
+            }
+        }
+    }
+
+    /// Count a `|`, which follows a token of the kind `last`. `joined` says that it touches the next sign, as in `||`. Returns unit.
+    fn count_bar(&mut self, last: char, joined: bool) {
+        self.operators += 1;
+        if matches!(self.lists.last(), Some(('|', _))) {
+            self.lists.pop();
+            return;
+        }
+        match last {
+            // The second sign of `a || b` opens nothing.
+            '¦' => {}
+            'a' | '1' | ')' | '}' => {
+                if joined {
+                    self.last = '¦';
+                }
+            }
+            // After `a?` or `a::<T>` the bar may be an operator, so the next bar does not close this list.
+            '?' | '>' => self.lists.push(('¦', self.operators)),
+            _ => self.lists.push(('|', self.operators)),
+        }
+    }
+
+    /// Go back to the operators in front of the item that a comma ends. Returns unit.
+    fn end_item(&mut self) {
+        // `<T as Trait>` holds no comma of its own, so a comma here proves a shift.
+        while matches!(self.lists.last(), Some(('«', _))) {
+            self.lists.pop();
+            self.lists.pop();
+        }
+        let list = self.lists.last();
+        self.operators = list.map_or(self.outside, |(_, operators)| *operators);
+    }
+
+    /// Go back to the operators around the bracket. Returns unit.
+    fn end_statement(&mut self) {
+        self.operators = self.outside;
+        self.lists.clear();
+    }
+}
+
+/// Tell whether `token` is a sign that touches the next one, as the first bar of `a || b` does. Returns false for `a | |x| x`.
+fn is_joined(token: &proc_macro2::TokenTree) -> bool {
+    matches!(token, proc_macro2::TokenTree::Punct(sign) if sign.spacing() == proc_macro2::Spacing::Joint)
+}
+
+/// Describe `token` by one character, so two neighbours can be compared.
+///
+/// Returns a sign as it is, `}` for a block, `)` for another bracket, `1` for a literal and `a` for a word.
+/// A keyword in front of an expression gives `k`, and one that goes on after a block, as in `{} else {}`, gives `+`.
+fn token_kind(token: &proc_macro2::TokenTree) -> char {
+    use proc_macro2::TokenTree;
+    const IN_FRONT: &[&str] = &[
+        "async", "become", "box", "break", "const", "if", "match", "move", "mut", "return",
+        "static", "while", "yield",
+    ];
+    match token {
+        TokenTree::Punct(sign) => sign.as_char(),
+        TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace => '}',
+        TokenTree::Group(_) => ')',
+        TokenTree::Literal(_) => '1',
+        TokenTree::Ident(word) if ["as", "else", "in"].iter().any(|known| word == known) => '+',
+        TokenTree::Ident(word) if IN_FRONT.iter().any(|known| word == known) => 'k',
+        TokenTree::Ident(_) => 'a',
+    }
 }
 
 /// Assemble a parsed source from its file, text, optional syntax tree, budget flag and diagnostics.

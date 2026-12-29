@@ -1,7 +1,7 @@
 //! Source records connect discovered files with parsed Rust and the scan report.
 //!
 //! A project scan records which files were selected before rules run.
-//! A file scanned alone keeps production warnings when no parent module was selected.
+//! A file scanned alone can inherit a test gate from an unselected parent.
 
 use super::*;
 
@@ -21,8 +21,7 @@ pub(crate) enum SourceOrigin {
 
 /// One selected source as the rules see it during a scan.
 ///
-/// A complete project scan can attach test-only ownership from a selected parent module.
-/// A single-file scan carries no such ownership proof.
+/// `external_test_module` says that only test modules load the file. The files that declare it prove that, selected or not.
 pub(crate) struct SourceUnit<'a> {
     pub(crate) file: &'a SourceFile,
     pub(crate) source: &'a str,
@@ -42,9 +41,9 @@ pub(crate) struct ParsedSource {
 }
 
 impl ParsedSource {
-    /// Pass the selected parent module's test-only ownership into rules for this source file.
+    /// Pass the resolved test-only ownership into rules for this source file.
     ///
-    /// `external_test_module` says whether a selected parent module owns this file as test-only code; it is copied into the unit unchanged.
+    /// `external_test_module` says whether the file is compiled only for tests.
     ///
     /// Returns a `SourceUnit` borrowing this record's file, source text, optional AST and lazily filled line-start cache.
     pub(crate) fn as_source_unit(&self, external_test_module: bool) -> SourceUnit<'_> {
@@ -138,6 +137,7 @@ pub(crate) struct ManifestSummary {
     pub(crate) package_name: Option<String>,
     pub(crate) package_description: Option<String>,
     pub(crate) package_license: Option<String>,
+    pub(crate) package_is_unpublished: bool,
     pub(crate) dependencies: Vec<DependencySummary>,
 }
 
@@ -163,6 +163,8 @@ pub(crate) struct LockedPackageSummary {
     pub(crate) version: String,
     pub(crate) line: usize,
     pub(crate) source: Option<String>,
+    /// Names of the packages it depends on, without their versions.
+    pub(crate) dependencies: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

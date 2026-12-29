@@ -380,4 +380,26 @@ pub(crate) fn cognitive_complexity_spares_guards_and_match_arms_like_gruff_go() 
         (2, 2),
         "an if inside an arm keeps the match's cognitive level, while the match still counts as nesting"
     );
+    let chain = measure("{ a && b && c && d }");
+    assert_eq!(
+        (chain.cognitive, chain.cyclomatic),
+        (1, 4),
+        "a run of one operator reads as one condition, while every operator stays a decision"
+    );
+    assert_eq!(
+        measure("{ (a && b) && (c && d) }").cognitive,
+        1,
+        "parentheses do not end a run"
+    );
+    for condition in [
+        "{ a && b || c && d }",
+        "{ a || b && c || d }",
+        "{ a || (b && c) || d }",
+    ] {
+        assert_eq!(
+            measure(condition).cognitive,
+            3,
+            "each change of operator starts a new run: {condition}"
+        );
+    }
 }

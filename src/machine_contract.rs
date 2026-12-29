@@ -17,6 +17,8 @@ const SUMMARY_SCHEMA_VERSION: &str = "gruff.summary.v3";
 pub(crate) struct MachineDiffContext {
     pub(crate) mode: String,
     pub(crate) changed_files: Vec<String>,
+    /// Whole-file findings on files the patch adds, renames or copies. Only the hook reports them, and no envelope publishes this list.
+    pub(crate) introduced_findings: Vec<Finding>,
 }
 
 /// Keep the settings and outcome needed to build a machine report.

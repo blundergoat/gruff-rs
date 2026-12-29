@@ -20,6 +20,9 @@ fn run(cwd: &Path, arguments: &[&str]) -> Output {
         .expect("run gruff-rs")
 }
 
+#[path = "cli_regressions/terminal.rs"]
+mod terminal;
+
 /// The command table follows clap registration and keeps rule metadata in list-rules.
 #[test]
 fn list_shows_commands() {

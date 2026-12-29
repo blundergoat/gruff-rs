@@ -1,5 +1,14 @@
 use super::*;
 
+impl AnalysisReport {
+    /// Returns whether a successful save has just reviewed all findings with a baseline identity.
+    pub(crate) fn saved_reviews(&self) -> bool {
+        self.baseline
+            .as_ref()
+            .is_some_and(|baseline| baseline.source == "generated")
+    }
+}
+
 /// Per-severity / total finding-count gate from the `gate:` config block (ADR-003
 /// addendum). An omitted cap means unlimited for that dimension; gating is
 /// count-based and never consults the score model.
@@ -85,6 +94,15 @@ impl Gate {
     /// `report` supplies the summary that `gated_summary` picks for this gate's `scope`.
     /// Returns the `GateEvaluation` that `evaluate` gives for that summary.
     pub(crate) fn evaluate_report(&self, report: &AnalysisReport) -> GateEvaluation {
+        if report.saved_reviews() {
+            let remaining: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|f| f.baseline_identity.is_none())
+                .cloned()
+                .collect();
+            return self.evaluate(&summarize(&remaining));
+        }
         self.evaluate(self.gated_summary(report))
     }
 

@@ -43,10 +43,22 @@ pub(crate) fn suggest_converting_plain_comments(source: &str, findings: &mut [Fi
 ///
 /// `start_line` records where the user's attached outer documentation begins.
 /// `text` is the normalized comment that each documentation rule checks for sections and prose.
+/// `has_unread_text` is true when part of it comes from a macro such as `include_str!`, so what `text` lacks proves nothing.
 #[derive(Clone)]
 pub(crate) struct FunctionRustdoc {
     pub(crate) text: String,
+    pub(crate) has_unread_text: bool,
     pub(crate) start_line: usize,
+}
+
+/// Report whether part of the rustdoc on `block` comes from a macro, so a section it seems to lack may be in the text we cannot read.
+///
+/// Returns false for a function whose rustdoc is all readable, and for one without rustdoc.
+pub(crate) fn has_unread_rustdoc(block: &FunctionBlock) -> bool {
+    block
+        .rustdoc
+        .as_ref()
+        .is_some_and(|rustdoc| rustdoc.has_unread_text)
 }
 
 /// Source facts discovered once before a function enters block-level analysis.
@@ -105,12 +117,14 @@ fn function_block_start_index(lines: &[&str], function_index: usize) -> usize {
 ///
 /// `lines` holds the file's source lines, used to see how each attribute is written, and `attributes` are the function's parsed attributes.
 /// Returns the supported doc texts joined with newlines and their smallest 1-based line, or `None` when no attribute is a supported doc comment.
+/// A macro-valued attribute counts as documentation whose text could not be read.
 fn extract_attached_outer_rustdoc(
     lines: &[&str],
     attributes: &[syn::Attribute],
 ) -> Option<FunctionRustdoc> {
     let mut text_parts = Vec::new();
     let mut start_line = None;
+    let mut has_unread_text = false;
 
     // Parser attachment decides ownership, so docs belonging to another item never cross over.
     for attribute in attributes {
@@ -118,28 +132,30 @@ fn extract_attached_outer_rustdoc(
         else {
             continue;
         };
+        has_unread_text |= text.is_none();
         start_line =
             Some(start_line.map_or(attribute_line, |line: usize| line.min(attribute_line)));
-        text_parts.push(text);
+        text_parts.extend(text);
     }
 
     // No supported source comment means the function remains undocumented for this milestone.
     let start_line = start_line?;
     Some(FunctionRustdoc {
         text: text_parts.join("\n"),
+        has_unread_text,
         start_line,
     })
 }
 
-/// Accept a string-valued outer doc attribute, including the attributes Rust derives from doc comments.
+/// Accept an outer doc attribute, including the attributes Rust derives from doc comments.
 ///
 /// `lines` provides the source bounds and `attribute` supplies its attachment, path and value.
-/// Returns the attribute's 1-based line with its normalized doc text.
-/// `None` means an inner attribute, a different path, a nonliteral value or a span outside the source.
+/// Returns the attribute's 1-based line with its normalized doc text, which is `None` for `#[doc = include_str!("…")]` and other macros.
+/// An outer `None` means an inner attribute, a different path, any other value or a span outside the source.
 fn supported_outer_rustdoc_attribute(
     lines: &[&str],
     attribute: &syn::Attribute,
-) -> Option<(usize, String)> {
+) -> Option<(usize, Option<String>)> {
     let attribute_line = line_from_span(attribute.span().start());
 
     // Missing source text can occur only for a synthetic span, which users cannot document here.
@@ -153,6 +169,11 @@ fn supported_outer_rustdoc_attribute(
         return None;
     };
 
+    // rustdoc shows a macro's text to readers, but only the compiler can expand it.
+    if matches!(name_value.value, syn::Expr::Macro(_)) {
+        return Some((attribute_line, None));
+    }
+
     // A non-string attribute cannot carry the prose shown to a documentation-rule user.
     let syn::Expr::Lit(expression) = &name_value.value else {
         return None;
@@ -162,7 +183,8 @@ fn supported_outer_rustdoc_attribute(
     let syn::Lit::Str(text) = &expression.lit else {
         return None;
     };
-    Some((attribute_line, normalize_outer_rustdoc_text(&text.value())))
+    let text = normalize_outer_rustdoc_text(&text.value());
+    Some((attribute_line, Some(text)))
 }
 
 /// Normalize line and block rustdoc into the same plain text used by section and prose checks.
@@ -323,6 +345,7 @@ fn split_top_level_commas(inside: &str) -> Vec<String> {
 ///
 /// `chunk` is one parameter as written, such as an optional `mut`, a name, and a type after a colon.
 /// Returns the leading run of ASCII letters, digits and underscores before the colon, after stripping leading `mut` keywords and then `&` signs.
+/// The `r#` of a raw name such as `r#type` is stripped too, because prose writes only `type`.
 /// `None` means an empty chunk, a `self` receiver, a bare `_`, or text that starts with no such character.
 fn parameter_name(chunk: String) -> Option<String> {
     let trimmed = chunk.trim();
@@ -336,7 +359,8 @@ fn parameter_name(chunk: String) -> Option<String> {
         .trim()
         .trim_start_matches("mut ")
         .trim_start_matches('&')
-        .trim();
+        .trim()
+        .trim_start_matches("r#");
     let identifier: String = until_colon
         .chars()
         .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')

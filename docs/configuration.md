@@ -2,6 +2,12 @@
 
 gruff-rs reads YAML configuration and applies it before rule analysis.
 
+## Starting a project
+
+Run `gruff-rs init` to create `.gruff-rs.yaml`. The starter lists ignored paths and the 16 accepted abbreviations. Rules inherit the installed defaults. Uncomment the `size.file-length` example to set a limit and severity together.
+
+For an existing project, [review the upgrade instructions](../UPGRADING.md#refresh-your-config-after-upgrading) before running `init --force`. It keeps local ignores and settings that differ from current defaults, then lists each redundant setting it removed.
+
 ## Discovery
 
 Default discovery checks the project root for `.gruff-rs.yaml`.
@@ -12,8 +18,7 @@ with built-in defaults. Explicit `.json` config paths are rejected; use YAML.
 ## Root Keys
 
 Every config must declare `schemaVersion: gruff-rs.config.v1` (`init` writes it
-as the first key); configs without it are rejected at load time (run
-`gruff-rs init --force` to regenerate). The supported top-level sections are:
+as the first key). `init --force` can add a missing version to an otherwise valid file. The supported top-level sections are:
 
 - `schemaVersion` (required) — config schema version; must be `gruff-rs.config.v1`.
 - `paths`
@@ -90,8 +95,7 @@ allowlists:
 `acceptedAbbreviations` sets which short names `naming.short-variable` permits.
 The configured list replaces the built-in list rather than merging with it, and
 entries are lowercased at load time, so keep the seeds you still want and append
-project vocabulary below them. Run `gruff-rs init --force` to regenerate a config
-carrying the current defaults.
+project vocabulary below them.
 
 The 0.5 key `secretPreviews` is removed. Every sensitive-data marker is now
 unconditional and carries none of the matched characters, so the key no longer
@@ -156,9 +160,9 @@ Use `exclude` for documented suppressions:
 ```yaml
 exclude:
   - rule: waste.unwrap-expect
-    paths: ["benches/**"]
+    paths: ["examples/**"]
     message_contains: "unwrap()"
-    reason: benchmark setup may panic on bad fixtures
+    reason: example programs stop at the first error
 ```
 
 Each entry takes a `rule` (an ID or selector) and a required `reason`; optional

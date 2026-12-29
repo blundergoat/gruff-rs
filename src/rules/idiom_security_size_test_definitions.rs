@@ -206,7 +206,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         "Flags third-party workflow or composite-action dependencies that are not pinned to a full commit SHA.",
         false_positives: &[
             FalsePositiveShape {
-                shape: "An internally controlled action or reusable workflow intentionally follows a governed mutable tag that the source-only rule cannot distinguish from an untrusted third party.",
+                shape: "An internally controlled action or reusable workflow intentionally follows a governed mutable tag that the source-only rule cannot distinguish from an untrusted third party unless `repository` in `Cargo.toml` names the same GitHub owner.",
                 mitigation: "Pin the immutable commit SHA whenever possible; otherwise document ownership and update controls in an exact workflow exclusion.",
             },
         ],
@@ -220,7 +220,7 @@ pub(crate) const PERFORMANCE_AND_SECURITY_RULES: &[RuleDefinition] = &[
         Severity::Warning,
         Confidence::High,
         None,
-        "Flags Regex::new calls inside loop bodies.",
+        "Flags Regex::new calls inside loop bodies whose pattern is a literal or a constant.",
     ),
     // On by default under workspace ADR-012: no security rule is off.
     rule_definition!(
@@ -510,7 +510,7 @@ pub(crate) const SENSITIVE_DATA_RULES: &[RuleDefinition] = &[
                 mitigation: "Build each search pattern from its PEM label with `printf -- '-----BEGIN %s-----' \"$1\"` in a shell helper, then pass the resulting patterns to `git grep`.",
             },
             FalsePositiveShape {
-                shape: "The rule matches the PEM begin marker in rustdoc format notes, placeholder examples, and empty parsing fixtures without checking for a key body.",
+                shape: "The rule matches the PEM begin marker in rustdoc format notes, examples with a shortened key, and parsing fixtures without an end marker. It stays quiet when only a mask such as `...`, a placeholder such as `<your key here>`, or nothing at all stands between the two markers.",
                 mitigation: "Name the PEM header by its label in rustdoc prose and construct example and fixture headers with `concat!(\"-----BEGIN \", \"RSA PRIVATE KEY-----\")`, keeping each header’s original label and line breaks.",
             },
         ],
@@ -612,6 +612,24 @@ pub(crate) const TEST_QUALITY_RULES: &[RuleDefinition] = &[
             false_positives: &[FalsePositiveShape {
                 shape: "Tests with the same syntax exercise distinct contracts encoded in literal payloads or module-local helpers.",
                 mitigation: "Keep separate tests when their intent is clearer; otherwise fold them into labelled table rows. Review all listed members before consolidating.",
+            }],
+            related: &[],
+        )
+    },
+    RuleDefinition {
+        default_enabled: false,
+        ..rule_definition!(
+            "test-quality.discarded-check",
+            "Discarded pattern check",
+            Pillar::TestQuality,
+            RuleKind::Rust,
+            Severity::Warning,
+            Confidence::Medium,
+            None,
+            "Flags standalone matches! calls in tests when their pattern result appears to be discarded.",
+            false_positives: &[FalsePositiveShape {
+                shape: "A bare matches! may resolve to an assertion macro from a glob import or an enclosing source file.",
+                mitigation: "Inspect the macro binding before adding an assertion. Explicit competing imports and visible local definitions suppress the candidate.",
             }],
             related: &[],
         )

@@ -78,7 +78,14 @@ pub(crate) fn resolve_project_root_and_config(
     }
     options.history_file = options.history_file.map(rebase);
     options.baseline = options.baseline.map(rebase);
-    options.generate_baseline = options.generate_baseline.map(rebase);
+    // Only an omitted value follows the project root, even when a typed name matches the default.
+    options.generate_baseline = options.generate_baseline.map(|path| {
+        if path.as_os_str().is_empty() {
+            PathBuf::from(DEFAULT_BASELINE)
+        } else {
+            rebase(path)
+        }
+    });
     options.migrate_baseline = options.migrate_baseline.map(rebase);
     let mut config = load_config(&project_root, &options)?;
     config.apply_deep_scan_budget_override(deep_scan_budget);

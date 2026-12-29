@@ -58,14 +58,15 @@ pub(crate) fn summarize(findings: &[Finding]) -> Summary {
 ///
 /// The score carries two decimals, the findings tally is error-first, and the separator is the literal middot `·` (U+00B7).
 ///
-/// `out` receives the two lines, appended to its existing text, and `report` supplies the composite score, grade, and finding tallies.
+/// `out` receives the two lines followed by coverage. `report` supplies the score, grade, counts and diagnostics.
 /// When the report has no grade or no composite score, the first line reads `Composite: n/a (nothing evaluated)` instead.
 /// Returns unit.
 pub(crate) fn render_composite_block(out: &mut String, report: &AnalysisReport) {
     use std::fmt::Write as _;
     // A run that evaluated nothing has no composite; printing 100.00 would call an empty scan perfect.
+    let coverage = crate::render::terminal::Coverage::from_report(report);
     match (report.score.grade.as_deref(), report.score.composite) {
-        (Some(grade), Some(composite)) => {
+        (Some(grade), Some(composite)) if coverage.status != "failed" => {
             let _ = writeln!(out, "Composite: {grade} ({composite:.2} / 100)");
         }
         _ => {
@@ -77,6 +78,7 @@ pub(crate) fn render_composite_block(out: &mut String, report: &AnalysisReport) 
         "Findings: {} total · {} error · {} warning · {} advisory",
         report.summary.total, report.summary.error, report.summary.warning, report.summary.advisory,
     );
+    coverage.write(out, report);
 }
 
 /// Keep the scoring curve aligned across Gruff ports so a reviewer can interpret the grade consistently.

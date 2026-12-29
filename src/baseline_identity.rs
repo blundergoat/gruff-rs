@@ -26,6 +26,21 @@ pub(crate) struct FindingIdentity {
     pub(crate) identity: String,
     pub(crate) subject: String,
     pub(crate) declaration_key: String,
+    /// How many ordinals the functions with this name take before any variable of that name; 0 when there are none.
+    pub(crate) function_slots: usize,
+    /// Whether a v3 baseline could have numbered this finding differently.
+    pub(crate) has_moved_ordinal: bool,
+}
+
+/// Where one finding's declaration ranks among those with its name. The default is a finding that needs no rank.
+#[derive(Clone, Copy, Default)]
+struct SymbolRank {
+    /// 1-based, or 0 for a finding with no eligible symbol.
+    ordinal: usize,
+    /// How many of the ranks belong to functions, which come before variables.
+    function_slots: usize,
+    /// Whether the v3 order could give another rank.
+    has_moved: bool,
 }
 
 /// Report whether a finding clears the sensitive-data restriction on baseline identities; `has_separator_in_symbol` is checked separately.
@@ -171,9 +186,9 @@ pub(crate) fn finding_identities(
     finding_identities_with_inventory(findings, declaration_position, None)
 }
 
-/// Lists the start line of every parsed function in a finding's file that shares its symbol; see
+/// Lists the start line of every parsed function in a finding's file that shares its symbol, with whether a trait declares it; see
 /// [`same_named_lines_from_blocks`].
-pub(crate) type SameNamedLines<'a> = &'a dyn Fn(&Finding) -> Vec<usize>;
+pub(crate) type SameNamedLines<'a> = &'a dyn Fn(&Finding) -> BTreeMap<usize, bool>;
 
 /// Name every eligible finding like [`finding_identities`], also giving a slot to every same-named declaration
 /// `same_named` lists, whether or not it has a finding this run.
@@ -190,7 +205,7 @@ pub(crate) fn finding_identities_with_inventory(
     declaration_position: &dyn Fn(&Finding) -> usize,
     same_named: Option<SameNamedLines<'_>>,
 ) -> Result<Vec<Option<FindingIdentity>>, String> {
-    let ordinals = symbol_ordinals(findings, declaration_position, same_named);
+    let ranks = symbol_ranks(findings, declaration_position, same_named);
     let mut identities = Vec::with_capacity(findings.len());
 
     for (index, finding) in findings.iter().enumerate() {
@@ -212,10 +227,13 @@ pub(crate) fn finding_identities_with_inventory(
                 identity: identity.clone(),
                 subject: subject.clone(),
                 declaration_key,
+                function_slots: finding.function_slots,
+                has_moved_ordinal: finding.has_moved_ordinal,
             }));
             continue;
         }
-        let subject = baseline_subject(finding, ordinals[index])?;
+        let rank = ranks[index];
+        let subject = baseline_subject(finding, rank.ordinal)?;
         identities.push(Some(FindingIdentity {
             identity: compute_identity_for(
                 TOOL_LANGUAGE,
@@ -225,6 +243,8 @@ pub(crate) fn finding_identities_with_inventory(
             ),
             subject,
             declaration_key: declaration_key(finding, declaration_position),
+            function_slots: rank.function_slots,
+            has_moved_ordinal: rank.has_moved,
         }));
     }
 
@@ -234,28 +254,32 @@ pub(crate) fn finding_identities_with_inventory(
 /// Rank each symbol-bearing finding's declaration among same-named declarations in its file.
 ///
 /// Two findings on one declaration share a position and therefore an ordinal; a second declaration of that name
-/// takes the next one, which is what stops one review from covering both.
+/// takes the next one, which is what stops one review from covering both. Functions rank first, and anything else,
+/// such as a variable, has a slot only while it has a finding, so fixing a variable never moves a reviewed function.
 ///
 /// `findings` are grouped by file and identity-spelled symbol, then ranked by the position `declaration_position` gives each one.
 /// `same_named`, when present, adds the start line of every parsed same-named declaration to the group, warned or not.
-/// Returns one 1-based ordinal per finding in input order, or `0` for a finding with no eligible symbol.
-fn symbol_ordinals(
+/// Returns one rank per finding in input order, with ordinal `0` for a finding with no eligible symbol.
+fn symbol_ranks(
     findings: &[Finding],
     declaration_position: &dyn Fn(&Finding) -> usize,
     same_named: Option<SameNamedLines<'_>>,
-) -> Vec<usize> {
+) -> Vec<SymbolRank> {
     // Symbols are ranked by their identity spelling, so `r#match` and `match` count as one name.
     let mut positions_by_symbol: BTreeMap<(&str, String), BTreeSet<usize>> = BTreeMap::new();
+    let mut functions_by_symbol: BTreeMap<(&str, String), BTreeMap<usize, bool>> = BTreeMap::new();
     for finding in findings {
         if let Some(symbol) = named_symbol(finding) {
-            let positions = positions_by_symbol
-                .entry((finding.file_path.as_str(), identity_symbol(symbol)))
-                .or_default();
+            let key = (finding.file_path.as_str(), identity_symbol(symbol));
+            // Every same-named function the parser saw takes a slot, whether or not it warned this run.
+            let functions = functions_by_symbol
+                .entry(key.clone())
+                .or_insert_with(|| same_named.map_or_else(BTreeMap::new, |lines| lines(finding)));
+            let positions = positions_by_symbol.entry(key).or_default();
             positions.insert(declaration_position(finding));
-            // Every same-named declaration the parser saw takes a slot, whether or not it warned this run.
-            if let Some(same_named) = same_named {
-                positions.extend(same_named(finding));
-            }
+            // v3 gave a trait method a slot only while it had a finding.
+            let plain = functions.iter().filter(|(_, in_trait)| !**in_trait);
+            positions.extend(plain.map(|(line, _)| *line));
         }
     }
 
@@ -264,13 +288,28 @@ fn symbol_ordinals(
         .map(|finding| {
             // A symbol-less finding is named by its message, so it needs no ordinal and takes the sentinel zero.
             let Some(symbol) = named_symbol(finding) else {
-                return 0;
+                return SymbolRank::default();
             };
             let position = declaration_position(finding);
-            positions_by_symbol
-                .get(&(finding.file_path.as_str(), identity_symbol(symbol)))
-                .and_then(|positions| positions.iter().position(|ranked| *ranked == position))
-                .map_or(0, |rank| rank + 1)
+            let key = (finding.file_path.as_str(), identity_symbol(symbol));
+            let (functions, positions) = (&functions_by_symbol[&key], &positions_by_symbol[&key]);
+            let v3_rank = positions.range(..position).count();
+            // The file does not say which trait methods warned when it was saved. One that did pushed up every later function of its name.
+            let is_v3_unclear = functions.values().rev().skip(1).any(|in_trait| *in_trait);
+            let rank = if functions.contains_key(&position) {
+                functions.range(..position).count()
+            } else {
+                functions.len()
+                    + positions
+                        .range(..position)
+                        .filter(|earlier| !functions.contains_key(earlier))
+                        .count()
+            };
+            SymbolRank {
+                ordinal: rank + 1,
+                function_slots: functions.len(),
+                has_moved: is_v3_unclear || rank != v3_rank,
+            }
         })
         .collect()
 }
@@ -307,11 +346,21 @@ fn named_symbol(finding: &Finding) -> Option<&str> {
 /// The ordinal then counts declarations rather than lines: inserting code above a function moves its line and not
 /// its ordinal, which is the whole point of a line-free identity.
 ///
-/// `blocks_by_file` maps a finding's file path to its parsed function blocks, matched against the last `::` segment of the symbol.
+/// `blocks_by_file` maps a finding's file path to its parsed function blocks, whose own names are matched against the last `::` segment of the symbol.
 /// Returns a resolver giving the start line of the matching block containing the finding's line, else the finding's line, defaulting to 1.
 pub(crate) fn declaration_position_from_blocks(
     blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
 ) -> impl Fn(&Finding) -> usize + '_ {
+    // Every finding asks once or more, so a file with thousands of functions is not searched each time.
+    let mut by_name: BTreeMap<(&str, &str), Vec<&FunctionBlock>> = BTreeMap::new();
+    for (path, blocks) in blocks_by_file {
+        for block in blocks {
+            by_name
+                .entry((path, short_name(block)))
+                .or_default()
+                .push(block);
+        }
+    }
     move |finding: &Finding| {
         let line = finding.line.unwrap_or(1).max(1);
         let Some(symbol) = finding
@@ -322,12 +371,11 @@ pub(crate) fn declaration_position_from_blocks(
             return line;
         };
         let wanted = symbol.rsplit("::").next().unwrap_or(symbol);
-        blocks_by_file
-            .get(&finding.file_path)
+        by_name
+            .get(&(finding.file_path.as_str(), wanted))
             .and_then(|blocks| {
                 blocks.iter().find(|block| {
-                    block.name == wanted
-                        && block.start_line <= line
+                    block.start_line <= line
                         && line <= block.start_line + block.line_count.saturating_sub(1)
                 })
             })
@@ -335,23 +383,28 @@ pub(crate) fn declaration_position_from_blocks(
     }
 }
 
+/// Return the plain name of `block`. Only the block of a trait method also carries its trait, as in `Store::get`.
+fn short_name(block: &FunctionBlock) -> &str {
+    block.name.rsplit("::").next().unwrap_or(&block.name)
+}
+
 /// Build the inventory that lists, for a finding, the start line of every parsed function in its file that shares
-/// its symbol.
+/// its symbol, and whether a trait declares that function.
 ///
-/// A qualified symbol such as `Widget::process` returns nothing: blocks carry only the short name, so counting every
-/// `process` in the file would merge two types' methods into one sequence. A raw identifier matches its plain name.
+/// A qualified symbol such as `Widget::process` returns nothing: the block of an impl method carries only the short name, so counting
+/// every `process` in the file would merge two types' methods into one sequence. A raw identifier matches its plain name.
 ///
 /// `blocks_by_file` maps a finding's file path to its parsed function blocks.
-/// Returns a closure yielding an empty list for an ineligible, symbol-less or qualified finding, or one whose file has no blocks.
+/// Returns a closure yielding an empty map for an ineligible, symbol-less or qualified finding, or one whose file has no blocks.
 pub(crate) fn same_named_lines_from_blocks(
     blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
-) -> impl Fn(&Finding) -> Vec<usize> + '_ {
+) -> impl Fn(&Finding) -> BTreeMap<usize, bool> + '_ {
     move |finding: &Finding| {
         let Some(symbol) = named_symbol(finding) else {
-            return Vec::new();
+            return BTreeMap::new();
         };
         if symbol.contains("::") {
-            return Vec::new();
+            return BTreeMap::new();
         }
         let wanted = identity_symbol(symbol);
         blocks_by_file
@@ -359,8 +412,8 @@ pub(crate) fn same_named_lines_from_blocks(
             .map(|blocks| {
                 blocks
                     .iter()
-                    .filter(|block| identity_symbol(&block.name) == wanted)
-                    .map(|block| block.start_line)
+                    .filter(|block| identity_symbol(short_name(block)) == wanted)
+                    .map(|block| (block.start_line, block.name.contains("::")))
                     .collect()
             })
             .unwrap_or_default()
@@ -372,4 +425,22 @@ pub(crate) fn same_named_lines_from_blocks(
 /// Returns the line of `finding`, or 1 when it has no line or its line is 0.
 pub(crate) fn declaration_position_by_line(finding: &Finding) -> usize {
     finding.line.unwrap_or(1).max(1)
+}
+
+/// Report whether `after` shows the function in `before`, its lower-band match in the prior version, growing into the upper band.
+///
+/// Functions that share a name pair up in file order, so the pair counts only when both versions hold as many of them.
+/// Returns true only for a named function with a measured increase under the same limit.
+pub(crate) fn is_size_growth(before: &Finding, after: &Finding) -> bool {
+    let (old, new) = (&before.metadata, &after.metadata);
+    after.rule_id == "size.function-length"
+        && after.symbol.is_some()
+        && after.namesake_place.is_some()
+        && after.namesake_place == before.namesake_place
+        && new["limitBand"] == "upper"
+        && old["unit"] == "lines"
+        && new["unit"] == "lines"
+        && old["threshold"].as_u64().is_some()
+        && old["threshold"] == new["threshold"]
+        && matches!((old["measured"].as_u64(), new["measured"].as_u64()), (Some(was), Some(is)) if was < is)
 }

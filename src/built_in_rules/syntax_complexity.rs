@@ -4,7 +4,8 @@
 //!
 //! A `match` is one decision however many arms it has, and the `?` operator adds nothing. Cognitive complexity is
 //! computed on its own: control structures add one plus nesting, while early-exit guards and `else if` add one
-//! without a nesting penalty. Match-arm bodies keep the match's cognitive level, and each `&&` or `||` adds one.
+//! without a nesting penalty. Match-arm bodies keep the match's cognitive level, and a run of one operator such as
+//! `a && b && c` adds one however long it is.
 
 use syn::visit::{self, Visit};
 
@@ -145,17 +146,61 @@ impl<'ast> Visit<'ast> for ComplexityCounter {
         self.nested(|counter| counter.visit_block(&node.body));
     }
 
-    /// Counts each short-circuit `&&` or `||` as one decision and one cognitive point.
+    /// Counts each short-circuit `&&` or `||` as one decision, and each run of the same operator as one cognitive point.
     ///
-    /// `node` is the binary expression; other operators add nothing, and both operands are walked either way.
+    /// `node` is the binary expression; other operators add nothing, and the operands are walked either way.
     /// Returns unit.
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
         // Only the short-circuit operators are decisions; a closure's `||` is an `ExprClosure`, never reached here.
-        if matches!(node.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
-            self.decisions += 1;
-            self.cognitive += 1;
+        if logical_operator(node).is_none() {
+            return visit::visit_expr_binary(self, node);
         }
-        visit::visit_expr_binary(self, node);
+        let mut condition = Condition::default();
+        condition.read_binary(node);
+        self.decisions += condition.operators.len();
+        condition.operators.dedup();
+        self.cognitive += condition.operators.len();
+        for operand in condition.operands {
+            self.visit_expr(operand);
+        }
+    }
+}
+
+/// The short-circuit operators of one condition in reading order, and the expressions between them.
+///
+/// Parentheses do not matter, so `a || (b && c) || d` holds three runs, just as it does without them. A negated group is an operand.
+#[derive(Default)]
+struct Condition<'a> {
+    operators: Vec<char>,
+    operands: Vec<&'a syn::Expr>,
+}
+
+impl<'a> Condition<'a> {
+    /// Add `expr`, looking through parentheses. Returns unit.
+    fn read(&mut self, expr: &'a syn::Expr) {
+        match expr {
+            syn::Expr::Paren(group) => self.read(&group.expr),
+            syn::Expr::Binary(node) if logical_operator(node).is_some() => self.read_binary(node),
+            operand => self.operands.push(operand),
+        }
+    }
+
+    /// Add both sides of `node` and, between them, its operator. Returns unit.
+    fn read_binary(&mut self, node: &'a syn::ExprBinary) {
+        self.read(&node.left);
+        self.operators.extend(logical_operator(node));
+        self.read(&node.right);
+    }
+}
+
+/// Name the short-circuit operator of `node`.
+///
+/// Returns `&` for `&&`, `|` for `||`, and `None` for every other operator.
+fn logical_operator(node: &syn::ExprBinary) -> Option<char> {
+    match node.op {
+        syn::BinOp::And(_) => Some('&'),
+        syn::BinOp::Or(_) => Some('|'),
+        _ => None,
     }
 }
 

@@ -81,7 +81,7 @@ pub(crate) fn a_generated_baseline_stores_one_line_free_row_per_identity() {
         serde_json::from_str(&fs::read_to_string(&baseline_path).expect("baseline read"))
             .expect("baseline json");
 
-    assert_eq!(document["schemaVersion"], "gruff.baseline.v3");
+    assert_eq!(document["schemaVersion"], "gruff.baseline.v4");
     assert_eq!(document["toolLanguage"], "rs");
     assert_eq!(
         document["occurrences"][0]["identity"],
@@ -238,6 +238,44 @@ pub(crate) fn an_earlier_same_named_method_that_starts_warning_does_not_inherit_
     );
 }
 
+/// A trait method added above a function must show its own warning instead of taking over the function's review.
+///
+/// The function's number moves, as it does below any added function, so its warning shows again.
+#[test]
+pub(crate) fn a_trait_method_does_not_inherit_the_review_of_a_function_with_its_name() {
+    let dir = tempdir().expect("tempdir");
+    let analyse = |method: &str, baseline: AnalysisOptions| {
+        let source = format!("//! Loads texts.\n\n/// Keeps texts.\npub trait Store {{\n{method}}}\n\npub fn load() {{}}\n");
+        fs::write(dir.path().join("sample.rs"), source).expect("source write");
+        let options = AnalysisOptions {
+            paths: vec![PathBuf::from("sample.rs")],
+            no_config: true,
+            ..baseline
+        };
+        run_project_analysis(dir.path(), options).expect("analysis succeeds")
+    };
+    let generate = AnalysisOptions {
+        generate_baseline: Some(PathBuf::from("baseline.json")),
+        ..default_test_options()
+    };
+    analyse("", generate);
+    let compare = AnalysisOptions {
+        baseline: Some(PathBuf::from("baseline.json")),
+        no_baseline: false,
+        ..default_test_options()
+    };
+    let report = analyse("    fn load(&self);\n", compare);
+
+    let visible: Vec<Option<usize>> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule_id == "docs.missing-public-doc")
+        .map(|finding| finding.line)
+        .collect();
+    let method_and_function = vec![Some(5), Some(8)];
+    assert_eq!(visible, method_and_function, "both must show");
+}
+
 /// Give two findings inside one function that function's ordinal, and the next same-named function the next one.
 ///
 /// A finding is ranked by the start line of the function it sits in, not by its own line, so two rules on one
@@ -250,7 +288,7 @@ pub(crate) fn two_findings_inside_one_function_share_its_ordinal() {
         baseline_test_finding("docs.missing-public-doc", "src/lib.rs", 12, Some("process")),
     ];
     let function_start = |finding: &Finding| if finding.line < Some(10) { 3 } else { 11 };
-    let same_named = |_: &Finding| vec![3, 11];
+    let same_named = |_: &Finding| BTreeMap::from([(3, false), (11, false)]);
 
     let subjects: Vec<String> =
         finding_identities_with_inventory(&findings, &function_start, Some(&same_named))
@@ -407,7 +445,7 @@ pub(crate) fn a_baseline_written_by_another_port_is_refused() {
     )
     .expect_err("a foreign baseline is refused");
 
-    assert!(error.contains("written by ts"), "error was {error}");
+    assert!(error.contains("written by gruff-ts"), "error was {error}");
 }
 
 #[test]
@@ -516,6 +554,7 @@ pub(crate) fn migration_carries_reviews_forward_and_leaves_its_input_byte_identi
             baseline_test_finding("naming.short", "src/lib.rs", 400, Some("unreviewed")),
         ],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect("migration succeeds");
     let migrated: Value =
@@ -547,8 +586,14 @@ pub(crate) fn migration_refuses_to_write_over_its_own_input() {
     let input_path = dir.path().join("legacy.json");
     let original = write_legacy_input(&input_path);
 
-    let error = migrate_baseline(&input_path, &input_path, &[], &declaration_position_by_line)
-        .expect_err("an in-place migration is refused");
+    let error = migrate_baseline(
+        &input_path,
+        &input_path,
+        &[],
+        &declaration_position_by_line,
+        &|_| Ok(()),
+    )
+    .expect_err("an in-place migration is refused");
 
     assert!(error.contains("different file"), "error was {error}");
     assert_eq!(fs::read(&input_path).expect("input read"), original);
@@ -579,7 +624,7 @@ pub(crate) fn baseline_generation_and_failure_modes_are_reported_cleanly() {
     let baseline_json: Value =
         serde_json::from_str(&fs::read_to_string(&generated_path).expect("baseline read"))
             .expect("baseline json");
-    assert_eq!(baseline_json["schemaVersion"], "gruff.baseline.v3");
+    assert_eq!(baseline_json["schemaVersion"], "gruff.baseline.v4");
     assert!(baseline_json["occurrences"].as_array().is_some());
 
     fs::write(
@@ -871,16 +916,13 @@ pub(crate) fn migration_refuses_an_ambiguous_input() {
     .expect("ambiguous baseline serializes");
     fs::write(&input_path, &ambiguous).expect("ambiguous baseline write");
 
+    let reviewed = baseline_test_finding("naming.short", "src/lib.rs", 12, Some("process"));
     let error = migrate_baseline(
         &input_path,
         &output_path,
-        &[baseline_test_finding(
-            "naming.short",
-            "src/lib.rs",
-            12,
-            Some("process"),
-        )],
+        &[reviewed],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect_err("an ambiguous 0.5 input is refused");
 
@@ -906,16 +948,13 @@ pub(crate) fn migration_refuses_a_hard_linked_output() {
     let original = write_legacy_input(&input_path);
     fs::hard_link(&input_path, &output_path).expect("hard link");
 
+    let reviewed = baseline_test_finding("naming.short", "src/lib.rs", 12, Some("process"));
     let error = migrate_baseline(
         &input_path,
         &output_path,
-        &[baseline_test_finding(
-            "naming.short",
-            "src/lib.rs",
-            12,
-            Some("process"),
-        )],
+        &[reviewed],
         &declaration_position_by_line,
+        &|_| Ok(()),
     )
     .expect_err("a hard-linked output is refused");
 

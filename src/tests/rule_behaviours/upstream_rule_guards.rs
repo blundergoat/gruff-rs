@@ -17,6 +17,43 @@ fn rule_locations(source: &str, rule: &str) -> Vec<(Option<String>, Option<usize
         .collect()
 }
 
+/// A caller needs to know what has finished at Ok(()), even when the error case is already documented.
+#[test]
+fn return_repairs_distinguish_values_completion_and_divergence() {
+    let _guard = analysis_lock();
+    let report = analyse_rustdoc_source(RETURN_SHAPES);
+    let advice = |symbol: &str| {
+        report
+            .findings
+            .iter()
+            .find(|finding| {
+                finding.rule_id == "docs.missing-return-doc"
+                    && finding.symbol.as_deref() == Some(symbol)
+            })
+            .and_then(|finding| finding.remediation.as_deref())
+            .expect("each missing result needs advice")
+    };
+
+    assert!(advice("count_items").contains("callers receive"));
+    assert!(advice("load_text").contains("`Ok`"));
+    assert!(advice("save_text").contains("`Ok(())`"));
+    assert!(!advice("save_text").contains("# Errors"));
+    for name in ["unit_return", "implicit_unit_return"] {
+        assert!(advice(name).contains("returns unit"));
+        assert!(advice(name).contains("what the call does"));
+    }
+    assert!(advice("never_return").contains("never returns"));
+
+    let repaired = RETURN_SHAPES.replace(
+        "/// Saves `text` to the output file.",
+        "/// Returns `Ok(())` once `text` has been written to `out.txt`.",
+    );
+    let report = analyse_rustdoc_source(&repaired);
+    assert!(!report.findings.iter().any(|finding| {
+        finding.symbol.as_deref() == Some("save_text") && finding.rule_id.starts_with("docs.")
+    }));
+}
+
 /// Check that rustdoc guidance asks only about success values or errors the function can actually produce.
 #[test]
 fn unit_and_uninhabited_results_keep_accurate_documentation_requests() {
