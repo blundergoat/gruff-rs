@@ -613,7 +613,7 @@ fn collect_trait_default_blocks(
 ///
 /// `ast` is the parsed file whose traits, inline modules included, are walked; `source` is its text, split into lines for the blocks.
 /// Returns one block per method in item order, public when its trait is; empty when the file declares no trait method.
-/// Each is named like `Store::get`, so that it takes no place among the functions called `get` when a baseline counts them.
+/// Each is named like `Store::get`, so that a finding names its trait and a baseline can tell it from the other functions called `get`.
 pub(crate) fn rust_trait_method_blocks(ast: &syn::File, source: &str) -> Vec<FunctionBlock> {
     let lines: Vec<&str> = source.lines().collect();
     let mut blocks = Vec::new();

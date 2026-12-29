@@ -43,6 +43,20 @@ const TAKES_OUT: &[&str] = &[
     "set",
 ];
 
+/// Methods that change a key or an index in place, so an earlier lookup with it says nothing about the next one.
+///
+/// What they add to a collection cannot make it empty, so a fact about their own receiver still holds.
+const CHANGES_KEY: &[&str] = &[
+    "push",
+    "push_str",
+    "insert",
+    "insert_str",
+    "extend",
+    "append",
+    "make_ascii_lowercase",
+    "make_ascii_uppercase",
+];
+
 /// Methods that read state another thread can change, so a second call may give another answer than the one that was checked.
 const READS_SHARED: &[&str] = &["lock", "try_lock", "read", "write", "load", "upgrade"];
 
@@ -307,13 +321,22 @@ impl UnwrapEvidence<'_> {
         self.text(range).replace("_mut(", "(")
     }
 
-    /// Copy the text at the byte offsets in `range` from the source, without its whitespace.
+    /// Copy the text at the byte offsets in `range` from the source, without the whitespace outside its string literals.
     ///
     /// Returns an empty text when it is longer than `MAX_NAME_BYTES`.
     fn text(&self, range: Range<usize>) -> String {
         let text = self.source.get(range);
         let text = text.filter(|text| text.len() <= MAX_NAME_BYTES);
-        text.unwrap_or_default().split_whitespace().collect()
+        let mut in_string = false;
+        let mut is_escaped = false;
+        text.unwrap_or_default()
+            .chars()
+            .filter(|letter| {
+                in_string ^= *letter == '"' && !is_escaped;
+                is_escaped = *letter == '\\' && !is_escaped;
+                in_string || !letter.is_whitespace()
+            })
+            .collect()
     }
 
     /// Say what is known about the values in `condition` once it evaluates to `outcome`.
@@ -387,7 +410,12 @@ impl UnwrapEvidence<'_> {
         if value.contains("&mut") || called.any(can_change) {
             return None;
         }
+        let parentheses = call.paren_token.span;
+        let inside = parentheses.open().byte_range().end..parentheses.close().byte_range().start;
+        let argument = self.text(inside);
         let proved = match (call.method.to_string().as_str(), outcome) {
+            // A closure that names the value itself can replace it, as in `value.is_some_and(|_| { value = None; true })`.
+            ("is_some_and" | "is_ok_and", true) if mentions(&argument, &value) => return None,
             ("is_some" | "is_ok" | "is_some_and" | "is_ok_and", true)
             | ("is_none" | "is_err", false) => return Some(Checked::Present(value)),
             ("is_empty", false) => return Some(Checked::NotEmpty(value)),
@@ -396,12 +424,9 @@ impl UnwrapEvidence<'_> {
             ("contains_key", true) => "get",
             _ => return None,
         };
-        let parentheses = call.paren_token.span;
         if !call.args.iter().all(is_bound_value) {
             return None;
         }
-        let inside = parentheses.open().byte_range().end..parentheses.close().byte_range().start;
-        let argument = self.text(inside);
         // A formatter adds a comma when the argument stands on a line of its own.
         let argument = argument.trim_end_matches(',');
         Some(Checked::Present(format!("{value}.{proved}({argument})")))
@@ -466,20 +491,21 @@ impl UnwrapEvidence<'_> {
 
     /// Drop every fact that mentions `changed`, because the code just changed or replaced that value. Returns unit.
     fn forget(&mut self, changed: &str) {
-        if changed.is_empty() {
-            return;
-        }
-        let is_name = |letter: char| letter.is_alphanumeric() || letter == '_';
+        self.forget_where(|value| mentions(value, changed));
+    }
+
+    /// Drop every fact that looks something up with `key`, as in `map.get(&key)`, because the code just changed the key. Returns unit.
+    fn forget_lookups(&mut self, key: &str) {
+        self.forget_where(|value| {
+            let arguments = value.split_once('(').map(|(_, arguments)| arguments);
+            arguments.is_some_and(|arguments| mentions(arguments, key))
+        });
+    }
+
+    /// Drop every fact whose value `is_changed` picks out. Returns unit.
+    fn forget_where(&mut self, is_changed: impl Fn(&str) -> bool) {
         for (place, fact) in self.checked.iter_mut().enumerate() {
-            let Some(value) = fact.as_ref().map(Checked::value) else {
-                continue;
-            };
-            // `name` is part of `name.first()` and `map.get(&name)`, but not of `names` or `other.name`.
-            let is_mentioned = value.match_indices(changed).any(|(start, _)| {
-                !value[..start].ends_with(|letter| is_name(letter) || letter == '.')
-                    && !value[start + changed.len()..].starts_with(is_name)
-            });
-            if is_mentioned {
+            if fact.as_ref().is_some_and(|fact| is_changed(fact.value())) {
                 self.dropped.extend(fact.take().map(|fact| (place, fact)));
             }
         }
@@ -590,7 +616,9 @@ impl<'ast> Visit<'ast> for UnwrapEvidence<'_> {
         }
     }
 
-    /// Track whether `local` binds an in-memory buffer. Its value is read before its name hides an earlier one. Returns unit.
+    /// Track whether `local` binds an in-memory buffer or a `&mut` reference. Its value is read before its name hides an earlier one.
+    ///
+    /// Returns unit.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         if let Some(init) = &local.init {
             self.visit_local_init(init);
@@ -600,8 +628,12 @@ impl<'ast> Visit<'ast> for UnwrapEvidence<'_> {
             syn::Pat::Type(typed) => is_memory_buffer_type(&typed.ty),
             _ => matches!(&local.init, Some(init) if is_memory_buffer_value(&init.expr)),
         };
-        if is_buffer {
-            if let Some(name) = binding_name(&local.pat) {
+        let is_mutable_borrow = matches!(&local.init, Some(init) if matches!(&*init.expr, syn::Expr::Reference(borrow) if borrow.mutability.is_some()));
+        if let Some(name) = binding_name(&local.pat) {
+            if is_mutable_borrow {
+                self.references.insert(name.clone());
+            }
+            if is_buffer {
                 self.variables.define(name, true);
             }
         }
@@ -739,6 +771,8 @@ impl<'ast> Visit<'ast> for UnwrapEvidence<'_> {
         };
         if self.changing_methods.contains(&name) && !is_own_iterator {
             self.forget(&self.subject(&call.receiver));
+        } else if CHANGES_KEY.contains(&name.as_str()) {
+            self.forget_lookups(&self.subject(&call.receiver));
         }
     }
 
@@ -789,6 +823,16 @@ impl<T> ScopedNames<T> {
             };
         }
     }
+}
+
+/// Returns true when `text` names `value`: `name` is part of `name.first()` and `map.get(&name)`, but not of `names` or `other.name`.
+fn mentions(text: &str, value: &str) -> bool {
+    let is_name = |letter: char| letter.is_alphanumeric() || letter == '_';
+    !value.is_empty()
+        && text.match_indices(value).any(|(start, _)| {
+            !text[..start].ends_with(|letter| is_name(letter) || letter == '.')
+                && !text[start + value.len()..].starts_with(is_name)
+        })
 }
 
 /// List the names of all methods that can change the value they are called on.

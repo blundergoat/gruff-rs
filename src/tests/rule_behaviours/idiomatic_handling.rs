@@ -445,6 +445,41 @@ fn after_assignments(mut key: u32, names: &BTreeMap<u32, u32>, mut next: Option<
     }
 }
 
+fn after_the_key_changes(names: &BTreeMap<String, u32>, mut key: String, mut text: String) {
+    if names.contains_key(&key) && !text.is_empty() {
+        text.push('b');
+        names.get(&key).unwrap();
+        text.pop().unwrap();
+        key.push('b');
+        names.get(&key).unwrap(); // reported
+    }
+}
+
+fn after_a_borrow_is_handed_on(mut next: Option<u32>) {
+    let slot = &mut next;
+    if slot.is_some() {
+        slot.unwrap();
+        clear(slot);
+        slot.unwrap(); // reported
+    }
+}
+
+fn after_the_check_itself(mut next: Option<u32>, limit: u32) {
+    if next.is_some_and(|value| value > limit) {
+        next.unwrap();
+    }
+    if next.is_some_and(|_| { next = None; true }) {
+        next.unwrap(); // reported
+    }
+}
+
+fn with_another_text(text: &str) {
+    if text.starts_with("a b") {
+        text.strip_prefix( "a b" ).unwrap();
+        text.strip_prefix("ab").unwrap(); // reported
+    }
+}
+
 fn after_a_method_of_this_file(reader: &mut Reader, text: &str) {
     if reader.current.is_none() || text.is_empty() {
         return;
