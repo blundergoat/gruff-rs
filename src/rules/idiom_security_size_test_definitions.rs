@@ -617,7 +617,7 @@ pub(crate) const TEST_QUALITY_RULES: &[RuleDefinition] = &[
         )
     },
     RuleDefinition {
-        default_enabled: false,
+        default_enabled: true,
         ..rule_definition!(
             "test-quality.discarded-check",
             "Discarded pattern check",

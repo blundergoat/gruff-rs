@@ -310,6 +310,10 @@ pub(crate) fn analyse_process_commands(
     ast: &syn::File,
     findings: &mut Vec<Finding>,
 ) {
+    // Most files start no process, and the scopes below take two walks of the syntax tree.
+    if !source.contains("Command::new") {
+        return;
+    }
     let command_regex = static_regex(
         &PROCESS_COMMAND_REGEX,
         r"\b(?P<constructor>std::process::Command|process::Command|Command)::new\s*\(",

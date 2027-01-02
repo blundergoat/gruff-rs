@@ -579,3 +579,281 @@ fn exercise() {
         }
     }
 }
+
+mod module_loading {
+    //! Check the edited helper alone. The owner and any siblings supply context but must not enter the scan.
+    //! Each case preserves the warning lines of the build that parsed every possible owner.
+
+    use super::*;
+
+    const HELPER: &str = r#"//! Helpers.
+    /// Runs it.
+    pub fn helper(value: Option<u32>) -> u32 {
+        let a = value.unwrap();
+        let b = std::fs::read_to_string("x").unwrap();
+        panic!("no {a} {b}");
+    }
+    "#;
+
+    /// Analyse `target` with a library and an optional sibling, then check exactly which unwraps report.
+    /// Returns unit. A missing or unparsed helper must fail even when both warnings should be absent.
+    #[track_caller]
+    fn check(lib: &str, target: &str, sibling: Option<(&str, &str)>, expected: &[usize]) {
+        let dir = tempdir().expect("temporary project");
+        let root = dir.path();
+        baseline_with_lib(root, lib);
+        for (path, text) in [(target, HELPER)].into_iter().chain(sibling) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("source directory")).expect("create directory");
+            fs::write(file, text).expect("write source");
+        }
+        let report = analyse_project_paths(root, vec![PathBuf::from(target)]);
+        assert_eq!(report.paths.scanned, [target]);
+        assert!(
+            !report.diagnostics.iter().any(RunDiagnostic::is_failure),
+            "{lib:?}"
+        );
+        let lines: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.rule_id == "waste.unwrap-expect" && finding.file_path == target
+            })
+            .map(|finding| finding.line.expect("unwrap line"))
+            .collect();
+        assert_eq!(
+            lines, expected,
+            "{target} loaded from {lib:?} with {sibling:?}"
+        );
+    }
+
+    #[test]
+    fn test_only_loads_when_only_the_helper_is_selected() {
+        let _guard = analysis_lock();
+        let expected = &[];
+        check("#[cfg(test)]\nmod t;\n", "src/t.rs", None, expected);
+        check(
+            "#[cfg(test)]\nmod // note\n t;\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod /* note */ t;\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check("#[cfg(test)]\nmod r#t;\n", "src/t.rs", None, expected);
+        check(
+            "#[cfg(test)]\n#[path = \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path\n // why\n = \n \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path /* a */ = /* b */ \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = r\"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = r#\"odd/x.rs\"#]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = \"odd/\\x78.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[/* see word */path = \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[ // some word\npath = \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[cfg_attr(test, path = \"odd/x.rs\")]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[cfg_attr(unix,path=\"odd/x.rs\")]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t { include!(\"odd/x.rs\"); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t { include // c\n ! (\"odd/x.rs\"); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t { include /* c */ ! (\"odd/x.rs\"); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod a { mod t; }\n",
+            "src/a/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = \"odd\"]\nmod a { mod x; }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check("#[cfg(test)]\nmod t;\n", "src/t/mod.rs", None, expected);
+        check("#[cfg(test)]\nmod ét;\n", "src/ét.rs", None, expected);
+        check("#[cfg(test)]\nmod\u{2028}t;\n", "src/t.rs", None, expected);
+        check(
+            "#[cfg(test)]\r\n#[path // c\r\n = \"odd/x.rs\"]\r\nmod t;\r\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check("#[cfg(test)]\nmod\x0bt;\n", "src/t.rs", None, expected);
+        check(
+            "#[cfg(test)]\nmod t;\nconst A: &str = \"path = \\\"x\\\" // mod t\";\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod a;\n",
+            "src/a/t.rs",
+            Some(("src/a.rs", "mod t;\n")),
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = \"odd/a.rs\"]\nmod q;\n",
+            "src/odd/t.rs",
+            Some(("src/odd/a.rs", "mod t;\n")),
+            expected,
+        );
+    }
+
+    #[test]
+    fn production_loads_when_only_the_helper_is_selected() {
+        let _guard = analysis_lock();
+        let expected = &[4, 5];
+        check("mod t;\n", "src/t.rs", None, expected);
+        check(
+            "#[cfg(test)]\n#[unsafe(path = \"odd/x.rs\")]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[r#path = \"odd/x.rs\"]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = concat!(\"odd/\", \"x.rs\")]\nmod t;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\n#[path = \"odd/x.rs\"]\nmod t;\n#[path = \"odd/x.rs\"]\nmod u;\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check("#[cfg(test)]\nmod t { pub fn a() {} }\n#[path // c\n = \"odd/x.rs\"]\nmod u;\n#[cfg(test)]\n#[path = \"odd/x.rs\"]\nmod v;\n", "src/odd/x.rs", None, expected);
+        check(
+            "#[cfg(test)]\nmod t { std::include!(\"odd/x.rs\"); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "use std::include as inc;\n#[cfg(test)]\nmod t { inc!(\"odd/x.rs\"); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t { include!(concat!(\"odd/\", \"x.rs\")); }\n",
+            "src/odd/x.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t;\ninclude!(\"t.rs\");\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "cfg_if::cfg_if! { if #[cfg(test)] { mod t; } else { } }\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t;\ncfg_if::cfg_if! { if #[cfg(unix)] { mod t; } }\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "macro_rules! m { ($n:ident) => { mod $n; } }\n#[cfg(test)]\nm!(t);\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t;\nwrapped! { mod t; }\n",
+            "src/t.rs",
+            None,
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod t;\n",
+            "src/t.rs",
+            Some(("src/broken.rs", "mod zz; fn ( {\n include!(\"q\");")),
+            expected,
+        );
+        check(
+            "#[cfg(test)]\nmod q { include!(\"odd/a.rs\"); }\n",
+            "src/odd/t.rs",
+            Some(("src/odd/a.rs", "mod t;\n")),
+            expected,
+        );
+    }
+}

@@ -450,3 +450,89 @@ fn built_in_test_file_names_match_the_family_list() {
         );
     }
 }
+
+mod trigger_words {
+    //! A single call per function keeps an unrelated trigger from hiding a missing one.
+    //! TLS and process checks filter whole files, so each of those cases gets a separate source.
+
+    use super::*;
+
+    /// Check that each expression by itself still reaches its rule and reports on the call line.
+    /// The expected findings come from the original detectors, independent of the trigger lists.
+    #[track_caller]
+    fn reports(rule: &str, expressions: &[&str]) {
+        let _guard = analysis_lock();
+        let dir = tempdir().expect("temporary project");
+        let mut source = String::new();
+        for (index, expression) in expressions.iter().enumerate() {
+            source.push_str(&format!(
+                "pub fn check_{index}(url: &str, body: &[u8], name: String) {{\n    {expression};\n}}\n"
+            ));
+        }
+        baseline_with_lib(dir.path(), &source);
+        enable_builtin_rule(dir.path(), rule);
+        let report = run_project_analysis(dir.path(), default_test_options()).expect("analysis");
+        let lines: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == rule)
+            .map(|finding| finding.line.expect("call line"))
+            .collect();
+        let expected: Vec<_> = (0..expressions.len()).map(|index| index * 3 + 2).collect();
+        assert_eq!(lines, expected, "{rule} in {source}");
+    }
+
+    #[test]
+    fn request_calls_reach_the_url_check() {
+        reports(
+            "security.ssrf-candidate",
+            &[
+                "reqwest::get(url)",
+                "client.get(url)",
+                "http_client.post(url)",
+                "client.put(url)",
+                "client.delete(url)",
+                "sender.send_request(Request::builder().uri(url))",
+                "hyper::Uri::from_maybe_shared(url)",
+            ],
+        );
+    }
+
+    #[test]
+    fn decoders_reach_the_input_check() {
+        reports(
+            "security.unsafe-deserialization",
+            &[
+                "serde_yaml::from_slice(body)",
+                "bincode::deserialize(body)",
+                "rmp_serde::from_slice(body)",
+                "serde_pickle::from_reader(body)",
+            ],
+        );
+    }
+
+    #[test]
+    fn renderers_reach_the_html_check() {
+        reports(
+            "security.template-injection-xss",
+            &[
+                r#"Html(format!("{name}"))"#,
+                r#"response.body(format!("{name}"))"#,
+                r#"PreEscaped(format!("{name}"))"#,
+                r#"Markup::new(format!("{name}"))"#,
+                "engine.render_str(name)",
+            ],
+        );
+    }
+
+    #[test]
+    fn tls_calls_reach_the_verification_check_independently() {
+        for call in [
+            "client.danger_accept_invalid_certs(true)",
+            "TlsConfig::builder().disable_verification(true)",
+            "connector.set_verify_hostname(false)",
+        ] {
+            reports("security.tls-verification-disabled", &[call]);
+        }
+    }
+}

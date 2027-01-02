@@ -103,22 +103,123 @@ impl ModuleLayout {
 /// Returns the text, or None for a failed read, invalid source or a file over the configured `budget`.
 pub(crate) fn read_context_source(file: &SourceFile, budget: &DeepScanBudget) -> Option<String> {
     use std::io::Read;
-    let mut text = String::new();
     let limit = if budget.enabled {
         budget.max_bytes.saturating_add(1)
     } else {
         usize::MAX
     };
-    fs::File::open(&file.absolute_path)
-        .ok()?
-        .take(limit as u64)
-        .read_to_string(&mut text)
-        .ok()?;
+    let source = fs::File::open(&file.absolute_path).ok()?;
+    let expected = source.metadata().map_or(0, |metadata| metadata.len());
+    // Room for the whole file avoids reading it in 32-byte steps.
+    let room = usize::try_from(expected).map_or(0, |size| size.min(limit).min(1 << 24) + 1);
+    let mut text = String::with_capacity(room);
+    source.take(limit as u64).read_to_string(&mut text).ok()?;
     if budget.enabled && (text.len() > budget.max_bytes || text.lines().count() > budget.max_lines)
     {
         return None;
     }
     (!text.contains('\0')).then_some(text)
+}
+
+/// The modules one file's text could load, read without parsing it.
+pub(crate) struct NamedLoads {
+    /// The file can load a path its module names do not show, through `include!`, a `path` attribute or an unusual spelling.
+    anywhere: bool,
+    /// Every name that follows the word `mod`.
+    names: BTreeSet<String>,
+}
+
+/// Return each occurrence of a whole ASCII `word` in `text`, paired with its byte offset and the following text.
+fn whole_words<'a>(text: &'a str, word: &'static str) -> impl Iterator<Item = (usize, &'a str)> {
+    let bytes = text.as_bytes();
+    text.match_indices(word).filter_map(move |(start, _)| {
+        let end = start + word.len();
+        let whole = (start == 0 || !is_word(bytes[start - 1]))
+            && !bytes.get(end).copied().is_some_and(is_word);
+        whole.then(|| (start, next_token(&text[end..])))
+    })
+}
+
+/// Returns true when `byte` can be part of an ASCII identifier.
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Returns true when a comment or a non-ASCII token in `rest` requires a full parse.
+fn needs_parse(rest: &str) -> bool {
+    rest.starts_with('/') || rest.starts_with(|first: char| !first.is_ascii())
+}
+
+/// List the modules that `text` could load. Comments and strings count too, so it can only name too many.
+///
+/// Returns the names after `mod`, and whether the file may load a path those names do not show.
+pub(crate) fn named_loads(text: &str) -> NamedLoads {
+    let mut anywhere =
+        whole_words(text, "include").any(|(_, rest)| needs_parse(rest) || rest.starts_with('!'));
+    let mut names = BTreeSet::new();
+    for (_, rest) in whole_words(text, "mod") {
+        let name = rest.strip_prefix("r#").unwrap_or(rest);
+        let length = name.bytes().take_while(|byte| is_word(*byte)).count();
+        anywhere |= needs_parse(rest) || name[length..].starts_with(|next: char| !next.is_ascii());
+        if length > 0 {
+            names.insert(name[..length].to_owned());
+        }
+    }
+    anywhere |= !names.is_empty() && may_override_path(text);
+    NamedLoads { anywhere, names }
+}
+
+/// Returns true if `text` may contain a path attribute, including one inside cfg_attr.
+fn may_override_path(text: &str) -> bool {
+    whole_words(text, "path").any(|(start, rest)| {
+        // Attribute names follow punctuation. Skip assignments such as `let path = ...`.
+        let previous = text[..start].trim_end_matches([' ', '\t']);
+        let follows_word = previous.ends_with(|last: char| {
+            last.is_ascii_alphanumeric() || matches!(last, '_' | '{' | '.')
+        });
+        !follows_word && (needs_parse(rest) || rest.starts_with('='))
+    })
+}
+
+/// Returns `text` after leading ASCII white space. A comment makes the caller request a full parse.
+fn next_token(text: &str) -> &str {
+    // Rust also counts a vertical tab as white space.
+    let is_space = |next: char| next.is_ascii_whitespace() || next == '\u{b}';
+    text.trim_start_matches(is_space)
+}
+
+/// Files whose owners are wanted, by the module name that loads each one.
+pub(crate) struct SoughtModules<'a> {
+    folders: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> SoughtModules<'a> {
+    /// Returns the sought modules for the display paths in `paths`; `a/b/mod.rs` and `a/b.rs` are both loaded as `b`.
+    pub(crate) fn new(paths: &'a [String]) -> Self {
+        let mut folders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for path in paths {
+            let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+            let stem = file.strip_suffix(".rs").unwrap_or(file);
+            folders.entry(stem).or_default().push(folder);
+            if stem == "mod" {
+                let (above, name) = folder.rsplit_once('/').unwrap_or(("", folder));
+                folders.entry(name).or_default().push(above);
+            }
+        }
+        Self { folders }
+    }
+
+    /// Returns true when the file at `owner`, which declares modules described by `loads`, could load a sought file in or below its folder.
+    pub(crate) fn can_be_loaded_by(&self, owner: &str, loads: &NamedLoads) -> bool {
+        let folder = owner.rsplit_once('/').map_or("", |(folder, _)| folder);
+        loads.anywhere
+            || loads
+                .names
+                .iter()
+                .filter_map(|name| self.folders.get(name.as_str()))
+                .flatten()
+                .any(|sought| folder.is_empty() || Path::new(sought).starts_with(folder))
+    }
 }
 
 /// Resolve explicit target `roots` in `manifest` relative to the package `directory`, even in a workspace.

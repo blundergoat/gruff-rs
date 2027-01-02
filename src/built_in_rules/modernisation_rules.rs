@@ -41,6 +41,12 @@ pub(crate) fn analyse_manual_contains(
     searchable: &str,
     findings: &mut Vec<Finding>,
 ) {
+    if ![".iter", ".any"]
+        .iter()
+        .all(|word| searchable.contains(word))
+    {
+        return;
+    }
     let regex = static_regex(
         &MANUAL_CONTAINS_REGEX,
         r"\.iter\s*\(\s*\)\s*\.any\s*\(\s*\|\s*(?P<arg>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*(?:\*\s*(?P<deref>[A-Za-z_][A-Za-z0-9_]*)\s*==\s*[A-Za-z_][\w\.]*|(?P<noderef>[A-Za-z_][A-Za-z0-9_]*)\s*==\s*&\s*[A-Za-z_][\w\.]*)\s*\)",
@@ -78,6 +84,12 @@ pub(crate) fn analyse_manual_strip_prefix(
     searchable: &str,
     findings: &mut Vec<Finding>,
 ) {
+    if ![".starts_with", ".len"]
+        .iter()
+        .all(|word| searchable.contains(word))
+    {
+        return;
+    }
     let regex = static_regex(
         &MANUAL_STRIP_PREFIX_REGEX,
         r"if\s+(?P<first>[A-Za-z_][A-Za-z0-9_]*)\s*\.starts_with\s*\(\s*(?P<second>[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\{\s*&\s*(?P<first_again>[A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(?P<second_again>[A-Za-z_][A-Za-z0-9_]*)\s*\.len\s*\(\s*\)\s*\.\.\s*\]",
@@ -117,6 +129,12 @@ pub(crate) fn analyse_manual_unwrap_or_default(
     searchable: &str,
     findings: &mut Vec<Finding>,
 ) {
+    if !["match", "Some", "None", "=>"]
+        .iter()
+        .all(|word| searchable.contains(word))
+    {
+        return;
+    }
     let regex = static_regex(
         &MANUAL_UNWRAP_OR_DEFAULT_REGEX,
         r"match\s+[A-Za-z_][\w\.]*\s*\{\s*Some\s*\(\s*(?P<arg>[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=>\s*(?P<ret>[A-Za-z_][A-Za-z0-9_]*)\s*,\s*None\s*=>\s*(?:Default\s*::\s*default\s*\(\s*\)|String\s*::\s*new\s*\(\s*\)|Vec\s*::\s*new\s*\(\s*\)|0|0_[a-z0-9]+)\s*,?\s*\}",
@@ -154,6 +172,12 @@ pub(crate) fn analyse_question_mark_candidate(
     searchable: &str,
     findings: &mut Vec<Finding>,
 ) {
+    if !["return", "Err"]
+        .iter()
+        .all(|word| searchable.contains(word))
+    {
+        return;
+    }
     for check in question_mark_checks() {
         scan_question_mark(check, searchable, file, findings);
     }

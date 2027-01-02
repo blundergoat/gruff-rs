@@ -380,8 +380,12 @@ pub(crate) fn analyse_ssrf_candidate(
     blocks: &[FunctionBlock],
     findings: &mut Vec<Finding>,
 ) {
+    // Every finding needs one of these calls, and following the function's inputs costs far more than looking for them.
     // Each function keeps input evidence local so one helper cannot implicate another.
-    for block in blocks {
+    for block in blocks
+        .iter()
+        .filter(|block| contains_any(&block.body, &REQUEST_SINKS))
+    {
         let mut taint = FunctionTaint::from_block(block);
         let code = strip_rust_comments_after_string_mask(&strip_rust_string_literals(&block.body));
         let sends_request = function_sends_request(&code);
@@ -429,7 +433,10 @@ pub(crate) fn analyse_unsafe_deserialization(
     blocks: &[FunctionBlock],
     findings: &mut Vec<Finding>,
 ) {
-    for block in blocks {
+    for block in blocks
+        .iter()
+        .filter(|block| contains_any(&block.body, &DESERIALIZATION_SINKS))
+    {
         let mut taint = FunctionTaint::from_block(block);
         for (line_index, line) in block.body.lines().enumerate() {
             taint.observe_line(line);
@@ -489,7 +496,10 @@ pub(crate) fn analyse_template_injection_xss(
     findings: &mut Vec<Finding>,
 ) {
     // Each function is checked separately so one safe handler cannot excuse another handler's output.
-    for block in blocks {
+    for block in blocks
+        .iter()
+        .filter(|block| contains_any(&block.body, &TEMPLATE_SINKS))
+    {
         let mut taint = FunctionTaint::from_block(block);
         // Each source line can contain a reportable HTML sink even when an earlier line was safe.
         for (line_index, line) in block.body.lines().enumerate() {
@@ -871,6 +881,11 @@ fn has_only_enum_debug_fields(format_text: &str, allowed_fields: &[&str]) -> boo
     saw_enum
 }
 
+/// Returns true when `text` contains at least one of `words`.
+fn contains_any(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| text.contains(word))
+}
+
 #[derive(Default)]
 struct FunctionTaint {
     tainted: BTreeSet<String>,
@@ -999,6 +1014,9 @@ fn rhs_is_input_source(rhs: &str) -> bool {
 /// `rhs` is the text to search, an assigned expression or a whole line, and `name` is the variable name, escaped before matching.
 /// Returns true on a word-boundary match, and false when there is none or the pattern fails to compile.
 fn rhs_contains_name(rhs: &str, name: &str) -> bool {
+    if let Some(offsets) = crate::parser::ascii_word_offsets(rhs, name) {
+        return !offsets.is_empty();
+    }
     let pattern = format!(r"\b{}\b", regex::escape(name));
     Regex::new(&pattern)
         .map(|compiled| compiled.is_match(rhs))
@@ -1065,6 +1083,17 @@ fn name_is_sanitized(name: &str) -> bool {
         || name.contains("escaped")
 }
 
+// Every alternative in the expression below must contain one of these literals.
+const REQUEST_SINKS: [&str; 7] = [
+    "reqwest::get",
+    "client.get",
+    "client.post",
+    "client.put",
+    "client.delete",
+    ".uri",
+    "hyper::Uri::from_maybe_shared",
+];
+
 /// Checks only the first HTTP request sink on one line and gives back its first argument when that variable is still tainted.
 ///
 /// Sinks are `reqwest::get`, `.uri`, `hyper::Uri::from_maybe_shared`, and get, post, put or delete on a name ending in `client`.
@@ -1113,6 +1142,14 @@ fn validator_argument(line: &str) -> Option<&str> {
     .map(|argument| argument.as_str())
 }
 
+// Every alternative in the expression below must contain one of these literals.
+const DESERIALIZATION_SINKS: [&str; 4] = [
+    "serde_yaml::from_",
+    "bincode::deserialize",
+    "rmp_serde::from_",
+    "serde_pickle::from_",
+];
+
 /// Checks only the first deserialization sink on one line and gives back its first argument when that variable is still tainted.
 ///
 /// Sinks are the `serde_yaml`, `bincode`, `rmp_serde` and `serde_pickle` decode functions, with or without a turbofish type.
@@ -1141,6 +1178,15 @@ fn yaml_config_parse_is_intentional(block: &FunctionBlock, line: &str) -> bool {
         && (block.name.contains("config") || block.name.contains("yaml"))
 }
 
+/// Calls that place a value in HTML or template output.
+const TEMPLATE_SINKS: [&str; 5] = [
+    "Html(format!",
+    ".body(format!",
+    "PreEscaped(format!",
+    "Markup::new(format!",
+    "render_str(",
+];
+
 /// Finds a tainted name anywhere on a line that contains an HTML or template sink, unless the line shows escaping.
 ///
 /// Sinks are `Html(format!`, `.body(format!`, `PreEscaped(format!`, `Markup::new(format!` and `render_str(` calls.
@@ -1150,12 +1196,7 @@ fn template_sink_argument(line: &str, taint: &FunctionTaint) -> Option<String> {
     if line.contains("html_escape") || line.contains("escape_html") || line.contains("| escape") {
         return None;
     }
-    let has_sink = line.contains("Html(format!")
-        || line.contains(".body(format!")
-        || line.contains("PreEscaped(format!")
-        || line.contains("Markup::new(format!")
-        || line.contains("render_str(");
-    if !has_sink {
+    if !contains_any(line, &TEMPLATE_SINKS) {
         return None;
     }
     taint

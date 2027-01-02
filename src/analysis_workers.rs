@@ -9,11 +9,30 @@ use super::*;
 use crate::analysis::{AnalysisCapabilities, ANALYSIS_STACK_BYTES};
 use crate::inline_suppressions::{file_scopes, LintScope, ParsedLintScopes};
 use crate::module_ownership::{
-    module_declarations, test_only_files, ModuleDeclaration, ModuleLayout,
+    module_declarations, named_loads, read_context_source, test_only_files, ModuleDeclaration,
+    ModuleLayout, NamedLoads, SoughtModules,
 };
 use crate::project::{project_index_part, read_and_parse_source, ProjectIndexPart};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+
+/// Split findings sorted by file into index ranges of a few hundred that never divide one file.
+///
+/// Returns the ranges in order; together they cover `findings` exactly.
+pub(crate) fn whole_file_parts(findings: &[Finding]) -> Vec<std::ops::Range<usize>> {
+    const PART: usize = 512;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < findings.len() {
+        let mut end = (start + PART).min(findings.len());
+        while end < findings.len() && findings[end].file_path == findings[end - 1].file_path {
+            end += 1;
+        }
+        parts.push(start..end);
+        start = end;
+    }
+    parts
+}
 
 /// Most worker threads one scan starts, however many CPUs the machine has.
 const MAX_ANALYSIS_WORKERS: usize = 8;
@@ -540,27 +559,43 @@ fn prepare_project_index(
     (tests, parts)
 }
 
-/// Read the module declarations of the unselected `owners` within the scan budget in `config`.
-///
-/// The `layout` identifies the `selected` paths that could inherit a test gate from an owner.
-/// Returns None when one cannot be read or parsed, because it could load a selected file in production.
-fn unselected_owner_declarations(
-    owners: &[SourceFile],
+/// The declarations of the unselected files that can decide whether a selected file is test-only, and the files left unparsed.
+struct OwnerDeclarations<'a> {
+    declarations: Vec<ModuleDeclaration>,
+    /// Files that could own some module but whose text names neither a selected file nor one of its owners.
+    unparsed: Vec<(&'a SourceFile, String)>,
+}
+
+/// An unselected file whose text may name a selected module or one of its ancestors.
+struct PossibleOwner<'a> {
+    file: &'a SourceFile,
+    text: String,
+    loads: NamedLoads,
+}
+
+/// Read potential parents in `owners` within the scan budget in `config`.
+/// The `layout` identifies which `selected` paths can inherit a test gate.
+/// If the deferred source would exceed eight MiB, parse all candidates in order into `declarations` instead.
+/// Returns the deferred candidates, or None if a file could not be read or parsed.
+fn possible_owners<'a>(
+    owners: &'a [SourceFile],
     config: &Config,
     layout: &ModuleLayout,
     selected: &BTreeSet<String>,
-) -> Option<Vec<ModuleDeclaration>> {
-    let mut declarations = Vec::new();
+    declarations: &mut Vec<ModuleDeclaration>,
+) -> Option<Vec<PossibleOwner<'a>>> {
+    let mut candidates = Vec::<PossibleOwner>::new();
+    let mut remaining_bytes: usize = 8 * 1024 * 1024;
     let folders: BTreeSet<_> = selected
         .iter()
         .filter(|path| layout.can_inherit(path))
         .flat_map(|path| Path::new(path).ancestors().skip(1))
         .collect();
     if folders.is_empty() {
-        return Some(declarations);
+        return Some(candidates);
     }
     for file in owners.iter().filter(|file| file.is_rust) {
-        let text = crate::module_ownership::read_context_source(file, &config.deep_scan_budget)?;
+        let text = read_context_source(file, &config.deep_scan_budget)?;
         // A distant file can still load the helper through #[path] or include!. Skip parsing unrelated sources.
         let path = Path::new(&file.display_path);
         // A file loaded via #[path] resolves its own mod declarations beside itself.
@@ -572,10 +607,82 @@ fn unselected_owner_declarations(
         {
             continue;
         }
-        let owner = crate::project::parse_source_file(file, text, true, &config.deep_scan_budget);
-        declarations.extend(module_declarations(file, owner.rust_ast.as_ref()?, layout));
+        let cost = text.capacity() + std::mem::size_of::<PossibleOwner>();
+        if cost <= remaining_bytes {
+            remaining_bytes -= cost;
+            let loads = named_loads(&text);
+            candidates.push(PossibleOwner { file, text, loads });
+            continue;
+        }
+        // Revert to the original streaming scan without rereading a file that may have changed.
+        remaining_bytes = 0;
+        for owner in candidates.drain(..) {
+            declarations.extend(parse_owner(owner.file, owner.text, config, layout)?);
+        }
+        declarations.extend(parse_owner(file, text, config, layout)?);
     }
-    Some(declarations)
+    Some(candidates)
+}
+
+/// Parse `text` from `file` under the scan limits in `config`.
+/// Returns its declarations for `layout`, or None if the source cannot prove ownership.
+fn parse_owner(
+    file: &SourceFile,
+    text: String,
+    config: &Config,
+    layout: &ModuleLayout,
+) -> Option<Vec<ModuleDeclaration>> {
+    let owner = crate::project::parse_source_file(file, text, true, &config.deep_scan_budget);
+    Some(module_declarations(file, owner.rust_ast.as_ref()?, layout))
+}
+
+/// Read the module declarations of the unselected `owners` within the scan budget in `config`.
+///
+/// The `layout` identifies the `selected` paths that could inherit a test gate from an owner.
+/// Within the source buffer, parse only possible owners of selected files and their ancestors.
+/// Returns None when one cannot be read or parsed, because it could load a selected file in production.
+fn unselected_owner_declarations<'a>(
+    owners: &'a [SourceFile],
+    config: &Config,
+    layout: &ModuleLayout,
+    selected: &BTreeSet<String>,
+) -> Option<OwnerDeclarations<'a>> {
+    let mut found = OwnerDeclarations {
+        declarations: Vec::new(),
+        unparsed: Vec::new(),
+    };
+    let mut remaining = possible_owners(owners, config, layout, selected, &mut found.declarations)?;
+    let mut wanted: Vec<String> = selected.iter().cloned().collect();
+    // An owner of an owner can add the test gate, so each newly parsed file is looked for in turn.
+    while !wanted.is_empty() {
+        let sought = SoughtModules::new(&wanted);
+        let (owning, rest): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|owner| sought.can_be_loaded_by(&owner.file.display_path, &owner.loads));
+        remaining = rest;
+        wanted.clear();
+        for PossibleOwner { file, text, .. } in owning {
+            found
+                .declarations
+                .extend(parse_owner(file, text, config, layout)?);
+            wanted.push(file.display_path.clone());
+        }
+    }
+    found.unparsed = remaining
+        .into_iter()
+        .map(|owner| (owner.file, owner.text))
+        .collect();
+    Some(found)
+}
+
+/// Returns true when every file in `unparsed` parses within the budget in `config`, which a test-only result depends on.
+fn all_owners_parse(unparsed: Vec<(&SourceFile, String)>, config: &Config) -> bool {
+    // The file workers are waiting for this decision. Starting another pool would exceed the scan's worker limit.
+    unparsed.into_iter().all(|(file, text)| {
+        crate::project::parse_source_file(file, text, true, &config.deep_scan_budget)
+            .rust_ast
+            .is_some()
+    })
 }
 
 /// Find external modules that every parent compiles only for tests, such as `#[cfg(test)] mod tests;`.
@@ -597,12 +704,16 @@ fn source_proven_external_test_modules(
     if coverage.parse_incomplete {
         return BTreeSet::new();
     }
-    let Some(mut declarations) = unselected_owner_declarations(
+    let Some(OwnerDeclarations {
+        mut declarations,
+        unparsed,
+    }) = unselected_owner_declarations(
         &discovery.module_context,
         config,
         layout,
         &coverage.analysed_rust_files,
-    ) else {
+    )
+    else {
         return BTreeSet::new();
     };
     // A second parent can compile the same file in production, so selected and unselected parents are judged together.
@@ -612,5 +723,10 @@ fn source_proven_external_test_modules(
     let mut test_only = test_only_files(&declarations, layout);
     // Nobody looked for the owners of a file outside the project's own sources, such as an ignored one that the user named.
     test_only.retain(|path| coverage.discoverable_rust_files.contains(path));
-    test_only
+    // A file that does not parse could own anything, so it withdraws a test-only result. Nothing else needs the check.
+    if coverage.analysed_rust_files.is_disjoint(&test_only) || all_owners_parse(unparsed, config) {
+        test_only
+    } else {
+        BTreeSet::new()
+    }
 }

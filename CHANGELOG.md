@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **BREAKING:** `test-quality.discarded-check` now warns by default about standalone `matches!` calls whose results a test discards.
+  A gate that fails on warnings can now fail after upgrading. To opt out, set `rules.test-quality.discarded-check.enabled` to `false`.
+- Checking an edited file in a large Rust project is faster because Gruff skips parsing unrelated modules when it can. Full scans also spend less time matching rules and writing JSON reports.
+
 ## v0.9.0 - 2026-12-30
 
 ### Added

@@ -178,8 +178,10 @@ pub(crate) fn analyse_missing_safety_section(
     if !block.is_externally_public {
         return;
     }
-    let is_unsafe_fn = own_signature(&block.body)
-        .is_some_and(|signature| matches!(signature.safety, syn::Safety::Unsafe(_)));
+    // Most functions never say the word, and then need no parse.
+    let is_unsafe_fn = block.body.contains("unsafe")
+        && own_signature(&block.body)
+            .is_some_and(|signature| matches!(signature.safety, syn::Safety::Unsafe(_)));
     if !is_unsafe_fn {
         return;
     }
@@ -379,6 +381,10 @@ pub(crate) fn analyse_missing_return_doc(
     }
     let docs = function_doc_text(block);
     if docs.is_empty() {
+        return;
+    }
+    // A returns section settles every kind of return, so the signature need not be read.
+    if docs.contains_section("Returns") {
         return;
     }
     let signature = own_signature(&block.body);

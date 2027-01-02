@@ -293,10 +293,13 @@ impl FileSuppressions {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        Self {
-            lines: source.lines().map(str::to_string).collect(),
-            scopes,
-        }
+        // Only a zizmor comment is ever looked for in the lines.
+        let lines = if source.contains("zizmor:") {
+            source.lines().map(str::to_string).collect()
+        } else {
+            Vec::new()
+        };
+        Self { lines, scopes }
     }
 
     /// Report whether an attribute scope holding the finding's line, or a zizmor comment on that line or alone on
