@@ -277,11 +277,12 @@ assert_package_and_publish_manifest_contract() {
     "$RELEASE_CONTRACT" publish-files "$duplicate_manifest_directory"
 }
 
-# Model GitHub's draft JSON and prove remote missing/extra assets cannot publish.
-assert_remote_draft_contract() {
+# Model GitHub's release JSON and prove a run cannot accept missing or extra files.
+assert_remote_release_contract() {
   local draft_asset_rows=$WORK_DIR/draft-assets.tsv
   local draft_json=$WORK_DIR/draft.json
   local extra_draft_json=$WORK_DIR/extra-draft.json
+  local published_json=$WORK_DIR/published.json
   local publishable_file
 
   # Every local publishable file becomes the name/size pair returned by GitHub.
@@ -294,11 +295,56 @@ assert_remote_draft_contract() {
     '[inputs | split("\t") | {name: .[0], size: (.[1] | tonumber)}]
      | {isDraft: true, tagName: $tag, assets: .}' \
     <"$draft_asset_rows" >"$draft_json"
-  "$RELEASE_CONTRACT" verify-draft "$VERIFIED_DIRECTORY" "$draft_json" 0.5.0 >/dev/null
+  "$RELEASE_CONTRACT" verify-release "$VERIFIED_DIRECTORY" "$draft_json" 0.5.0 draft >/dev/null
+  jq '.isDraft = false' "$draft_json" >"$published_json"
+  "$RELEASE_CONTRACT" verify-release \
+    "$VERIFIED_DIRECTORY" "$published_json" 0.5.0 published >/dev/null
+  expect_release_failure early-public-draft "not the expected draft" \
+    "$RELEASE_CONTRACT" verify-release "$VERIFIED_DIRECTORY" "$published_json" 0.5.0 draft
 
   jq '.assets += [{"name":"unexpected","size":1}]' "$draft_json" >"$extra_draft_json"
   expect_release_failure extra-draft-asset "missing, extra, or wrong-size assets" \
-    "$RELEASE_CONTRACT" verify-draft "$VERIFIED_DIRECTORY" "$extra_draft_json" 0.5.0
+    "$RELEASE_CONTRACT" verify-release "$VERIFIED_DIRECTORY" "$extra_draft_json" 0.5.0 draft
+}
+
+# A run may add files only to the maintainer's published release, and only while it is empty.
+assert_existing_release_contract() {
+  local empty_release_json=$WORK_DIR/empty-release.json
+  local filled_release_json=$WORK_DIR/filled-release.json
+  local draft_release_json=$WORK_DIR/draft-release.json
+
+  printf '{"isDraft":false,"tagName":"v0.5.0","assets":[]}\n' >"$empty_release_json"
+  "$RELEASE_CONTRACT" check-existing-release "$empty_release_json" 0.5.0 >/dev/null
+  expect_release_failure other-release-tag "not the expected published v0.5.1" \
+    "$RELEASE_CONTRACT" check-existing-release "$empty_release_json" 0.5.1
+
+  jq '.assets = [{"name":"unknown","size":1}]' "$empty_release_json" >"$filled_release_json"
+  expect_release_failure filled-release "already has files" \
+    "$RELEASE_CONTRACT" check-existing-release "$filled_release_json" 0.5.0
+
+  jq '.isDraft = true' "$empty_release_json" >"$draft_release_json"
+  expect_release_failure existing-draft "not the expected published" \
+    "$RELEASE_CONTRACT" check-existing-release "$draft_release_json" 0.5.0
+}
+
+# A crate published by hand must be recognised, and an unreadable index must stop the run.
+assert_crate_state_contract() {
+  local crate_index=$WORK_DIR/crate-index.jsonl
+  local broken_crate_index=$WORK_DIR/broken-crate-index.jsonl
+  local empty_crate_index=$WORK_DIR/empty-crate-index.jsonl
+
+  printf '{"vers":"0.4.0","yanked":false}\n{"vers":"0.5.0","yanked":true}\n' >"$crate_index"
+  [[ $("$RELEASE_CONTRACT" crate-state "$crate_index" 0.5.0) == published=true ]] \
+    || fail_release_test "a published crate version was not recognised"
+  [[ $("$RELEASE_CONTRACT" crate-state "$crate_index" 0.5.1) == published=false ]] \
+    || fail_release_test "an unpublished crate version was reported as published"
+
+  printf '<html>\n' >"$broken_crate_index"
+  expect_release_failure broken-crate-index "not valid JSON" \
+    "$RELEASE_CONTRACT" crate-state "$broken_crate_index" 0.5.0
+  : >"$empty_crate_index"
+  expect_release_failure empty-crate-index "missing, empty, or linked" \
+    "$RELEASE_CONTRACT" crate-state "$empty_crate_index" 0.5.0
 }
 
 # Run parsed graph tests and every production manifest/archive negative scenario.
@@ -315,9 +361,11 @@ run_release_workflow_suite() {
   create_build_artifact_fixture
   assert_asset_manifest_contract
   assert_package_and_publish_manifest_contract
-  assert_remote_draft_contract
+  assert_remote_release_contract
+  assert_existing_release_contract
+  assert_crate_state_contract
   cargo test --quiet --test release_workflow -- --nocapture
-  printf 'PASS: candidate and tag release paths enforce source, package, asset, and draft contracts\n'
+  printf 'PASS: candidate and tag release paths enforce source, package, asset, and release contracts\n'
 }
 
 run_release_workflow_suite "$@"

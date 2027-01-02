@@ -1,7 +1,8 @@
 # Release workflow for a verified gruff-rs candidate or published tag.
-# Maintainers dispatch it before tagging to prove source, Cargo package, and all
-# five platform assets at one commit. Only an exact tag push can continue from
-# those shared gates into serialized crate and draft-first GitHub publication.
+# A maintainer pushes the release tag, and may publish the GitHub release with it.
+# The run proves source, Cargo package, and all five platform assets at that commit.
+# It then publishes the crate and the release files separately, so neither blocks the other.
+# A manual run stops after the proof and publishes nothing.
 name: Release
 
 on:
@@ -240,15 +241,29 @@ jobs:
             "target/package/gruff-rs-$RELEASE_VERSION.crate" \
             "$RUNNER_TEMP/publish-package-files.txt"
 
+      - name: Check whether crates.io already has this version
+        id: registry
+        env:
+          RELEASE_VERSION: ${{ needs.source_verify.outputs.version }}
+        run: |
+          curl -sS --fail --retry 3 -o "$RUNNER_TEMP/crate-index.jsonl" \
+            https://index.crates.io/gr/uf/gruff-rs
+          bash scripts/release-contract.sh crate-state \
+            "$RUNNER_TEMP/crate-index.jsonl" \
+            "$RELEASE_VERSION" >>"$GITHUB_OUTPUT"
+
       - name: Publish the verified crate
+        # A maintainer may already have published this version by hand.
+        if: steps.registry.outputs.published == 'false'
         run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   publish_github:
     name: Publish complete GitHub release
-    needs: [source_verify, asset_verify, publish_crate]
-    # GitHub publication is serialized after the verified crate and remains tag-only.
+    # The files do not wait for the crate, so a crates.io failure cannot leave a release without them.
+    needs: [source_verify, asset_verify]
+    # GitHub publication remains tag-only.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     # Creating, uploading, checking, and publishing the release uses GitHub's release API.
@@ -266,15 +281,30 @@ jobs:
           name: release-verified-${{ needs.source_verify.outputs.commit }}
           path: verified-release
 
-      - name: Create an unpublished draft
+      - name: Use the published release or create a draft
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.source_verify.outputs.version }}
         run: |
-          gh release create "v$RELEASE_VERSION" \
-            --draft \
-            --verify-tag \
-            --generate-notes
+          if gh release view "v$RELEASE_VERSION" --json isDraft,tagName,assets \
+            >"$RUNNER_TEMP/existing-release.json" 2>"$RUNNER_TEMP/release-lookup.txt"; then
+            # The maintainer published it with the tag. Keep its notes and only add files.
+            bash scripts/release-contract.sh check-existing-release \
+              "$RUNNER_TEMP/existing-release.json" \
+              "$RELEASE_VERSION"
+            echo "state=published" >>"$GITHUB_OUTPUT"
+          elif grep -qx 'release not found' "$RUNNER_TEMP/release-lookup.txt"; then
+            gh release create "v$RELEASE_VERSION" \
+              --draft \
+              --verify-tag \
+              --generate-notes
+            echo "state=draft" >>"$GITHUB_OUTPUT"
+          else
+            # A failed lookup does not prove that the release is missing.
+            cat "$RUNNER_TEMP/release-lookup.txt" >&2
+            exit 1
+          fi
 
       - name: Upload the exact verified files
         env:
@@ -292,19 +322,22 @@ jobs:
           }
           gh release upload "v$RELEASE_VERSION" "${publish_files[@]}"
 
-      - name: Verify the remote draft asset set
+      - name: Verify the remote release files
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_STATE: ${{ steps.release.outputs.state }}
           RELEASE_VERSION: ${{ needs.source_verify.outputs.version }}
         run: |
           gh release view "v$RELEASE_VERSION" \
-            --json isDraft,tagName,assets >"$RUNNER_TEMP/release-draft.json"
-          bash scripts/release-contract.sh verify-draft \
+            --json isDraft,tagName,assets >"$RUNNER_TEMP/remote-release.json"
+          bash scripts/release-contract.sh verify-release \
             verified-release \
-            "$RUNNER_TEMP/release-draft.json" \
-            "$RELEASE_VERSION"
+            "$RUNNER_TEMP/remote-release.json" \
+            "$RELEASE_VERSION" \
+            "$RELEASE_STATE"
 
       - name: Publish the complete verified draft
+        if: steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.source_verify.outputs.version }}
