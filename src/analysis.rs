@@ -607,12 +607,17 @@ fn analyse_in_project(
     let diff_filter = resolve_diff_filter(project_root, options, &discovery.files)
         .map_err(RunFailure::ChangedRegion)?;
     let pre_diff_rust_paths = rust_display_paths(&discovery.files);
+    // A scan of the project root has already walked everything the project's own Rust files are chosen from.
+    let walked_files = scans_project_root(options).then(|| discovery.files.clone());
     apply_diff_file_selection(&mut discovery, diff_filter.as_ref());
     validate_source_paths(project_root, &discovery.files)?;
     if diff_filter.is_none() || !discovery.files.is_empty() {
         diagnostics.extend(excluded_security_rule_diagnostics(config));
     }
-    let project_files = discover_project_rust_universe(project_root, options, config);
+    let project_files = match walked_files {
+        Some(files) => project_rust_universe(files),
+        None => discover_project_rust_universe(project_root, options, config),
+    };
     let coverage = project_coverage(
         &project_files,
         &discovery,
@@ -769,14 +774,31 @@ fn analysed_findings(
 /// If the identities cannot be computed, every finding is left as it was.
 /// Returns unit.
 fn name_findings(findings: &mut [Finding], blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>) {
-    let declaration_position = declaration_position_from_blocks(blocks_by_file);
-    let same_named = same_named_lines_from_blocks(blocks_by_file);
-    let Ok(identities) =
-        finding_identities_with_inventory(findings, &declaration_position, Some(&same_named))
-    else {
+    let parts = crate::analysis_workers::whole_file_parts(findings);
+    // Identities count namesakes within one file, so parts that hold whole files can be named apart.
+    let (identities, _, ()) = crate::analysis_workers::run_two_phases(
+        parts.len(),
+        crate::analysis_workers::analysis_worker_count(parts.len()),
+        |index| {
+            let part = &findings[parts[index].clone()];
+            let declaration_position = declaration_position_from_blocks(
+                blocks_by_file,
+                part.iter()
+                    .map(|finding| finding.file_path.as_str())
+                    .collect(),
+            );
+            let same_named = same_named_lines_from_blocks(blocks_by_file);
+            let named =
+                finding_identities_with_inventory(part, &declaration_position, Some(&same_named));
+            (None::<()>, named)
+        },
+        |_| ((), || ()),
+        |(), ()| (),
+    );
+    let Ok(identities) = identities.into_iter().collect::<Result<Vec<_>, _>>() else {
         return;
     };
-    for (finding, named) in findings.iter_mut().zip(identities) {
+    for (finding, named) in findings.iter_mut().zip(identities.into_iter().flatten()) {
         // The subject travels beside the identity so a consumer can recompute the identity from the payload alone.
         finding.function_slots = named.as_ref().map_or(0, |named| named.function_slots);
         finding.has_moved_ordinal = named.as_ref().is_some_and(|named| named.has_moved_ordinal);
@@ -931,7 +953,8 @@ fn resolve_run_baseline(
     };
     let excluded_identities =
         baseline::excluded_baseline_identities(&inputs.suppressions.suppressed_findings);
-    let position = declaration_position_from_blocks(function_blocks_by_file);
+    let files = function_blocks_by_file.keys().map(String::as_str).collect();
+    let position = declaration_position_from_blocks(function_blocks_by_file, files);
     let (resolution, summary) = resolve_baseline(
         project_root,
         options,
@@ -1011,9 +1034,19 @@ fn discover_project_rust_universe(
     let mut project_options = options.clone();
     project_options.paths = vec![PathBuf::from(".")];
     project_options.diff = None;
-    let mut files = discover_sources(project_root, &project_options, config).files;
+    project_rust_universe(discover_sources(project_root, &project_options, config).files)
+}
+
+/// Returns the Rust sources and Cargo manifests among the walked `files`, in their order.
+fn project_rust_universe(mut files: Vec<SourceFile>) -> Vec<SourceFile> {
     files.retain(|file| file.is_rust || file.absolute_path.ends_with("Cargo.toml"));
     files
+}
+
+/// Returns true when `options` select the project root and nothing else, as an argument-free scan does.
+fn scans_project_root(options: &AnalysisOptions) -> bool {
+    matches!(options.paths.as_slice(), [] | [_])
+        && options.paths.iter().all(|path| path == Path::new("."))
 }
 
 /// Check whether a caller's targets cover enough of the project to run project-wide rules in a test.

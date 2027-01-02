@@ -619,7 +619,13 @@ pub(crate) fn count_rust_identifiers(source: &str, counts: &mut BTreeMap<String,
     static IDENTIFIER_REGEX: OnceLock<Regex> = OnceLock::new();
     let identifier_regex = static_regex(&IDENTIFIER_REGEX, r"\b[A-Za-z_][A-Za-z0-9_]*\b");
     for found in identifier_regex.find_iter(source) {
-        *counts.entry(found.as_str().to_string()).or_default() += 1;
+        // A name usually repeats, and then needs no owned copy.
+        match counts.get_mut(found.as_str()) {
+            Some(count) => *count += 1,
+            None => {
+                counts.insert(found.as_str().to_string(), 1);
+            }
+        }
     }
 }
 

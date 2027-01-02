@@ -1,7 +1,7 @@
 # Releasing
 
-This is the maintainer's path from a verified commit to a published gruff-rs release. Publication is always a
-human step: nothing here tags, pushes, or uploads on its own.
+This is the maintainer's path from a verified commit to a published gruff-rs release. The `Release` workflow publishes
+nothing until you push the release tag.
 
 ## Bump The Version
 
@@ -39,15 +39,21 @@ bash scripts/publish-crates.sh
 
 ## Publish And Verify
 
-1. Dispatch the `Release` workflow on the release commit before tagging. It proves the source, the Cargo package and
-   all five platform archives at that one commit, using the rows `scripts/release-targets.sh` prints, and stops
-   there.
-2. Push the exact `vX.Y.Z` tag. The same workflow then publishes the verified crate. It creates an unpublished
-   GitHub draft, uploads the verified archives, checks with `scripts/release-contract.sh verify-draft` that the
-   draft holds exactly the verified asset set, and only then publishes it.
-3. Replace the release notes. The workflow publishes the release with GitHub's generated notes (`--generate-notes`),
-   so swap in the curated notes with `gh release edit vX.Y.Z --notes-file <notes.md>`.
+1. Push the exact `vX.Y.Z` tag. You can publish the GitHub release with your notes at the same time. Leave it without
+   files, because the workflow adds them.
+2. Wait for the `Release` workflow. It proves the source, the Cargo package and the five platform archives that
+   `scripts/release-targets.sh` lists. Two separate jobs then publish them:
+   - **Release files.** The workflow adds the verified archives to your release and keeps your notes. If there is no
+     release yet, it creates a draft with generated notes and publishes it once every file is there. It stops if the
+     release is a draft or already has files.
+   - **Crate.** The workflow publishes the crate with the `CARGO_REGISTRY_TOKEN` repository secret. It skips this if
+     crates.io already has the version. If this job fails, the release files are still added.
+3. If the workflow created the release, replace its generated notes with
+   `gh release edit vX.Y.Z --notes-file <notes.md>`.
 4. Confirm the published version with `cargo install gruff-rs --locked --version X.Y.Z` in a clean directory.
+
+To test a release without publishing it, run the `Release` workflow by hand on the release commit. It stops after the
+archives are verified.
 
 ## Verify the published archive before documenting the prebuilt install
 

@@ -252,6 +252,19 @@ fn is_parent_module_file(source: &str) -> bool {
     .is_match(source)
 }
 
+/// Returns true when the `name` at byte `start` of `source` follows `fn` and white space and opens a generic or parameter list.
+fn is_definition_at(source: &str, name: &str, start: usize) -> bool {
+    let before = &source[..start];
+    let keyword_end = before.trim_end();
+    static FN_KEYWORD: OnceLock<Regex> = OnceLock::new();
+    keyword_end.len() < before.len()
+        && keyword_end.ends_with("fn")
+        && static_regex(&FN_KEYWORD, r"\bfn$").is_match(keyword_end)
+        && source[start + name.len()..]
+            .trim_start()
+            .starts_with(['<', '('])
+}
+
 /// Counts how often `name` appears as a whole word in `source`, minus each `fn` definition of that name.
 ///
 /// `source` is the text to search and `name` is the function name, escaped so it matches literally.
@@ -260,6 +273,13 @@ fn is_parent_module_file(source: &str) -> bool {
 ///
 /// Returns the count of whole-word matches of `name` minus its `fn` definitions, saturating at zero; zero means nothing else references it.
 pub(crate) fn function_reference_count(source: &str, name: &str) -> usize {
+    if let Some(offsets) = crate::parser::ascii_word_offsets(source, name) {
+        let definitions = offsets
+            .iter()
+            .filter(|start| is_definition_at(source, name, **start))
+            .count();
+        return offsets.len() - definitions;
+    }
     static CACHE: OnceLock<Mutex<HashMap<String, (Regex, Regex)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let (identifier_regex, definition_regex) = {

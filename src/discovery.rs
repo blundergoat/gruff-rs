@@ -531,13 +531,14 @@ pub(crate) fn classify_ignored_path(
     config: &Config,
     include_ignored: bool,
 ) -> Option<IgnoredPath> {
-    classify_ignored_relative(
-        &display_path(project_root, path),
-        config,
-        include_ignored,
-        should_apply_fallback_at(project_root, path),
-        path.is_dir(),
-    )
+    let relative = display_path(project_root, path);
+    // Both questions read the disk, and only a few names make the answer matter.
+    let fallback_applies = !include_ignored
+        && default_ignored_component(&relative).is_some()
+        && should_apply_fallback_at(project_root, path);
+    let is_dir = (is_minified_name(&relative) || third_party_component(&relative, true).is_some())
+        && path.is_dir();
+    classify_ignored_relative(&relative, config, include_ignored, fallback_applies, is_dir)
 }
 
 /// Classify a file named directly as an input, where only a config ignore glob or a VCS internal component can exclude it.

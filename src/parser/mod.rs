@@ -22,6 +22,39 @@ pub(crate) fn static_regex(lock: &'static OnceLock<Regex>, pattern: &str) -> &'s
     lock.get_or_init(|| Regex::new(pattern).expect("static regex compiles"))
 }
 
+/// Find each place `name` stands as a whole word in `source`, as the regex `\bname\b` would, without compiling one.
+///
+/// Returns the byte offsets in order. Returns None when `name` is not an ASCII identifier or a non-ASCII character
+/// touches it, because the regex word rules for other alphabets then decide.
+pub(crate) fn ascii_word_offsets(source: &str, name: &str) -> Option<Vec<usize>> {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if name.is_empty() || !name.bytes().all(is_word) {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let mut offsets = Vec::new();
+    let mut from = 0;
+    while let Some(found) = source[from..].find(name) {
+        let start = from + found;
+        let end = start + name.len();
+        let before = start.checked_sub(1).map(|index| bytes[index]);
+        let after = bytes.get(end).copied();
+        if [before, after]
+            .iter()
+            .flatten()
+            .any(|byte| !byte.is_ascii())
+        {
+            return None;
+        }
+        if !before.is_some_and(is_word) && !after.is_some_and(is_word) {
+            offsets.push(start);
+        }
+        // A word cannot start inside this match, whose bytes are all word characters.
+        from = end;
+    }
+    Some(offsets)
+}
+
 /// List the byte offset at which each line of a source text starts.
 ///
 /// `source` is the text to scan; the byte after each newline begins a new line.
@@ -77,23 +110,16 @@ pub(crate) fn strip_rust_string_literals(source: &str) -> String {
             continue;
         }
 
-        index = push_original_char(source, index, &mut output);
+        let run = index;
+        index += 1;
+        // Only these bytes can open a literal or a comment, so everything up to the next one is copied in one piece.
+        while index < bytes.len() && !matches!(bytes[index], b'r' | b'/' | b'\'' | b'"') {
+            index += 1;
+        }
+        output.push_str(&source[run..index]);
     }
 
     output
-}
-
-/// Copy the character that starts at a byte offset into the output unchanged.
-///
-/// `source` is the text being masked, `index` the byte offset of the character, and `output` the masked text that gains it.
-/// Returns the byte offset just past that character; it panics if `index` is not a character boundary inside `source`.
-pub(crate) fn push_original_char(source: &str, index: usize, output: &mut String) -> usize {
-    let character = source[index..]
-        .chars()
-        .next()
-        .expect("index is on a UTF-8 boundary");
-    output.push(character);
-    index + character.len_utf8()
 }
 
 /// Build the text searched for identifier references by dead-code analysis.
@@ -142,6 +168,9 @@ pub(crate) fn source_without_comments(source: &str) -> String {
 fn append_serde_default_references(source: &str, output: &mut String) {
     static SERDE_ATTRIBUTE_REGEX: OnceLock<Regex> = OnceLock::new();
     static DEFAULT_REFERENCE_REGEX: OnceLock<Regex> = OnceLock::new();
+    if !source.contains("serde") {
+        return;
+    }
     let serde_attribute = static_regex(
         &SERDE_ATTRIBUTE_REGEX,
         r#"(?s)#\s*\[\s*(?:cfg_attr\s*\([^\[\]]*?,\s*)?serde\s*\((.*?)\)\s*\)?\s*\]"#,

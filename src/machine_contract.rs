@@ -191,7 +191,61 @@ fn required_report_paths(report: &AnalysisReport) -> Vec<&str> {
 ///
 /// Panics under the same conditions as `analysis_value`.
 pub(crate) fn render_analysis(report: &AnalysisReport) -> String {
-    serde_json::to_string_pretty(&analysis_value(report)).expect("analysis v3 serializes")
+    let envelope = serde_json::to_string_pretty(&envelope_value(report, Vec::new()))
+        .expect("analysis v3 serializes");
+    if report.findings.is_empty() {
+        return envelope;
+    }
+    // Encoded text never holds a raw line break, so only the top-level key can sit at this indentation.
+    let (before, after) = envelope
+        .split_once("\n  \"findings\": []")
+        .expect("the envelope has a findings list");
+    let rows = rendered_finding_rows(report);
+    let length = envelope.len() + rows.iter().map(|part| part.len() + 2).sum::<usize>() + 32;
+    let mut document = String::with_capacity(length);
+    document.push_str(before);
+    document.push_str("\n  \"findings\": [\n");
+    for (index, part) in rows.iter().enumerate() {
+        if index > 0 {
+            document.push_str(",\n");
+        }
+        document.push_str(part);
+    }
+    document.push_str("\n  ]");
+    document.push_str(after);
+    document
+}
+
+/// Findings one worker renders at a time.
+const RENDERED_ROWS: usize = 256;
+
+/// Render the findings of `report` as they stand inside the envelope, a few hundred to each worker.
+///
+/// Returns the parts in report order, without the separators between them.
+fn rendered_finding_rows(report: &AnalysisReport) -> Vec<String> {
+    let parts: Vec<_> = report.findings.chunks(RENDERED_ROWS).collect();
+    let root = &report.machine_context.project_root;
+    let (rows, _, ()) = crate::analysis_workers::run_two_phases(
+        parts.len(),
+        crate::analysis_workers::analysis_worker_count(parts.len()),
+        |index| {
+            let rows: Vec<Value> = parts[index]
+                .iter()
+                .map(|finding| finding_value(finding, root))
+                .collect();
+            // The wrapper gives the rows their indentation and is then cut away.
+            let wrapped = serde_json::to_string_pretty(&json!({ "findings": rows }))
+                .expect("analysis v3 serializes");
+            let inner = wrapped
+                .strip_prefix("{\n  \"findings\": [\n")
+                .and_then(|text| text.strip_suffix("\n  ]\n}"))
+                .expect("a wrapped findings list");
+            (None::<()>, inner.to_string())
+        },
+        |_| ((), || ()),
+        |(), ()| (),
+    );
+    rows
 }
 
 /// Render the summary v3 envelope for a finished report as pretty-printed JSON text.
@@ -228,6 +282,19 @@ where
 /// Panics if a required report path (finding, cluster, top offender, suppression, missing, ignored, or diff file) has no project-relative form.
 /// Also panics when ignored paths and their details disagree, or a default ignore lacks a canonical reason.
 pub(crate) fn analysis_value(report: &AnalysisReport) -> Value {
+    let root = &report.machine_context.project_root;
+    let findings = report
+        .findings
+        .iter()
+        .map(|finding| finding_value(finding, root))
+        .collect();
+    envelope_value(report, findings)
+}
+
+/// Build the analysis envelope for `report` around already projected `findings`.
+///
+/// Returns the envelope object. Panics under the same conditions as `analysis_value`.
+fn envelope_value(report: &AnalysisReport, findings: Vec<Value>) -> Value {
     let (details, ignored_paths) = path_details(report);
     let mut payload = json!({
         "schemaVersion": ANALYSIS_SCHEMA_VERSION,
@@ -238,9 +305,7 @@ pub(crate) fn analysis_value(report: &AnalysisReport) -> Value {
         "diagnostics": report.diagnostics.iter().map(|diagnostic| {
             diagnostic_value(diagnostic, &report.machine_context.project_root)
         }).collect::<Vec<_>>(),
-        "findings": report.findings.iter().map(|finding| {
-            finding_value(finding, &report.machine_context.project_root)
-        }).collect::<Vec<_>>(),
+        "findings": findings,
         "paths": {
             "analysedFiles": analysed_file_count(report),
             "extensions": {"rs": {"paths": {"scanned": machine_paths(&report.paths.scanned, &report.machine_context.project_root)}}},
@@ -266,7 +331,7 @@ pub(crate) fn analysis_value(report: &AnalysisReport) -> Value {
 ///
 /// Panics under the same conditions as `analysis_value`.
 fn summary_value(report: &AnalysisReport) -> Value {
-    let mut payload = analysis_value(report);
+    let mut payload = envelope_value(report, Vec::new());
     let object = payload
         .as_object_mut()
         .expect("analysis v3 root is an object");

@@ -2,7 +2,7 @@
 # Release verifier shared by candidate and tag-triggered GitHub workflows.
 # Maintainers use it to bind Cargo source/package identity to five platform
 # archives, reject partial or extra artifact sets, and prepare the exact files
-# that may be attached to a draft release after every verification gate passes.
+# that may be attached to a GitHub release after every verification gate passes.
 
 set -euo pipefail
 
@@ -162,7 +162,7 @@ hash_target_contract() {
   } <"$TARGET_CONTRACT" | sha256_file /dev/stdin
 }
 
-# Report the exact byte size GitHub later exposes for a draft release asset.
+# Report the exact byte size GitHub later exposes for a release asset.
 file_size_bytes() {
   local file_path=$1
   local byte_count
@@ -987,26 +987,73 @@ verify_recreated_package() {
   printf 'release contract: recreated Cargo package matches source verification\n'
 }
 
-# Require a draft release to contain exactly the local verified names and sizes.
-verify_remote_draft_assets() {
-  local verified_directory=$1
-  local remote_release_json=$2
-  local release_version=$3
-  local expected_assets
-  local actual_assets
-  local publishable_file
+# Require the remote release to have the expected tag and be either a draft or published.
+require_remote_release_state() {
+  local remote_release_json=$1
+  local release_version=$2
+  local release_state=$3
+  local expected_draft
 
-  create_private_work_dir
-  expected_assets=$PRIVATE_WORK_DIR/expected-draft-assets
-  actual_assets=$PRIVATE_WORK_DIR/actual-draft-assets
+  # Any other word would leave it unclear whether users can already see the release.
+  case $release_state in
+    draft) expected_draft=true ;;
+    published) expected_draft=false ;;
+    *) fail_release_contract "release state must be draft or published" ;;
+  esac
   require_release_command jq
   require_release_version "$release_version"
   # A missing or linked JSON file cannot prove what users would see on GitHub.
   [[ -f $remote_release_json && ! -L $remote_release_json ]] \
     || fail_release_contract "remote release JSON is missing or linked"
-  jq -e --arg tag "v$release_version" '.isDraft == true and .tagName == $tag' \
+  jq -e --arg tag "v$release_version" --argjson draft "$expected_draft" \
+    '.isDraft == $draft and .tagName == $tag' \
     "$remote_release_json" >/dev/null \
-    || fail_release_contract "remote release is not the expected draft tag"
+    || fail_release_contract "remote release is not the expected $release_state v$release_version"
+}
+
+# Accept a release the maintainer already published, but only while it has no files.
+check_existing_release() {
+  local remote_release_json=$1
+  local release_version=$2
+
+  require_remote_release_state "$remote_release_json" "$release_version" published
+  # Files from another source could be mixed with this run's verified set.
+  jq -e '.assets == []' "$remote_release_json" >/dev/null \
+    || fail_release_contract "existing release already has files; remove them before this run adds its own"
+  printf 'release contract: existing release is published and has no files\n'
+}
+
+# Report whether crates.io already has this version, so a crate published by hand is not sent twice.
+print_crate_state() {
+  local crate_index=$1
+  local release_version=$2
+  local crate_is_published
+
+  require_release_command jq
+  require_release_version "$release_version"
+  # An empty index would look like a crate that was never published.
+  [[ -s $crate_index && ! -L $crate_index ]] \
+    || fail_release_contract "crates.io index is missing, empty, or linked"
+  crate_is_published=$(jq -rs --arg version "$release_version" \
+    'any(.[]; .vers == $version)' "$crate_index") \
+    || fail_release_contract "crates.io index is not valid JSON"
+  printf 'published=%s\n' "$crate_is_published"
+}
+
+# Require the remote release to contain exactly the local verified names and sizes.
+verify_remote_release_assets() {
+  local verified_directory=$1
+  local remote_release_json=$2
+  local release_version=$3
+  local release_state=$4
+  local expected_assets
+  local actual_assets
+  local publishable_file
+
+  create_private_work_dir
+  expected_assets=$PRIVATE_WORK_DIR/expected-remote-assets
+  actual_assets=$PRIVATE_WORK_DIR/actual-remote-assets
+  require_remote_release_state "$remote_release_json" "$release_version" "$release_state"
   : >"$expected_assets"
   # Each locally verified publishable file contributes its remote name and byte size.
   while IFS= read -r publishable_file; do
@@ -1017,8 +1064,8 @@ verify_remote_draft_assets() {
   jq -r '.assets[] | [.name, .size] | @tsv' "$remote_release_json" \
     | LC_ALL=C sort >"$actual_assets"
   cmp -s "$expected_assets" "$actual_assets" \
-    || fail_release_contract "draft release contains missing, extra, or wrong-size assets"
-  printf 'release contract: draft contains the complete verified asset set\n'
+    || fail_release_contract "remote release contains missing, extra, or wrong-size assets"
+  printf 'release contract: remote release contains the complete verified asset set\n'
 }
 
 # Route only the release stages invoked by the checked-in workflow and harness.
@@ -1055,10 +1102,20 @@ dispatch_release_contract_command() {
       [[ $# -eq 4 ]] || fail_release_contract "verify-package requires source evidence, package, and file list"
       verify_recreated_package "$2" "$3" "$4"
       ;;
-    verify-draft)
-      # Three fields prove the remote draft holds only the complete local asset set.
-      [[ $# -eq 4 ]] || fail_release_contract "verify-draft requires verified files, release JSON, and version"
-      verify_remote_draft_assets "$2" "$3" "$4"
+    crate-state)
+      # Two fields decide whether the crate still needs publishing.
+      [[ $# -eq 3 ]] || fail_release_contract "crate-state requires the crates.io index and version"
+      print_crate_state "$2" "$3"
+      ;;
+    check-existing-release)
+      # Two fields decide whether this run may add files to a published release.
+      [[ $# -eq 3 ]] || fail_release_contract "check-existing-release requires release JSON and version"
+      check_existing_release "$2" "$3"
+      ;;
+    verify-release)
+      # Four fields prove the remote release holds only the complete local asset set.
+      [[ $# -eq 5 ]] || fail_release_contract "verify-release requires verified files, release JSON, version, and state"
+      verify_remote_release_assets "$2" "$3" "$4" "$5"
       ;;
     *) fail_release_contract "unknown release-contract stage" ;;
   esac

@@ -1,55 +1,63 @@
 # Changelog
 
-## v0.9.0 - 2026-12-27
-
-### Added
-
-- Enable `test-quality.discarded-check` to flag standalone `matches!` calls whose result cannot fail the test.
+## Unreleased
 
 ### Changed
 
-- `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
-- Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
-- **BREAKING: Rust baselines now use `gruff.baseline.v4`.** Fixing a warning on a variable could bring back a reviewed function with the same name, or move its review to another function. A review of a method in one trait could also hide a new warning on the same method name in another trait. Version 0.9.0 numbers functions first, trait methods included. It still reads v3, shows a review again if its number could have changed, and never replaces the v3 file, even with `--force`. In seven projects, 1,165 of 26,072 reviews came back. [Save the new file separately](UPGRADING.md#upgrade-a-rust-v3-baseline).
-- `summary` accepts `--baseline PATH` and `--no-baseline`. It continues to use the project baseline by default.
+- **BREAKING:** `test-quality.discarded-check` now warns by default about standalone `matches!` calls whose results a test discards.
+  A gate that fails on warnings can now fail after upgrading. To opt out, set `rules.test-quality.discarded-check.enabled` to `false`.
+- Checking an edited file in a large Rust project is faster because Gruff skips parsing unrelated modules when it can. Full scans also spend less time matching rules and writing JSON reports.
 
-- `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
-- A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
-- A bare `--generate-baseline` now writes `gruff-baseline.json` at the project root. To keep saving in the current directory, type `--generate-baseline gruff-baseline.json`.
-- `docs.commented-out-code` reports each unbroken block of disabled code once instead of once per line. A comment that shows code to explain something, such as `// This expands to:`, no longer reports.
-- `concurrency.lock-across-await` no longer reports a lock taken with `.lock().await`, `.read().await` or `.write().await`, because an async-aware lock is made to be held across an await.
-- `dependency.duplicate-locked-version` no longer reports packages that are duplicated only by other duplicated packages, such as the `windows-*` crates below `windows-targets`.
-- `complexity.cognitive` counts a run of the same operator, such as `a && b && c`, once instead of once per operator, so fewer functions report.
-- `sensitive-data.private-key` also reports private keys with a password and OpenPGP private keys.
-- `docs.commented-out-code` also reports a disabled call or macro, such as `// dbg!(&value);`.
-- The documentation rules also check the methods that a trait declares, and name them with their trait, such as `Store::get`. This can add many findings, so update your baseline if you use one.
-- `concurrency.blocking-call-in-async` also reports calls through an import, such as `fs::read(...)` after `use std::fs;`, and more blocking calls, such as `std::fs::remove_file` and `TcpStream::connect`. A `Command` reports only when the function waits for it, as with `.output()` or `.status()`. Closures and nested functions no longer count, unless a method such as `map` calls them on the spot. The rule no longer takes `async_std::fs::read` for the standard library.
-- `hook --diff -` now reports whole-file findings, such as `size.file-length`, for files that the patch adds, renames or copies, so `--fail-on` can stop on them. For files that the patch only edits, they stay hidden.
+## v0.9.0 - 2026-12-30
+
+### Added
+
+- `test-quality.discarded-check` flags a standalone `matches!` call in a test, because its result cannot fail the test. It is off by default. Turn it on with `rules.test-quality.discarded-check.enabled: true`.
+
+### Changed
+
+- **BREAKING: Rust baselines now use `gruff.baseline.v4`.** In v3, fixing a warning on a variable could bring back a reviewed function with the same name, or move its review to another function. A review of a method in one trait could also hide a new warning on the same method name in another. Version 0.9.0 still reads v3 but never replaces the file, even with `--force`, and shows a finding again if its v3 review may no longer match. In seven projects, 1,165 of 26,072 reviews came back. [Save the new file separately](UPGRADING.md#upgrade-a-rust-v3-baseline).
+- `analyse --generate-baseline` exits `2` if a narrower scan would drop reviews it did not check. Repeat the original scan, or pass `--force` to drop them.
+- `--generate-baseline` without a path now writes `gruff-baseline.json` at the project root. To save in the current directory, type `--generate-baseline gruff-baseline.json`.
+- Saving a baseline exits `0` when it accepts every finding. Only findings it cannot save, such as secrets, can fail the run.
+- `summary` accepts `--baseline PATH` and `--no-baseline`.
+- `init` writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
+- Text reports show scan status and reviewed counts, with security findings first. Some documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
+- `hook --diff -` reports whole-file findings, such as `size.file-length`, for files the patch adds, renames or copies, so `--fail-on` can stop on them. They stay hidden for files it only edits.
+- Documentation rules also check the methods a trait declares, and name them like `Store::get`. This can add many findings, so update your baseline if you use one.
+- `docs.missing-return-doc` gives more specific advice, such as to say what has finished when a call returns `Ok(())`. The advice from `docs.missing-param-doc` and `docs.missing-public-doc` is more specific too.
+- `docs.commented-out-code` reports each unbroken block of disabled code once, not once per line. It also reports disabled calls and macros, such as `// dbg!(&value);`, and skips comments that introduce example code, such as `// This expands to:`.
+- `concurrency.blocking-call-in-async` also reports calls through an import, such as `fs::read(...)` after `use std::fs;`, and more blocking calls, such as `std::fs::remove_file` and `TcpStream::connect`.
+- `concurrency.lock-across-await` skips locks taken with `.lock().await`, `.read().await` or `.write().await`, because async locks are made to be held across an await.
+- `dependency.duplicate-locked-version` skips a duplicated package that only other duplicated packages depend on, such as the `windows-*` crates below `windows-targets`.
+- `complexity.cognitive` counts a run of the same operator, such as `a && b && c`, once, so fewer functions report.
+- `sensitive-data.private-key` also reports password-protected and OpenPGP private keys.
 
 ### Fixed
 
-- The refusal for another Gruff tool's baseline now names that tool and suggests a separate filename, whichever baseline format the file uses. It used to suggest a migration that could not work.
-- A file with extremely long operator chains, such as 100,000 nested `match` or `if` expressions, no longer crashes the scan. More than 10,000 operators in one expression now give a `parse-error` and exit `2`, as deeply nested brackets do.
-- Rules that skip test code now skip every file that only `#[cfg(test)]` modules load, not just `tests.rs`, and files that open with `#![cfg(test)]`. A hook or a scan of one file looks up the modules that load it, as a full scan does. The waste and error-handling rules also skip `benches/`.
-- `waste.unwrap-expect` no longer reports calls that hide no recoverable error: poisoned locks, thread joins, `write!` into a `String`, conversions of literals and fixed-length slices, values that an enclosing condition already checked, and calls with a written reason in the `expect` message or a comment.
-- The dead-code rules no longer report names that start with `_` or files that a compile-test harness feeds to the compiler, such as `tests/ui/lint.rs`.
-- `error-handling.production-panic` no longer counts a `panic!` that is named in a comment, quoted for generated code or described in the function's rustdoc. `docs.missing-panics-section` also accepts the heading `# Panic` and sentences such as `This will panic otherwise.`
+- An extremely long expression, such as 100,000 nested `match` or `if` expressions, no longer crashes the scan. More than 10,000 operators in one expression give a `parse-error` and exit `2`, as deeply nested brackets do.
+- Scans no longer hang or run out of memory when a config file, `Cargo.toml`, `Cargo.lock`, `.gitignore`, `.ignore` or default baseline is a pipe or a link to a device. They treat it as missing, and `init --force` and `--generate-baseline` do not overwrite it.
+- The error for another Gruff tool's baseline now names that tool, whichever format the file uses. It suggests a separate filename instead of a migration that could not work.
+- The error from `--diff staged` now names files with merge conflicts. It used to mention only unstaged edits.
+- `hook --report-size-crossings` no longer mistakes adding or removing a function for growth in another with the same name. It compares them in order, and only if both versions have the same number.
+- Rules that skip test code now skip any file loaded only by `#[cfg(test)]` modules, not just `tests.rs`, and any file that opens with `#![cfg(test)]`. This includes hooks and single-file scans. The waste and error-handling rules also skip `benches/`.
+- `waste.unwrap-expect` skips calls that hide no recoverable error: poisoned locks, thread joins, `write!` into a `String`, conversions of literals and fixed-length slices, values that an enclosing condition already checked, and calls with a written reason in the `expect` message or a comment.
+- `waste.unwrap-expect` and `waste.unnecessary-clone-candidate` skip code in `#[cfg(test)]` macros and in macros inside a test module.
+- Dead-code rules skip names that start with `_` and files that a compile-test harness feeds to the compiler, such as `tests/ui/lint.rs`.
+- `error-handling.production-panic` skips a `panic!` that is named in a comment, quoted for generated code or described in the function's rustdoc.
+- `concurrency.blocking-call-in-async` skips `async_std::fs::read`, calls inside `spawn_blocking`, paths in comments, and a `Command` unless the function waits for it, as with `.output()` or `.status()`. It also skips closures and nested functions unless a method such as `map` calls them on the spot, and names `std::fs::read_dir` correctly.
 - `security.unsafe-block` accepts a `SAFETY:` comment above the statement that contains the unsafe block, and one comment above neighbouring one-line `unsafe impl` items.
-- `docs.missing-return-doc` accepts summaries such as `Gets the length`, `Creates a queue` and `Checks if the queue is empty`. `docs.missing-errors-section` accepts named errors such as ``returns a [`SendError`]`` and leaves functions without rustdoc to `docs.missing-public-doc`.
-- Documentation rules no longer report a function whose rustdoc comes from `#[doc = include_str!(...)]`.
-- `concurrency.blocking-call-in-async` no longer reports calls inside `spawn_blocking` or paths that only appear in a comment, and it now names `std::fs::read_dir` correctly.
-- `dependency.missing-package-metadata` accepts values inherited from the workspace and `license-file`, and skips manifests without a package and packages with `publish = false`.
-- `performance.regex-in-loop` no longer reports a pattern held in a variable.
-- `security.github-actions-unpinned-action` no longer reports actions of the project's own GitHub owner. It reads the owner from `repository` in `Cargo.toml`.
-- `sensitive-data.private-key` no longer reports a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
 - `security.tls-verification-disabled` also reports `danger_accept_invalid_hostnames(true)` and the matching calls of lettre, ureq and openssl.
-- `waste.unwrap-expect` and `waste.unnecessary-clone-candidate` no longer report code in `#[cfg(test)]` macros or in macros inside a test module.
-- `docs.missing-safety-section` no longer reports a safe function that declares an `unsafe fn` inside its body, and it now checks `unsafe extern "C" fn` as well.
-- Documentation rules know a parameter such as `r#type` by the name `type`.
+- `security.github-actions-unpinned-action` skips actions from the project's own GitHub owner, read from `repository` in `Cargo.toml`.
+- `sensitive-data.private-key` skips a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
+- `dependency.missing-package-metadata` accepts `license-file` and values inherited from the workspace, and skips manifests without a package and packages with `publish = false`.
+- `performance.regex-in-loop` skips a pattern held in a variable.
+- Documentation rules skip functions whose rustdoc comes from `#[doc = include_str!(...)]`, and recognise a parameter such as `r#type` when its docs call it `type`.
+- `docs.missing-return-doc` accepts summaries such as `Gets the length`, `Creates a queue` and `Checks if the queue is empty`.
+- `docs.missing-errors-section` accepts named errors such as ``returns a [`SendError`]`` and leaves functions without rustdoc to `docs.missing-public-doc`.
+- `docs.missing-panics-section` accepts the heading `# Panic` and sentences such as `This will panic otherwise.`
+- `docs.missing-safety-section` skips a safe function that declares an `unsafe fn` inside its body, and also checks `unsafe extern "C" fn`.
 - `test-quality.ignored-without-reason` accepts a comment beside `#[ignore]`, and `test-quality.trivial-assertion` ignores `assert!(false)` after an expected panic.
-- A config file, `Cargo.toml`, `Cargo.lock`, `.gitignore`, `.ignore` or default baseline that is a pipe or a link to a device no longer makes gruff-rs hang or run out of memory. Scans treat such a file as missing, and `init --force` and `--generate-baseline` do not overwrite it.
-- While merge conflicts remain, the error from `--diff staged` now says so and names the files. It used to mention only unstaged edits.
-- `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them. Adding or removing one no longer looks like growth.
 
 ## v0.8.0 - 2026-12-24
 

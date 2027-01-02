@@ -347,20 +347,30 @@ fn named_symbol(finding: &Finding) -> Option<&str> {
 /// its ordinal, which is the whole point of a line-free identity.
 ///
 /// `blocks_by_file` maps a finding's file path to its parsed function blocks, whose own names are matched against the last `::` segment of the symbol.
+/// `files` names the files whose findings will be asked about; the other files are left out of the index.
 /// Returns a resolver giving the start line of the matching block containing the finding's line, else the finding's line, defaulting to 1.
-pub(crate) fn declaration_position_from_blocks(
-    blocks_by_file: &BTreeMap<String, Vec<FunctionBlock>>,
-) -> impl Fn(&Finding) -> usize + '_ {
+pub(crate) fn declaration_position_from_blocks<'a>(
+    blocks_by_file: &'a BTreeMap<String, Vec<FunctionBlock>>,
+    files: BTreeSet<&'a str>,
+) -> impl Fn(&Finding) -> usize + 'a {
     // Every finding asks once or more, so a file with thousands of functions is not searched each time.
-    let mut by_name: BTreeMap<(&str, &str), Vec<&FunctionBlock>> = BTreeMap::new();
-    for (path, blocks) in blocks_by_file {
-        for block in blocks {
-            by_name
-                .entry((path, short_name(block)))
-                .or_default()
-                .push(block);
+    // A run without a baseline asks nothing, so the index waits for the first question.
+    let index = std::cell::OnceCell::new();
+    let build = move || {
+        let mut by_name: BTreeMap<(&str, &str), Vec<&FunctionBlock>> = BTreeMap::new();
+        for (path, blocks) in files
+            .iter()
+            .filter_map(|file| blocks_by_file.get_key_value(*file))
+        {
+            for block in blocks {
+                by_name
+                    .entry((path, short_name(block)))
+                    .or_default()
+                    .push(block);
+            }
         }
-    }
+        by_name
+    };
     move |finding: &Finding| {
         let line = finding.line.unwrap_or(1).max(1);
         let Some(symbol) = finding
@@ -371,7 +381,8 @@ pub(crate) fn declaration_position_from_blocks(
             return line;
         };
         let wanted = symbol.rsplit("::").next().unwrap_or(symbol);
-        by_name
+        index
+            .get_or_init(&build)
             .get(&(finding.file_path.as_str(), wanted))
             .and_then(|blocks| {
                 blocks.iter().find(|block| {
@@ -412,7 +423,10 @@ pub(crate) fn same_named_lines_from_blocks(
             .map(|blocks| {
                 blocks
                     .iter()
-                    .filter(|block| identity_symbol(short_name(block)) == wanted)
+                    .filter(|block| {
+                        let name = short_name(block);
+                        name.strip_prefix("r#").unwrap_or(name) == wanted
+                    })
                     .map(|block| (block.start_line, block.name.contains("::")))
                     .collect()
             })

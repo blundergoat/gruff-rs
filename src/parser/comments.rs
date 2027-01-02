@@ -3,8 +3,6 @@
 //! Operates on string-masked source so comment markers inside string literals are never misread as comments.
 //! Used by regex rules to ignore commented-out code and by documentation rules to inspect doc comments.
 
-use super::*;
-
 /// Masks every `//` and nested `/* */` comment in string-masked Rust source with spaces, keeping newlines so lines still line up.
 ///
 /// `input` is source whose string literals are already masked, so a `//` inside a string is not taken for a comment.
@@ -22,7 +20,12 @@ pub(crate) fn strip_rust_comments_after_string_mask(input: &str) -> String {
             index = mask_block_comment(bytes, index, &mut output);
             continue;
         }
-        index = push_original_char(input, index, &mut output);
+        let run = index;
+        index += 1;
+        while index < bytes.len() && bytes[index] != b'/' {
+            index += 1;
+        }
+        output.push_str(&input[run..index]);
     }
     output
 }

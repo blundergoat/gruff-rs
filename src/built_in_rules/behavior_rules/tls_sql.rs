@@ -17,6 +17,10 @@ pub(crate) fn analyse_tls_verification_disabled(
     source: &str,
     findings: &mut Vec<Finding>,
 ) {
+    // No other call can report, so a file without one needs no line-by-line read.
+    if !TLS_CALLS.iter().any(|call| source.contains(call)) {
+        return;
+    }
     let searchable = strip_rust_comments_after_string_mask(&strip_rust_string_literals(source));
     let is_about_tls = searchable.contains("Tls") || searchable.contains("tls");
     // `let x = true;` bindings are tracked only within the function currently being
@@ -90,6 +94,9 @@ fn boolean_let_binding(line: &str) -> Option<(String, bool)> {
     let value = captures.name("value")?.as_str().trim();
     Some((name, value == "true"))
 }
+
+// Every call in the two expressions below contains one of these literals.
+const TLS_CALLS: [&str; 3] = ["accept_invalid_", "disable_verification", "verify_hostname"];
 
 /// Detect a call on this line that switches a TLS certificate or host name check off.
 ///

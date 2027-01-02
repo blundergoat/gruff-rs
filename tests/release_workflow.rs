@@ -1,7 +1,7 @@
 //! Contract tests for the release workflow graph consumed by maintainers.
 //!
 //! They parse the checked-in YAML so candidate runs must pass source, package, matrix, archive, and checksum gates before tag-only publication.
-//! Negative mutations prove each load-bearing edge and draft stage is enforced.
+//! Negative mutations prove each load-bearing edge and release stage is enforced.
 
 use serde_json::{Map, Value};
 use std::fs;
@@ -311,32 +311,44 @@ fn validate_candidate_verification_jobs(
 /// Validate the crate gate that runs after source and all assets are proven.
 ///
 /// `publish_crate` is the crate publication job mapping, which must need `source_verify` and `asset_verify`.
-/// Its `if` condition must contain both tag-push fragments, and its joined run text must contain `verify-package` and `cargo publish --locked`.
-/// Returns the first failing check's Err.
+/// Its `if` condition must contain both tag-push fragments.
+/// Its joined run text must contain `verify-package`, `crate-state` and `cargo publish --locked`.
+/// Its serialized YAML must skip publication when crates.io already has the version. Returns the first failing check's Err.
 /// Returns unit on success.
 fn validate_crate_publication_job(publish_crate: &Mapping) -> Result<(), String> {
     require_job_need(publish_crate, "publish_crate", "source_verify")?;
     require_job_need(publish_crate, "publish_crate", "asset_verify")?;
     require_tag_only_publication(publish_crate, "publish_crate")?;
     require_run_stage(publish_crate, "publish_crate", "verify-package")?;
-    require_run_stage(publish_crate, "publish_crate", "cargo publish --locked")
+    require_run_stage(publish_crate, "publish_crate", "crate-state")?;
+    require_run_stage(publish_crate, "publish_crate", "cargo publish --locked")?;
+    let crate_yaml = serde_saphyr::to_string(publish_crate).map_err(|error| error.to_string())?;
+    // Without the condition, a crate published by hand would fail every later run.
+    crate_yaml
+        .contains("steps.registry.outputs.published == 'false'")
+        .then_some(())
+        .ok_or_else(|| "crate publication must skip a version crates.io already has".to_string())
 }
 
 /// Validate publication prerequisites, tag-push condition fragments, and the order of draft, upload, verify and publish markers.
 ///
-/// `publish_github` is the GitHub release job mapping, which must need `source_verify`, `asset_verify` and `publish_crate`.
-/// Its `if` condition must contain both tag-push fragments, and it must pass `require_fail_stop_draft_recovery`.
+/// `publish_github` is the GitHub release job mapping, which must need `source_verify` and `asset_verify` but not `publish_crate`.
+/// Its `if` condition must contain both tag-push fragments, and it must pass `require_checked_existing_release`.
 /// Its joined run text must contain `--draft` and `--verify-tag`.
 ///
-/// The first occurrences of `gh release create`, `gh release upload`, `verify-draft` and `gh release edit` must all exist and appear in that order.
+/// The first occurrences of `gh release create`, `gh release upload`, `verify-release` and `gh release edit` must all exist and appear in that order.
 /// Returns the first failing check's Err.
 /// Returns unit on success.
 fn validate_github_publication_job(publish_github: &Mapping) -> Result<(), String> {
     require_job_need(publish_github, "publish_github", "source_verify")?;
     require_job_need(publish_github, "publish_github", "asset_verify")?;
-    require_job_need(publish_github, "publish_github", "publish_crate")?;
+    // Waiting for the crate would leave a release without files whenever crates.io refuses the upload.
+    require_job_need(publish_github, "publish_github", "publish_crate")
+        .is_err()
+        .then_some(())
+        .ok_or_else(|| "GitHub publication must not wait for the crate".to_string())?;
     require_tag_only_publication(publish_github, "publish_github")?;
-    require_fail_stop_draft_recovery(publish_github)?;
+    require_checked_existing_release(publish_github)?;
     let github_release_script = job_run_script(publish_github)?;
     // Without draft creation, the first public state could be an incomplete release.
     let draft_position = github_release_script
@@ -346,10 +358,10 @@ fn validate_github_publication_job(publish_github: &Mapping) -> Result<(), Strin
     let upload_position = github_release_script
         .find("gh release upload")
         .ok_or_else(|| "GitHub publication must upload verified assets".to_string())?;
-    // Without draft verification, a missing platform could reach release users.
+    // Without this check, a missing platform could go unnoticed by the maintainer.
     let verify_position = github_release_script
-        .find("verify-draft")
-        .ok_or_else(|| "GitHub publication must verify the complete draft".to_string())?;
+        .find("verify-release")
+        .ok_or_else(|| "GitHub publication must verify the complete release".to_string())?;
     // Without the final edit, a verified draft would never become downloadable.
     let publish_position = github_release_script
         .find("gh release edit")
@@ -371,44 +383,42 @@ fn validate_github_publication_job(publish_github: &Mapping) -> Result<(), Strin
         })
 }
 
-/// Pin the fail-stop recovery policy for a rerun that meets an existing draft.
+/// Pin when a run may use a release that already exists for the tag.
 ///
-/// 0.5.0 deliberately has no reconciliation path. `gh release create` fails when a release already exists for the tag, and
-/// `gh release upload` fails on an asset that is already attached, so a rerun stops rather than adopting remote state this run never verified.
+/// Maintainers push the tag first and often publish the release with it, so an existing release is normal.
+/// `check-existing-release` accepts it only if it is published, has the expected tag and has no files.
+/// A draft or a release with files stops the run, because this run never verified that state.
 ///
-/// That is the whole policy, and each assertion here blocks one way of quietly dissolving it: adding `--clobber` would overwrite assets
-/// belonging to a draft built from a different commit; deleting an existing release would discard evidence an operator needs to investigate;
-/// and probing for a release before creating one would let a rerun skip creation and upload into whatever draft happened to be there.
-///
-/// Real resumability is deferred, and building it means verifying an existing draft against the release manifest first,
-/// not relaxing one of these guards.
+/// Each assertion blocks one way around that check. `--clobber` would overwrite files built from a different commit.
+/// Deleting a release would discard the maintainer's notes and the evidence needed to investigate.
+/// Resuming a partly filled release is not supported. That would mean comparing its files with the release manifest first.
 ///
 /// `publish_github` is the GitHub release job mapping whose joined run text must contain neither `--clobber` nor `gh release delete`.
-/// It must contain `gh release create`, and the first `gh release view`, if any, must come after the first `gh release create`.
+/// The first `check-existing-release` must come before the first `gh release create` and the first `gh release upload`.
 /// Returns an Err for the first broken guard, or when the job's steps cannot be read.
 /// Returns unit on success.
-fn require_fail_stop_draft_recovery(publish_github: &Mapping) -> Result<(), String> {
+fn require_checked_existing_release(publish_github: &Mapping) -> Result<(), String> {
     let github_release_script = job_run_script(publish_github)?;
     (!github_release_script.contains("--clobber"))
         .then_some(())
-        .ok_or_else(|| "GitHub publication must not clobber existing draft assets".to_string())?;
+        .ok_or_else(|| "GitHub publication must not clobber existing release files".to_string())?;
     (!github_release_script.contains("gh release delete"))
         .then_some(())
         .ok_or_else(|| "GitHub publication must not delete an existing release".to_string())?;
-    let create_position = github_release_script
-        .find("gh release create")
-        .ok_or_else(|| "GitHub publication must create a draft".to_string())?;
-    // Verification reads the draft back, so `gh release view` is expected. It must come after creation: seeing it first
-    // would mean creation is gated on whether a release already exists.
-    match github_release_script.find("gh release view") {
-        Some(view_position) if view_position < create_position => {
-            Err("GitHub draft creation must not be gated on an existing-release probe".to_string())
-        }
-        _ => Ok(()),
-    }
+    // Without this check, a run could add its files to a release that nobody verified.
+    let check_position = github_release_script
+        .find("check-existing-release")
+        .ok_or_else(|| "GitHub publication must check an existing release first".to_string())?;
+    // Finding either command first would mean the check comes too late.
+    ["gh release create", "gh release upload"]
+        .iter()
+        .filter_map(|command| github_release_script.find(command))
+        .all(|command_position| check_position < command_position)
+        .then_some(())
+        .ok_or_else(|| "GitHub publication must check an existing release first".to_string())
 }
 
-/// Validate the candidate path and serialized crate-then-release publication path.
+/// Validate the candidate path and the separate crate and release publication jobs.
 ///
 /// `workflow` is the parsed release workflow, whose `on` mapping must hold the reviewed push tag trigger and a `workflow_dispatch` key.
 /// The `source_verify`, `build`, `asset_verify`, `publish_crate` and `publish_github` jobs must exist and pass their job validators.
@@ -650,27 +660,57 @@ fn release_workflow_rejects_omitted_candidate_gates() {
     );
 }
 
-/// Prove a release cannot become visible before its complete draft is verified.
+/// Prove a run cannot finish without checking the files users can download.
 #[test]
-fn release_workflow_rejects_missing_draft_verification() {
+fn release_workflow_rejects_missing_release_verification() {
     let workflow = replace_workflow_yaml_text(
         &read_release_workflow(),
-        "verify-draft",
-        "draft-verification-disabled",
+        "verify-release",
+        "remote-verification-disabled",
     );
     let error =
-        validate_release_workflow(&workflow).expect_err("missing draft verification is rejected");
-    assert!(error.contains("verify the complete draft"));
+        validate_release_workflow(&workflow).expect_err("missing release verification is rejected");
+    assert!(error.contains("verify the complete release"));
 }
 
-/// Prove a rerun cannot overwrite assets on a draft this run never verified.
+/// Prove a crates.io failure cannot keep the verified files off the GitHub release.
 #[test]
-fn release_workflow_rejects_clobbering_existing_draft_assets() {
+fn release_workflow_rejects_files_waiting_for_the_crate() {
+    let mut workflow = read_release_workflow();
+    set_job_needs(
+        &mut workflow,
+        "publish_github",
+        &["source_verify", "asset_verify", "publish_crate"],
+    );
+    let error = validate_release_workflow(&workflow).expect_err("crate dependency is rejected");
+    assert!(error.contains("must not wait for the crate"));
+}
+
+/// Prove a crate that a maintainer published by hand cannot fail the run.
+#[test]
+fn release_workflow_rejects_publishing_an_existing_crate_version() {
+    assert_job_yaml_mutation_rejected(
+        "publish_crate",
+        "crate-state",
+        "registry-check-disabled",
+        "crate-state",
+    );
+    assert_job_yaml_mutation_rejected(
+        "publish_crate",
+        "steps.registry.outputs.published == 'false'",
+        "always()",
+        "skip a version crates.io already has",
+    );
+}
+
+/// Prove a rerun cannot overwrite files on a release this run never verified.
+#[test]
+fn release_workflow_rejects_clobbering_existing_release_files() {
     assert_job_yaml_mutation_rejected(
         "publish_github",
         "gh release upload",
         "gh release upload --clobber",
-        "must not clobber existing draft assets",
+        "must not clobber existing release files",
     );
 }
 
@@ -685,14 +725,14 @@ fn release_workflow_rejects_deleting_an_existing_release() {
     );
 }
 
-/// Prove creation cannot be skipped by probing for a release that already exists.
+/// Prove a run cannot use an existing release without checking that it is published and empty.
 #[test]
-fn release_workflow_rejects_gating_draft_creation_on_an_existence_probe() {
+fn release_workflow_rejects_using_an_unchecked_existing_release() {
     assert_job_yaml_mutation_rejected(
         "publish_github",
-        "gh release create",
-        "gh release view \"v$RELEASE_VERSION\" >/dev/null 2>&1 || gh release create",
-        "must not be gated on an existing-release probe",
+        "check-existing-release",
+        "release-check-disabled",
+        "must check an existing release first",
     );
 }
 
